@@ -1,0 +1,16 @@
+# Dependencias
+node_modules/
+
+# Respaldos operativos
+backups/
+
+# Capturas generadas
+screenshots/
+
+# Respaldos manuales
+*.bak
+*.v3-backup
+
+# Entornos temporales de pruebas
+tests/real-flow.*/
+tests/runtime-*

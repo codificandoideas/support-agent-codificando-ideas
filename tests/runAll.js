@@ -1,0 +1,47 @@
+const { spawnSync } = require("node:child_process");
+
+const tests = [
+  "tests/testChangeIntegrity.js",
+  "tests/testRestoration.js",
+  "tests/testRestorationEdgeCases.js",
+  "tests/testIntegratedRestoration.js",
+  "tests/testAgentFlow.js",
+  "tests/testBackupIntegrity.js",
+  "tests/testRestorationIsolation.js",
+  "tests/testRealHandleChange.js"
+];
+
+let passed = 0;
+
+console.log("\n========== BATERÍA AUTOMÁTICA V3.3 ==========\n");
+
+for (const test of tests) {
+  console.log(`\n========== EJECUTANDO: ${test} ==========\n`);
+
+  const result = spawnSync(
+    process.execPath,
+    [test],
+    {
+      cwd: process.cwd(),
+      stdio: "inherit"
+    }
+  );
+
+  if (result.error) {
+    console.error(`ERROR: ${result.error.message}`);
+    process.exit(1);
+  }
+
+  if (result.status !== 0) {
+    console.error(`\nPRUEBA FALLIDA: ${test}`);
+    process.exit(result.status ?? 1);
+  }
+
+  passed++;
+  console.log(`\nRESULTADO: PASS (${passed}/${tests.length})`);
+}
+
+console.log("\n========================================");
+console.log(`RESULTADO FINAL: ${passed}/${tests.length} PRUEBAS`);
+console.log("TODAS LAS PRUEBAS SUPERADAS.");
+console.log("========================================\n");

@@ -1,0 +1,692 @@
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { inspectSite } = require("./browser");
+const {
+  verifyChange,
+  verifyCurrentState
+} = require("./changeVerifier");
+const { verifyFileIntegrity } = require("./changeIntegrity");
+const { restoreOriginalFiles: restoreFiles } = require("./restoration");
+
+const ROOT_DIR = path.resolve(__dirname, "..");
+
+const SITE_DIR = path.resolve(
+  process.env.AGENT_SITE_DIR || path.join(ROOT_DIR, "sitio")
+);
+
+const BACKUP_DIR = path.resolve(
+  process.env.AGENT_BACKUP_DIR || path.join(ROOT_DIR, "backups")
+);
+
+const PORT = Number(process.env.AGENT_PORT || 3000);
+const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
+const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
+
+const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js"]);
+const MAX_FILES = 30;
+const MAX_FILE_CHARS = 50000;
+const MAX_TOTAL_CHARS = 120000;
+const MAX_REQUEST_BYTES = 12000;
+const MAX_CHANGES = 12;
+
+function send(res, status, data) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  res.end(JSON.stringify(data, null, 2));
+}
+
+function collectSiteFiles(dir = SITE_DIR, prefix = "") {
+  const output = [];
+
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+
+    const absolute = path.join(dir, entry.name);
+    const relative = path.posix.join(prefix, entry.name);
+    const stat = fs.lstatSync(absolute);
+
+    // Do not follow symlinks.
+    if (stat.isSymbolicLink()) continue;
+
+    if (stat.isDirectory()) {
+      if (["assets", "node_modules", "dist", "build", ".git"].includes(entry.name)) {
+        continue;
+      }
+      output.push(...collectSiteFiles(absolute, relative));
+      continue;
+    }
+
+    if (stat.isFile() && ALLOWED_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      output.push(relative);
+    }
+  }
+
+  return output.sort();
+}
+
+function readSite() {
+  if (!fs.existsSync(SITE_DIR)) {
+    throw new Error(`No existe la carpeta del sitio: ${SITE_DIR}`);
+  }
+
+  const fileNames = collectSiteFiles();
+  if (fileNames.length === 0) {
+    throw new Error("No encontré archivos HTML, CSS o JavaScript dentro de sitio/.");
+  }
+  if (fileNames.length > MAX_FILES) {
+    throw new Error(`El sitio contiene ${fileNames.length} archivos permitidos; el máximo es ${MAX_FILES}.`);
+  }
+
+  const files = {};
+  let total = 0;
+
+  for (const relative of fileNames) {
+    const absolute = path.join(SITE_DIR, relative);
+    const content = fs.readFileSync(absolute, "utf8");
+
+    if (content.length > MAX_FILE_CHARS) {
+      throw new Error(`El archivo ${relative} supera el límite de ${MAX_FILE_CHARS} caracteres.`);
+    }
+
+    total += content.length;
+    files[relative] = content;
+  }
+
+  if (total > MAX_TOTAL_CHARS) {
+    throw new Error(`El contenido del sitio supera el límite de ${MAX_TOTAL_CHARS} caracteres.`);
+  }
+
+  return files;
+}
+
+function parseModelJson(content) {
+  try {
+    return JSON.parse(content);
+  } catch {
+    throw new Error("Ollama devolvió una respuesta que no es JSON válido.");
+  }
+}
+
+async function askOllama(messages) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
+
+  try {
+    const response = await fetch(OLLAMA_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: MODEL,
+        stream: false,
+        format: "json",
+        options: { temperature: 0.1 },
+        messages
+      }),
+      signal: controller.signal
+    });
+
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`Ollama respondió ${response.status}: ${detail.slice(0, 500)}`);
+    }
+
+    const data = await response.json();
+    if (!data.message || typeof data.message.content !== "string") {
+      throw new Error("La respuesta de Ollama no contiene message.content.");
+    }
+
+    return parseModelJson(data.message.content);
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error("Ollama tardó más de 5 minutos en responder.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function buildEditorPrompt(instruction, files) {
+  return [
+    {
+      role: "system",
+      content: `Eres un agente de mantenimiento web. Debes modificar un sitio existente usando únicamente los archivos proporcionados.
+
+REGLAS OBLIGATORIAS:
+- Analiza toda la solicitud y todos los archivos antes de decidir.
+- Divide mentalmente la solicitud en tareas pequeñas y asegúrate de cubrir TODAS.
+- Devuelve el contenido COMPLETO de cada archivo que realmente necesite cambios; no devuelvas fragmentos ni parches.
+- Conserva todo el código y contenido que no sea necesario modificar.
+- No inventes archivos ni rutas. Solo puedes editar archivos que aparezcan en los archivos proporcionados.
+- No agregues dependencias, bibliotecas externas ni llamadas de red.
+- No ejecutes comandos. No incluyas instrucciones para ejecutar comandos.
+- Si una petición no puede realizarse con los archivos disponibles, explica la limitación en "explanation" y no finjas que se hizo.
+- No cambies el título de la pestaña si el usuario pidió cambiar un encabezado visible (h1, h2, etc.).
+- Antes de responder, comprueba mentalmente que cada parte de la solicitud esté reflejada en el contenido final.
+- Devuelve exclusivamente JSON con esta estructura:
+{
+  "explanation": "resumen en español",
+  "changes": [
+    { "file": "ruta/relativa/permitida", "content": "contenido completo del archivo" }
+  ],
+  "completedTasks": ["tarea que sí quedó reflejada"],
+  "limitations": ["limitación real, si existe"]
+}
+- Si no hay cambios necesarios, devuelve "changes": [].
+`
+    },
+    {
+      role: "user",
+      content: `SOLICITUD DEL USUARIO:\n${instruction}\n\nARCHIVOS ACTUALES:\n${JSON.stringify(files)}`
+    }
+  ];
+}
+
+async function reviewChanges(instruction, before, changes) {
+  return askOllama([
+    {
+      role: "system",
+      content: `Eres un revisor independiente de cambios web. Compara la solicitud original con los archivos ANTES y DESPUÉS.
+No supongas que algo se hizo solo porque la explicación lo afirma. Verifica el contenido.
+Devuelve exclusivamente JSON:
+{
+  "approved": true,
+  "issues": [],
+  "review": "explicación breve en español"
+}
+Usa approved=false si falta una parte solicitada, se modificó el elemento equivocado o se dañó contenido ajeno a la solicitud.
+No ejecutes ni propongas comandos.`
+    },
+    {
+      role: "user",
+      content: `SOLICITUD:\n${instruction}\n\nANTES:\n${JSON.stringify(before)}\n\nDESPUÉS PROPUESTO:\n${JSON.stringify(changes)}`
+    }
+  ]);
+}
+
+async function repairChanges(instruction, before, proposed, issues) {
+  return askOllama([
+    {
+      role: "system",
+      content: `Corrige una propuesta de cambios web que un revisor encontró incompleta.
+Devuelve exclusivamente JSON con:
+{
+  "explanation": "resumen en español",
+  "changes": [{"file":"ruta existente","content":"contenido COMPLETO corregido"}],
+  "completedTasks": ["..."],
+  "limitations": []
+}
+Solo modifica archivos que existan en el conjunto proporcionado. Conserva todo lo que no necesite cambiar. Atiende todos los problemas del revisor y todas las partes de la solicitud.`
+    },
+    {
+      role: "user",
+      content: `SOLICITUD ORIGINAL:\n${instruction}\n\nARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed)}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
+    }
+  ]);
+}
+
+function validateChanges(plan, originalFiles) {
+  if (!plan || !Array.isArray(plan.changes)) {
+    throw new Error("El agente devolvió un plan inválido: falta changes.");
+  }
+  if (plan.changes.length > MAX_CHANGES) {
+    throw new Error(`El agente propuso más de ${MAX_CHANGES} archivos.`);
+  }
+
+  const allowed = new Set(Object.keys(originalFiles));
+  const seen = new Set();
+  const normalized = [];
+
+  for (const change of plan.changes) {
+    if (!change || typeof change.file !== "string" || typeof change.content !== "string") {
+      throw new Error("Cada cambio debe incluir file y content como texto.");
+    }
+
+    const file = change.file.replaceAll("\\", "/");
+    if (
+      file.startsWith("/") ||
+      file.split("/").includes("..") ||
+      !allowed.has(file) ||
+      !ALLOWED_EXTENSIONS.has(path.extname(file).toLowerCase())
+    ) {
+      throw new Error(`Ruta no permitida o inexistente: ${change.file}`);
+    }
+    if (seen.has(file)) {
+      throw new Error(`El agente devolvió el archivo duplicado: ${file}`);
+    }
+    if (change.content.length > MAX_FILE_CHARS) {
+      throw new Error(`El contenido propuesto para ${file} supera el límite permitido.`);
+    }
+
+    seen.add(file);
+    if (change.content !== originalFiles[file]) {
+      normalized.push({ file, content: change.content });
+    }
+  }
+
+  return normalized;
+}
+
+
+function createBackup(originalFiles) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupPath = path.join(BACKUP_DIR, stamp);
+
+  fs.mkdirSync(backupPath, { recursive: true });
+
+  try {
+    // 1. Respaldar todos los archivos originales.
+    for (const [file, content] of Object.entries(originalFiles)) {
+      const backupFile = path.join(backupPath, file);
+
+      fs.mkdirSync(path.dirname(backupFile), {
+        recursive: true
+      });
+
+      fs.writeFileSync(backupFile, content, "utf8");
+    }
+
+    // 2. Verificar todos los archivos respaldados.
+    for (const [file, content] of Object.entries(originalFiles)) {
+      const backupFile = path.join(backupPath, file);
+
+      if (!fs.existsSync(backupFile)) {
+        throw new Error(
+          `No se pudo crear el respaldo de ${file}.`
+        );
+      }
+
+      const stat = fs.lstatSync(backupFile);
+
+      if (!stat.isFile()) {
+        throw new Error(
+          `El respaldo de ${file} no es un archivo normal.`
+        );
+      }
+
+      const backupContent = fs.readFileSync(
+        backupFile,
+        "utf8"
+      );
+
+      if (backupContent !== content) {
+        throw new Error(
+          `El respaldo de ${file} no coincide con el original.`
+        );
+      }
+    }
+
+    // 3. El respaldo está completo y verificado.
+    console.log(
+      `Respaldo verificado: ${Object.keys(originalFiles).length} archivos.`
+    );
+
+    return backupPath;
+
+  } catch (error) {
+    throw new Error(
+      `No se pudo verificar el respaldo: ${error.message}. ` +
+      `Revisa la carpeta ${backupPath}`
+    );
+  }
+}
+
+
+function applyChanges(changes) {
+  for (const change of changes) {
+    const target = path.join(SITE_DIR, change.file);
+    const temp = `${target}.agent-tmp`;
+
+    fs.writeFileSync(temp, change.content, "utf8");
+    fs.renameSync(temp, target);
+  }
+}
+
+
+function restoreOriginalFiles(backupPath, originalFiles) {
+  return restoreFiles({
+    backupPath,
+    originalFiles,
+    siteDir: SITE_DIR,
+    collectSiteFiles
+  });
+}
+
+async function handleChange(instruction) {
+  const originalFiles = readSite();
+
+  // 1. Inspeccionar el sitio antes de modificarlo.
+  const beforeInspection = await inspectSite("before");
+
+  if (!beforeInspection?.snapshot) {
+    throw new Error("No se pudo inspeccionar el sitio antes del cambio.");
+  }
+
+  // 2. Solicitar una propuesta a Ollama.
+  let plan = await askOllama(
+    buildEditorPrompt(instruction, originalFiles)
+  );
+
+  let changes = validateChanges(plan, originalFiles);
+
+  
+if (changes.length === 0) {
+  // Comprobar si el sitio ya cumple la solicitud.
+  const currentVerification = await verifyCurrentState(
+    instruction,
+    beforeInspection
+  );
+
+  if (currentVerification.approved === true) {
+    return {
+      success: true,
+      applied: false,
+      status: "already_satisfied",
+      message: "La solicitud ya está cumplida. No se necesitan modificaciones.",
+      explanation: plan.explanation || "",
+      completedTasks: currentVerification.verifiedTasks || [],
+      limitations: [],
+      modifiedFiles: [],
+      verification: currentVerification
+    };
+  }
+
+  return {
+    success: false,
+    applied: false,
+    status: "not_satisfied",
+    message: "El agente no propuso cambios y el sitio todavía no cumple la solicitud.",
+    explanation: plan.explanation || "",
+    verification: currentVerification,
+    completedTasks: plan.completedTasks || [],
+    limitations: plan.limitations || []
+  };
+}
+
+
+  // 3. Primera revisión del código propuesto.
+  let review = await reviewChanges(
+    instruction,
+    originalFiles,
+    changes
+  );
+
+  if (review.approved !== true) {
+    plan = await repairChanges(
+      instruction,
+      originalFiles,
+      changes,
+      review.issues || []
+    );
+
+    changes = validateChanges(plan, originalFiles);
+
+    if (changes.length === 0) {
+      return {
+        success: false,
+        applied: false,
+        message: "La primera corrección no produjo cambios.",
+        explanation: plan.explanation || "",
+        review
+      };
+    }
+
+    review = await reviewChanges(
+      instruction,
+      originalFiles,
+      changes
+    );
+
+    if (review.approved !== true) {
+      return {
+        success: false,
+        applied: false,
+        message: "La revisión del código rechazó la propuesta. No se modificaron los archivos.",
+        explanation: plan.explanation || "",
+        review,
+        limitations: plan.limitations || []
+      };
+    }
+  }
+
+  // 4. Respaldar el estado original completo.
+  const backupPath = createBackup(originalFiles);
+
+  let currentChanges = changes;
+  let currentPlan = plan;
+  let lastVerification = null;
+  let lastReview = review;
+
+  let restorationAttempted = false;
+
+  try {
+    // Tres aplicaciones como máximo:
+    // una inicial y dos intentos de reparación.
+let repairAttempts = 0;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+
+      // Aplicar la propuesta actual.
+      applyChanges(currentChanges);
+
+      // Comprobar la integridad real de todos los archivos.
+      const actualFiles = readSite();
+
+      const integrity = verifyFileIntegrity(
+        originalFiles,
+        currentChanges,
+        actualFiles
+      );
+
+      console.log(`Integridad ${attempt}:`, integrity);
+
+      if (!integrity.approved) {
+        throw new Error(
+          "La barrera de integridad rechazó los cambios: " +
+          integrity.issues.join("; ")
+        );
+      }
+
+      // Inspeccionar el sitio después de modificarlo.
+      const afterInspection = await inspectSite(
+        `attempt-${attempt}`
+      );
+
+      // Comparar el resultado con la solicitud original.
+      const verification = await verifyChange(
+        instruction,
+        beforeInspection,
+        afterInspection
+      );
+
+      lastVerification = verification;
+
+      console.log(`Verificación ${attempt}:`, verification);
+
+      // 5. Si la verificación aprueba, conservar los cambios.
+      if (verification.approved === true) {
+        return {
+          success: true,
+          applied: true,
+          explanation: currentPlan.explanation || "Cambios aplicados y verificados.",
+          completedTasks: currentPlan.completedTasks || [],
+          limitations: currentPlan.limitations || [],
+          modifiedFiles: currentChanges.map(change => change.file),
+          backup: path.relative(ROOT_DIR, backupPath),
+          review: lastReview.review || "",
+          verification,
+          attempts: attempt
+        };
+      }
+
+      // 6. Si falla el tercer intento, salir para restaurar.
+      if (attempt === 3) {
+        break;
+      }
+
+      // 7. Preparar una reparación.
+      let repaired = false;
+      let repairIssues = verification.issues || [];
+
+      while (repairAttempts < 2) {
+  repairAttempts++;
+        const repairedPlan = await repairChanges(
+          instruction,
+          originalFiles,
+          currentChanges,
+          repairIssues
+        );
+
+        const repairedChanges = validateChanges(
+          repairedPlan,
+          originalFiles
+        );
+
+        if (repairedChanges.length === 0) {
+          repairIssues = [
+            ...repairIssues,
+            "La reparación no produjo cambios nuevos."
+          ];
+          break;
+        }
+
+        // La propuesta reparada también debe pasar
+        // la revisión del código antes de aplicarse.
+        const repairedReview = await reviewChanges(
+          instruction,
+          originalFiles,
+          repairedChanges
+        );
+
+        if (repairedReview.approved === true) {
+          currentChanges = repairedChanges;
+          currentPlan = repairedPlan;
+          lastReview = repairedReview;
+          repaired = true;
+          break;
+        }
+
+        repairIssues = [
+          ...repairIssues,
+          ...(repairedReview.issues || []),
+          repairedReview.review || "La revisión rechazó la reparación."
+        ];
+      }
+
+      if (!repaired) {
+        break;
+      }
+    }
+
+    // 8. Si no se aprobó ningún intento, restaurar originales.
+    restorationAttempted = true;
+    restoreOriginalFiles(backupPath, originalFiles);
+
+    return {
+      success: false,
+      applied: false,
+      message: "El agente no logró verificar el cambio. Se restauraron los archivos originales.",
+      explanation: currentPlan.explanation || "",
+      backup: path.relative(ROOT_DIR, backupPath),
+      verification: lastVerification,
+      review: lastReview.review || "",
+      modifiedFiles: currentChanges.map(change => change.file)
+    };
+
+  } catch (error) {
+
+    // No repetir una restauración que ya se intentó.
+    if (restorationAttempted) {
+      throw new Error(
+        `El proceso falló y la restauración no pudo completarse: ${error.message}. ` +
+        `Revisa el respaldo en ${backupPath}`
+      );
+    }
+
+    // Intentar recuperar el sitio si todavía no se había intentado.
+    restorationAttempted = true;
+
+    try {
+      restoreOriginalFiles(backupPath, originalFiles);
+    } catch (restoreError) {
+      throw new Error(
+        `Error durante el proceso: ${error.message}. ` +
+        `También falló la restauración: ${restoreError.message}. ` +
+        `Revisa el respaldo en ${backupPath}`
+      );
+    }
+
+    throw new Error(
+      `${error.message}. Se restauraron los archivos originales.`
+    );
+  }
+}
+
+
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === "GET" && req.url === "/api/health") {
+    return send(res, 200, {
+      ok: true,
+      model: MODEL,
+      siteDirectory: SITE_DIR
+    });
+  }
+
+  if (req.method === "GET" && req.url === "/api/files") {
+    try {
+      return send(res, 200, { files: Object.keys(readSite()) });
+    } catch (error) {
+      return send(res, 500, { error: error.message });
+    }
+  }
+
+  if (req.method !== "POST" || req.url !== "/api/change") {
+    return send(res, 404, { error: "Ruta no encontrada." });
+  }
+
+  try {
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+      if (Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES) {
+        return send(res, 413, { error: "La solicitud es demasiado grande." });
+      }
+    }
+
+    const data = JSON.parse(body);
+    if (
+      typeof data.instruction !== "string" ||
+      !data.instruction.trim() ||
+      data.instruction.length > 3000
+    ) {
+      return send(res, 400, { error: "Envía una instrucción de texto de hasta 3000 caracteres." });
+    }
+
+    const result = await handleChange(data.instruction.trim());
+    return send(res, result.success ? 200 : 422, result);
+  } catch (error) {
+    console.error(error);
+    return send(res, 500, {
+      success: false,
+      applied: false,
+      error: error.message
+    });
+  }
+});
+
+if (require.main === module) {
+  server.listen(PORT, "127.0.0.1", () => {
+    console.log(`Agente local V2 activo en http://127.0.0.1:${PORT}`);
+    console.log(`Modelo: ${MODEL}`);
+    console.log(`Sitio: ${SITE_DIR}`);
+  });
+}
+
+module.exports = {
+  handleChange,
+  server
+};

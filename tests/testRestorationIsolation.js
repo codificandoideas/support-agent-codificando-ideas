@@ -1,0 +1,278 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const assert = require("node:assert/strict");
+
+const {
+  restoreOriginalFiles
+} = require("../agente/restoration");
+
+const ROOT = fs.mkdtempSync(
+  path.join(os.tmpdir(), "restoration-isolation-")
+);
+
+const ALLOWED = new Set([".html", ".css", ".js"]);
+const PRESERVED = new Set([
+  "assets",
+  "node_modules",
+  "dist",
+  "build",
+  ".git"
+]);
+
+let passed = 0;
+let failed = 0;
+
+function writeFile(root, relative, content) {
+  const target = path.join(root, relative);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, content);
+}
+
+function collectSiteFiles(dir, prefix = "") {
+  const output = [];
+
+  for (const entry of fs.readdirSync(dir, {
+    withFileTypes: true
+  })) {
+    if (entry.name.startsWith(".")) continue;
+
+    const absolute = path.join(dir, entry.name);
+    const relative = path.posix.join(prefix, entry.name);
+
+    if (entry.isDirectory()) {
+      if (PRESERVED.has(entry.name)) continue;
+      output.push(...collectSiteFiles(absolute, relative));
+      continue;
+    }
+
+    if (
+      entry.isFile() &&
+      ALLOWED.has(path.extname(entry.name).toLowerCase())
+    ) {
+      output.push(relative);
+    }
+  }
+
+  return output.sort();
+}
+
+function createCase(name, originalFiles) {
+  const base = path.join(ROOT, name);
+  const siteDir = path.join(base, "sitio");
+  const backupPath = path.join(base, "backups");
+
+  fs.mkdirSync(siteDir, { recursive: true });
+  fs.mkdirSync(backupPath, { recursive: true });
+
+  for (const [file, content] of Object.entries(originalFiles)) {
+    writeFile(backupPath, file, content);
+    writeFile(siteDir, file, content);
+  }
+
+  return { siteDir, backupPath };
+}
+
+function restore(context, originalFiles) {
+  return restoreOriginalFiles({
+    backupPath: context.backupPath,
+    originalFiles,
+    siteDir: context.siteDir,
+    collectSiteFiles
+  });
+}
+
+function test(name, callback) {
+  try {
+    callback();
+    passed++;
+    console.log(`PASS: ${name}`);
+  } catch (error) {
+    failed++;
+    console.error(`FAIL: ${name}`);
+    console.error(error.message);
+  }
+}
+
+// 1. Restaurar HTML y CSS modificados.
+test("Restaurar HTML y CSS originales", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>",
+    "css/styles.css": "body { color: black; }"
+  };
+
+  const context = createCase("content", original);
+
+  writeFile(context.siteDir, "index.html", "<h1>Modificado</h1>");
+  writeFile(context.siteDir, "css/styles.css", "body { color: red; }");
+
+  const result = restore(context, original);
+
+  assert.equal(result.success, true);
+  assert.equal(
+    fs.readFileSync(path.join(context.siteDir, "index.html"), "utf8"),
+    original["index.html"]
+  );
+  assert.equal(
+    fs.readFileSync(path.join(context.siteDir, "css/styles.css"), "utf8"),
+    original["css/styles.css"]
+  );
+});
+
+// 2. Eliminar archivos inesperados.
+test("Eliminar HTML, CSS y JS inesperados", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("unexpected", original);
+
+  writeFile(context.siteDir, "index.html", "<h1>Modificado</h1>");
+  writeFile(context.siteDir, "extra.html", "Extra");
+  writeFile(context.siteDir, "css/extra.css", "body {}");
+  writeFile(context.siteDir, "js/extra.js", "console.log('extra')");
+
+  restore(context, original);
+
+  assert.equal(fs.existsSync(path.join(context.siteDir, "extra.html")), false);
+  assert.equal(fs.existsSync(path.join(context.siteDir, "css/extra.css")), false);
+  assert.equal(fs.existsSync(path.join(context.siteDir, "js/extra.js")), false);
+});
+
+// 3. Eliminar archivos ocultos administrados.
+test("Eliminar HTML oculto inesperado", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("hidden", original);
+
+  writeFile(context.siteDir, ".unexpected.html", "Oculto");
+  writeFile(context.siteDir, ".unexpected.css", "body {}");
+  writeFile(context.siteDir, ".unexpected.js", "console.log('hidden')");
+
+  restore(context, original);
+
+  assert.equal(
+    fs.existsSync(path.join(context.siteDir, ".unexpected.html")),
+    false
+  );
+  assert.equal(
+    fs.existsSync(path.join(context.siteDir, ".unexpected.css")),
+    false
+  );
+  assert.equal(
+    fs.existsSync(path.join(context.siteDir, ".unexpected.js")),
+    false
+  );
+});
+
+// 4. Conservar archivos ajenos al agente.
+test("Conservar archivos .env", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("env", original);
+
+  writeFile(context.siteDir, ".env", "SECRET=test");
+  restore(context, original);
+
+  assert.equal(
+    fs.readFileSync(path.join(context.siteDir, ".env"), "utf8"),
+    "SECRET=test"
+  );
+});
+
+// 5. Conservar directorios protegidos.
+test("Conservar assets y node_modules", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("preserved", original);
+
+  writeFile(context.siteDir, "assets/image.txt", "imagen");
+  writeFile(context.siteDir, "node_modules/example/data.txt", "dependencia");
+
+  restore(context, original);
+
+  assert.equal(
+    fs.existsSync(path.join(context.siteDir, "assets/image.txt")),
+    true
+  );
+
+  assert.equal(
+    fs.existsSync(path.join(context.siteDir, "node_modules/example/data.txt")),
+    true
+  );
+});
+
+// 6. Rechazar enlaces simbólicos.
+test("Rechazar enlaces simbólicos sin modificar su destino", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("symlink", original);
+  const outside = path.join(ROOT, "outside.txt");
+
+  fs.writeFileSync(outside, "SEGURIDAD");
+
+  fs.symlinkSync(
+    outside,
+    path.join(context.siteDir, "unexpected.html")
+  );
+
+  assert.throws(
+    () => restore(context, original),
+    /enlace simbólico/
+  );
+
+  assert.equal(fs.readFileSync(outside, "utf8"), "SEGURIDAD");
+  assert.equal(
+    fs.readFileSync(path.join(context.siteDir, "index.html"), "utf8"),
+    "<h1>Original</h1>"
+  );
+});
+
+// 7. Rechazar rutas fuera del respaldo.
+test("Rechazar rutas que salen del directorio permitido", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("traversal", original);
+  const outside = path.join(ROOT, "outside.html");
+
+  fs.writeFileSync(outside, "NO MODIFICAR");
+
+  assert.throws(
+    () => restore(context, {
+      "../outside.html": "CONTENIDO MALICIOSO"
+    }),
+    /Ruta fuera del directorio permitido/
+  );
+
+  assert.equal(fs.readFileSync(outside, "utf8"), "NO MODIFICAR");
+  assert.equal(
+    fs.readFileSync(path.join(context.siteDir, "index.html"), "utf8"),
+    "<h1>Original</h1>"
+  );
+});
+
+console.log("\n========== RESULTADOS ==========");
+console.log(`Correctas: ${passed}`);
+console.log(`Fallidas: ${failed}`);
+console.log(`Total: ${passed + failed}`);
+
+fs.rmSync(ROOT, {
+  recursive: true,
+  force: true
+});
+
+if (failed > 0) {
+  process.exitCode = 1;
+} else {
+  console.log("\nTODAS LAS PRUEBAS SUPERADAS.");
+}
