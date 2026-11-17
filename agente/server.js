@@ -457,6 +457,7 @@ if (changes.length === 0) {
   const backupPath = createBackup(originalFiles);
 
   let currentChanges = changes;
+  let previousChanges = [];
   let currentPlan = plan;
   let lastVerification = null;
   let lastReview = review;
@@ -469,8 +470,14 @@ if (changes.length === 0) {
 let repairAttempts = 0;
     for (let attempt = 1; attempt <= 3; attempt++) {
 
-      // Aplicar la propuesta actual.
-      applyChanges(currentChanges);
+      // Aplicar la propuesta actual y revertir a su versión original
+      // los archivos del intento anterior que esta propuesta ya no toca.
+      const reverts = previousChanges
+        .filter(prev => !currentChanges.some(change => change.file === prev.file))
+        .map(prev => ({ file: prev.file, content: originalFiles[prev.file] }));
+
+      applyChanges([...reverts, ...currentChanges]);
+      previousChanges = currentChanges;
 
       // Comprobar la integridad real de todos los archivos.
       const actualFiles = readSite();

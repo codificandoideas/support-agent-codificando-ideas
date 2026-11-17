@@ -9,7 +9,8 @@ const tests = [
   "tests/testBackupIntegrity.js",
   "tests/testRestorationIsolation.js",
   "tests/testRealHandleChange.js",
-  "tests/testConcurrentRequests.js"
+  "tests/testConcurrentRequests.js",
+  "tests/testRepairDifferentFile.js"
 ];
 
 let passed = 0;
