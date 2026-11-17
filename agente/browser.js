@@ -14,19 +14,23 @@ const SCREENSHOT_DIR = path.resolve(
     process.env.AGENT_SCREENSHOT_DIR || path.join(ROOT_DIR, "screenshots")
 );
 
-const SITE_FILE = path.join(SITE_DIR, "index.html");
-
-async function inspectSite(stage = "before") {
+async function inspectSite(stage = "before", options = {}) {
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(stage)) {
         throw new Error("Nombre de inspección no válido.");
     }
 
-    if (!fs.existsSync(SITE_FILE)) {
+    const siteDir = path.resolve(options.siteDir || SITE_DIR);
+    const screenshotRoot = path.resolve(
+        options.screenshotDir || SCREENSHOT_DIR
+    );
+    const siteFile = path.join(siteDir, "index.html");
+
+    if (!fs.existsSync(siteFile)) {
         throw new Error("No se encontró sitio/index.html");
     }
 
     const screenshotDir = path.join(
-        SCREENSHOT_DIR,
+        screenshotRoot,
         stage
     );
 
@@ -73,7 +77,7 @@ async function inspectSite(stage = "before") {
             }
         });
 
-        const siteURL = pathToFileURL(SITE_FILE).href;
+        const siteURL = pathToFileURL(siteFile).href;
 
         await page.goto(siteURL, {
             waitUntil: "load",
