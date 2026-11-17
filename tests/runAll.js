@@ -8,7 +8,8 @@ const tests = [
   "tests/testAgentFlow.js",
   "tests/testBackupIntegrity.js",
   "tests/testRestorationIsolation.js",
-  "tests/testRealHandleChange.js"
+  "tests/testRealHandleChange.js",
+  "tests/testConcurrentRequests.js"
 ];
 
 let passed = 0;
