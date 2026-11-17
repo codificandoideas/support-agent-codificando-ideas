@@ -356,7 +356,7 @@ function restoreOriginalFiles(backupPath, originalFiles) {
   });
 }
 
-async function handleChange(instruction) {
+async function performChange(instruction) {
   const originalFiles = readSite();
 
   // 1. Inspeccionar el sitio antes de modificarlo.
@@ -627,6 +627,25 @@ let repairAttempts = 0;
 
 
 
+let changeInProgress = false;
+
+async function handleChange(instruction) {
+  if (changeInProgress) {
+    const error = new Error("Ya hay un cambio en curso.");
+    error.code = "CHANGE_IN_PROGRESS";
+    throw error;
+  }
+
+  changeInProgress = true;
+
+  try {
+    return await performChange(instruction);
+  } finally {
+    changeInProgress = false;
+  }
+}
+
+
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/api/health") {
     return send(res, 200, {
@@ -669,6 +688,15 @@ const server = http.createServer(async (req, res) => {
     const result = await handleChange(data.instruction.trim());
     return send(res, result.success ? 200 : 422, result);
   } catch (error) {
+    if (error.code === "CHANGE_IN_PROGRESS") {
+      return send(res, 409, {
+        success: false,
+        applied: false,
+        code: error.code,
+        error: error.message
+      });
+    }
+
     console.error(error);
     return send(res, 500, {
       success: false,
