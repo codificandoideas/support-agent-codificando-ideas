@@ -10,15 +10,18 @@ const siteDir = path.join(tempRoot, "site");
 const previewDir = path.join(tempRoot, "previews");
 
 const git = (...args) => execFileSync("git", ["-C", siteDir, ...args], { encoding: "utf8" }).trim();
-const html = heading => `<!DOCTYPE html>
+const html = (heading, logo = "img/logo.png") => `<!DOCTYPE html>
 <html lang="es">
 <head><meta charset="UTF-8"><title>Prueba</title><link rel="stylesheet" href="css/styles.css"></head>
-<body><main><h1>${heading}</h1></main></body>
+<body><main><h1>${heading}</h1><img src="${logo}" alt="Logo"></main></body>
 </html>`;
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
 
 fs.mkdirSync(path.join(siteDir, "css"), { recursive: true });
 fs.writeFileSync(path.join(siteDir, "index.html"), html("Original"));
 fs.writeFileSync(path.join(siteDir, "css/styles.css"), "h1 { color: navy; }");
+fs.mkdirSync(path.join(siteDir, "img"));
+fs.writeFileSync(path.join(siteDir, "img/logo.png"), png);
 execFileSync("git", ["init", "-q", "-b", "main", siteDir]);
 git("add", "-A");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base");
@@ -44,10 +47,11 @@ const reply = data => ({
 global.fetch = async (url, options) => {
   if (!String(url).includes("/mock")) return originalFetch(url, options);
 
-  const prompt = JSON.parse(options.body).messages[0].content;
+  const [{ content: prompt }, { content: userMessage }] = JSON.parse(options.body).messages;
+  const upload = /assets\/uploads\/[a-f0-9]+\.png/.exec(userMessage)?.[0];
   const plan = {
     explanation: "Cambio de prueba.",
-    changes: [{ file: "index.html", content: html(nextHeading) }],
+    changes: [{ file: "index.html", content: html(nextHeading, upload) }],
     completedTasks: ["Cambiar encabezado"],
     limitations: []
   };
@@ -83,6 +87,7 @@ async function call(method, urlPath, body, headers = {}) {
   return {
     status: response.status,
     type: response.headers.get("content-type"),
+    frame: response.headers.get("x-frame-options"),
     csp: response.headers.get("content-security-policy"),
     text,
     json
@@ -182,6 +187,50 @@ async function main() {
   assert.equal((await call("POST", "/api/change/no-existe/approve")).status, 404);
   assert.equal(JSON.parse(fs.readFileSync(path.join(previewDir, "estado.json"), "utf8"))[id].status, "approved");
   console.log("✓ Estado guardado en estado.json.");
+
+  console.log("\n--- Imagen nueva y página de aprobación ---");
+  assert.equal((await call("POST", "/api/change", { instruction: "x", image: { base64: "aG9sYQ==" } })).status, 400);
+  assert.equal(branches(), "");
+
+  nextHeading = "Con imagen";
+  const withImage = await call("POST", "/api/change", {
+    instruction: "Cambia el logo por esta imagen",
+    image: { base64: png.toString("base64") }
+  });
+  assert.equal(withImage.status, 200, withImage.text);
+  const imageId = withImage.json.id;
+  assert.equal(withImage.json.reviewUrl, `${base}/review/${imageId}`);
+
+  const uploaded = /assets\/uploads\/[a-f0-9]+\.png/.exec((await call("GET", `/preview/${imageId}/`)).text)?.[0];
+  assert.ok(uploaded, "la vista previa debe usar la imagen subida");
+  const servedImage = await call("GET", `/preview/${imageId}/${uploaded}`);
+  assert.equal(servedImage.status, 200);
+  assert.equal(servedImage.type, "image/png");
+  assert.equal(fs.existsSync(path.join(siteDir, uploaded)), false, "la imagen no llega a main sin aprobar");
+  console.log("✓ La imagen subida queda solo en la rama y la vista previa la muestra.");
+
+  const review = await call("GET", `/review/${imageId}`);
+  assert.equal(review.status, 200);
+  assert.match(review.type, /text\/html/);
+  assert.equal(review.frame, "DENY");
+  assert.match(review.text, /Aceptar cambio/);
+  const info = await call("GET", `/api/change/${imageId}`);
+  assert.deepEqual(info.json, { id: imageId, status: "pending", instruction: "Cambia el logo por esta imagen" });
+  assert.equal((await call("GET", "/api/change/no-existe")).status, 404);
+  console.log("✓ Página de aprobación y estado del cambio disponibles.");
+
+  console.log("\n--- Sitio con cambios sin commit ---");
+  fs.writeFileSync(path.join(siteDir, "borrador.html"), "<p>sin commit</p>");
+  assert.equal((await requestChange("Sucio")).status, 409);
+  assert.equal((await call("POST", `/api/change/${imageId}/approve`)).status, 409);
+  assert.equal((await call("GET", `/api/change/${imageId}`)).json.status, "pending");
+  fs.unlinkSync(path.join(siteDir, "borrador.html"));
+  console.log("✓ Con cambios sin commit no se crean ni se aprueban ramas.");
+
+  assert.equal((await call("POST", `/api/change/${imageId}/approve`)).status, 200);
+  assert.equal(mainHTML(), html("Con imagen", uploaded));
+  assert.ok(fs.readFileSync(path.join(siteDir, uploaded)).equals(png));
+  console.log("✓ Al aprobar, la imagen y el HTML llegan a main.");
 }
 
 main()

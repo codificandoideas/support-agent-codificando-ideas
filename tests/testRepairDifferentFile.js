@@ -5,6 +5,9 @@ const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 
+// Esta prueba cubre reparaciones entre archivos CSS/HTML, fuera del modo "solo editar".
+process.env.AGENT_EDIT_ONLY = "0";
+
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "repair-file-test-"));
 const siteDir = path.join(tempRoot, "site");
 fs.mkdirSync(path.join(siteDir, "css"), { recursive: true });

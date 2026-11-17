@@ -11,7 +11,8 @@ const tests = [
   "tests/testRealHandleChange.js",
   "tests/testConcurrentRequests.js",
   "tests/testRepairDifferentFile.js",
-  "tests/testBranchPreview.js"
+  "tests/testBranchPreview.js",
+  "tests/testEditOnly.js"
 ];
 
 let passed = 0;

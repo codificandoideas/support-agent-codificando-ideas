@@ -34,7 +34,15 @@ const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js"]);
 const MAX_FILES = 30;
 const MAX_FILE_CHARS = 50000;
 const MAX_TOTAL_CHARS = 120000;
-const MAX_REQUEST_BYTES = 12000;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+// La imagen viaja en base64 dentro del JSON (~4/3 de su tamaño).
+const MAX_REQUEST_BYTES = 12000 + Math.ceil(MAX_IMAGE_BYTES * 4 / 3);
+// Solo editar: el agente solo puede cambiar textos del HTML y src/alt de <img>. AGENT_EDIT_ONLY=0 lo desactiva.
+const EDIT_ONLY = process.env.AGENT_EDIT_ONLY !== "0";
+const EDIT_ONLY_RULE = EDIT_ONLY
+  ? `
+- SOLO EDITAR: únicamente puedes cambiar textos visibles del HTML y el src/alt de etiquetas <img> existentes. No agregues, quites ni muevas etiquetas, no cambies otros atributos y no modifiques archivos CSS ni JS. Si la solicitud requiere más que eso, no hagas cambios y explícalo en "limitations".`
+  : "";
 const MAX_CHANGES = 12;
 
 function send(res, status, data) {
@@ -182,7 +190,7 @@ REGLAS OBLIGATORIAS:
   "completedTasks": ["tarea que sí quedó reflejada"],
   "limitations": ["limitación real, si existe"]
 }
-- Si no hay cambios necesarios, devuelve "changes": [].
+- Si no hay cambios necesarios, devuelve "changes": [].${EDIT_ONLY_RULE}
 `
     },
     {
@@ -192,7 +200,53 @@ REGLAS OBLIGATORIAS:
   ];
 }
 
-async function reviewChanges(instruction, before, changes) {
+// Etiquetas, comentarios y bloques <script>/<style> completos: todo lo que no es texto.
+const HTML_TOKENS = /<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<[^>]*>/gi;
+const IMG_EDITABLE_ATTRS = /\s(?:src|alt|srcset)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const IMG_SRC = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+
+function htmlSkeleton(html) {
+  return (html.match(HTML_TOKENS) || [])
+    .map(tag => (/^<img\b/i.test(tag) ? tag.replace(IMG_EDITABLE_ATTRS, "") : tag)
+      .replace(/\s+/g, " ")
+      .replace(/\s*\/?>$/, ">"))
+    .join("\n");
+}
+
+function imageSources(html) {
+  return [...html.matchAll(IMG_SRC)].map(match => match[1] ?? match[2] ?? match[3]);
+}
+
+function editOnlyIssues(originalFiles, changes, uploadedImage = null) {
+  const knownImages = new Set(Object.values(originalFiles).flatMap(imageSources));
+  if (uploadedImage) knownImages.add(uploadedImage);
+
+  const issues = [];
+  for (const { file, content } of changes) {
+    if (path.extname(file).toLowerCase() !== ".html") {
+      issues.push(`${file}: solo se pueden editar textos e imágenes del HTML, no CSS ni JS.`);
+      continue;
+    }
+    if (htmlSkeleton(content) !== htmlSkeleton(originalFiles[file])) {
+      issues.push(`${file}: se agregaron, quitaron o cambiaron etiquetas o atributos; solo se permite cambiar textos y el src/alt de imágenes.`);
+    }
+    for (const src of imageSources(content)) {
+      if (!knownImages.has(src)) {
+        issues.push(`${file}: la imagen "${src}" no es del sitio ni la subió el cliente.`);
+      }
+    }
+  }
+  return issues;
+}
+
+async function reviewChanges(instruction, before, changes, uploadedImage = null) {
+  if (EDIT_ONLY) {
+    const issues = editOnlyIssues(before, changes, uploadedImage);
+    if (issues.length) {
+      return { approved: false, issues, review: "La propuesta cambia más que textos e imágenes." };
+    }
+  }
+
   return askOllama([
     {
       role: "system",
@@ -226,7 +280,7 @@ Devuelve exclusivamente JSON con:
   "completedTasks": ["..."],
   "limitations": []
 }
-Solo modifica archivos que existan en el conjunto proporcionado. Conserva todo lo que no necesite cambiar. Atiende todos los problemas del revisor y todas las partes de la solicitud.`
+Solo modifica archivos que existan en el conjunto proporcionado. Conserva todo lo que no necesite cambiar. Atiende todos los problemas del revisor y todas las partes de la solicitud.${EDIT_ONLY_RULE}`
     },
     {
       role: "user",
@@ -362,7 +416,15 @@ function restoreOriginalFiles(backupPath, originalFiles, siteDir = SITE_DIR) {
   });
 }
 
-async function performChange(instruction, siteDir = SITE_DIR) {
+async function performChange(instruction, siteDir = SITE_DIR, image = null) {
+  let uploadedImage = null;
+  if (image) {
+    uploadedImage = `assets/uploads/${crypto.randomBytes(8).toString("hex")}.${image.ext}`;
+    fs.mkdirSync(path.join(siteDir, "assets", "uploads"), { recursive: true });
+    fs.writeFileSync(path.join(siteDir, uploadedImage), image.buffer);
+    instruction += `\n\nImagen nueva subida por el cliente: ${uploadedImage}. Úsala como src de la imagen que corresponda.`;
+  }
+
   const originalFiles = readSite(siteDir);
 
   // 1. Inspeccionar el sitio antes de modificarlo.
@@ -415,11 +477,7 @@ if (changes.length === 0) {
 
 
   // 3. Primera revisión del código propuesto.
-  let review = await reviewChanges(
-    instruction,
-    originalFiles,
-    changes
-  );
+  let review = await reviewChanges(instruction, originalFiles, changes, uploadedImage);
 
   if (review.approved !== true) {
     plan = await repairChanges(
@@ -441,11 +499,7 @@ if (changes.length === 0) {
       };
     }
 
-    review = await reviewChanges(
-      instruction,
-      originalFiles,
-      changes
-    );
+    review = await reviewChanges(instruction, originalFiles, changes, uploadedImage);
 
     if (review.approved !== true) {
       return {
@@ -569,11 +623,7 @@ let repairAttempts = 0;
 
         // La propuesta reparada también debe pasar
         // la revisión del código antes de aplicarse.
-        const repairedReview = await reviewChanges(
-          instruction,
-          originalFiles,
-          repairedChanges
-        );
+        const repairedReview = await reviewChanges(instruction, originalFiles, repairedChanges, uploadedImage);
 
         if (repairedReview.approved === true) {
           currentChanges = repairedChanges;
@@ -687,8 +737,17 @@ function removePreview(id) {
   try { git(SITE_DIR, "branch", "-D", `cambio/${id}`); } catch {}
 }
 
-async function changeInBranch(instruction) {
-  const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+function assertSiteCommitted() {
+  if (git(SITE_DIR, "status", "--porcelain")) {
+    throw httpError(409, "El sitio tiene cambios sin commit. Haz commit en el repo del sitio antes de continuar.");
+  }
+}
+
+async function changeInBranch(instruction, image) {
+  // Las ramas salen del último commit: una edición sin commit no se vería en el cambio.
+  assertSiteCommitted();
+  // El id va en la URL que se comparte con el cliente: debe ser difícil de adivinar.
+  const id = `${Date.now().toString(36)}-${crypto.randomBytes(8).toString("hex")}`;
   const branch = `cambio/${id}`;
   const worktree = path.join(PREVIEW_DIR, id);
 
@@ -696,7 +755,7 @@ async function changeInBranch(instruction) {
   git(SITE_DIR, "worktree", "add", "-b", branch, worktree, "HEAD");
 
   try {
-    const result = await performChange(instruction, worktree);
+    const result = await performChange(instruction, worktree, image);
 
     if (!result.applied) {
       removePreview(id);
@@ -718,7 +777,8 @@ async function changeInBranch(instruction) {
       status: "pending_approval",
       id,
       branch,
-      previewPath: `/preview/${id}/`
+      previewPath: `/preview/${id}/`,
+      reviewPath: `/review/${id}`
     };
   } catch (error) {
     removePreview(id);
@@ -735,6 +795,7 @@ function decideChange(id, action) {
   }
 
   if (action === "approve") {
+    assertSiteCommitted();
     try {
       git(SITE_DIR, "merge", "--ff-only", entry.branch);
     } catch {
@@ -810,6 +871,31 @@ function servePreview(req, res) {
 }
 
 
+// El tipo sale de los primeros bytes, no del nombre. Sin SVG: puede llevar scripts.
+function parseImage(image) {
+  if (image === undefined || image === null) return null;
+  if (typeof image.base64 !== "string") {
+    throw httpError(400, "image.base64 debe ser texto en base64.");
+  }
+
+  const buffer = Buffer.from(image.base64, "base64");
+  if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) {
+    throw httpError(400, `La imagen debe pesar menos de ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+  }
+
+  const head = buffer.subarray(0, 12);
+  const ext =
+    head.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) ? "png" :
+    head.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? "jpg" :
+    head.subarray(0, 4).toString("latin1") === "GIF8" ? "gif" :
+    head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WEBP" ? "webp" :
+    null;
+
+  if (!ext) throw httpError(400, "Solo se aceptan imágenes PNG, JPG, GIF o WEBP.");
+  return { buffer, ext };
+}
+
+
 let changeInProgress = false;
 
 async function withLock(task) {
@@ -828,9 +914,11 @@ async function withLock(task) {
   }
 }
 
-function handleChange(instruction) {
+function handleChange(instruction, image = null) {
   return withLock(() =>
-    isGitRoot(SITE_DIR) ? changeInBranch(instruction) : performChange(instruction)
+    isGitRoot(SITE_DIR)
+      ? changeInBranch(instruction, image)
+      : performChange(instruction, SITE_DIR, image)
   );
 }
 
@@ -859,6 +947,27 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && req.url.startsWith("/preview/")) {
     return servePreview(req, res);
+  }
+
+  if (req.method === "GET" && /^\/review\/[a-z0-9-]+$/.test(req.url)) {
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      // Nadie puede incrustar la página y engañar al cliente para que pulse "Aceptar".
+      "X-Frame-Options": "DENY"
+    });
+    return fs.createReadStream(path.join(__dirname, "review.html")).pipe(res);
+  }
+
+  const changeStatus = /^\/api\/change\/([a-z0-9-]+)$/.exec(req.url);
+  if (req.method === "GET" && changeStatus) {
+    const entry = loadState()[changeStatus[1]];
+    if (!entry) return send(res, 404, { error: "Cambio no encontrado." });
+    return send(res, 200, {
+      id: changeStatus[1],
+      status: entry.status,
+      instruction: entry.instruction
+    });
   }
 
   const decision = /^\/api\/change\/([a-z0-9-]+)\/(approve|reject)$/.exec(req.url);
@@ -893,9 +1002,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: "Envía una instrucción de texto de hasta 3000 caracteres." });
     }
 
-    const result = await handleChange(data.instruction.trim());
+    const image = parseImage(data.image);
+    const result = await handleChange(data.instruction.trim(), image);
     if (result.previewPath) {
       result.previewUrl = `http://${req.headers.host}${result.previewPath}`;
+      result.reviewUrl = `http://${req.headers.host}${result.reviewPath}`;
     }
     return send(res, result.success ? 200 : 422, result);
   } catch (error) {
@@ -906,6 +1017,10 @@ const server = http.createServer(async (req, res) => {
         code: error.code,
         error: error.message
       });
+    }
+
+    if (error.status) {
+      return send(res, error.status, { success: false, applied: false, error: error.message });
     }
 
     console.error(error);
@@ -927,5 +1042,7 @@ if (require.main === module) {
 
 module.exports = {
   handleChange,
+  editOnlyIssues,
+  parseImage,
   server
 };
