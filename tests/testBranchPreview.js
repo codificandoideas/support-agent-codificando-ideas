@@ -70,17 +70,23 @@ global.fetch = async (url, options) => {
 const { server } = require("../agente/server");
 let base;
 
-async function call(method, urlPath, body) {
+async function call(method, urlPath, body, headers = {}) {
   const response = await originalFetch(base + urlPath, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: body && JSON.stringify(body),
     redirect: "manual"
   });
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
-  return { status: response.status, type: response.headers.get("content-type"), text, json };
+  return {
+    status: response.status,
+    type: response.headers.get("content-type"),
+    csp: response.headers.get("content-security-policy"),
+    text,
+    json
+  };
 }
 
 const mainHTML = () => fs.readFileSync(path.join(siteDir, "index.html"), "utf8");
@@ -123,6 +129,13 @@ async function main() {
   assert.equal(css.status, 200);
   assert.match(css.type, /text\/css/);
   assert.equal((await call("GET", `/preview/${id}`)).status, 301);
+
+  assert.match(page.csp, /^sandbox /, "la vista previa debe ir en sandbox");
+  for (const origin of ["null", "http://evil.example"]) {
+    const forged = await call("POST", `/api/change/${id}/approve`, null, { Origin: origin });
+    assert.equal(forged.status, 403, `Origin ${origin}`);
+  }
+  assert.equal(mainHTML(), html("Original"), "un origen ajeno no puede aprobar");
 
   fs.symlinkSync("/etc/hostname", path.join(previewDir, id, "fuga.html"));
   for (const bad of [

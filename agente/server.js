@@ -802,7 +802,9 @@ function servePreview(req, res) {
 
   res.writeHead(200, {
     "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.
+    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups"
   });
   fs.createReadStream(file).pipe(res);
 }
@@ -848,6 +850,11 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       return send(res, 500, { error: error.message });
     }
+  }
+
+  // Anti-CSRF: los navegadores siempre mandan Origin en un POST; solo se acepta el propio servidor.
+  if (req.method === "POST" && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
+    return send(res, 403, { success: false, error: "Origen no permitido." });
   }
 
   if (req.method === "GET" && req.url.startsWith("/preview/")) {
