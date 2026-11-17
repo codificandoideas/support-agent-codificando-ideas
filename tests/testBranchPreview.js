@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const http = require("node:http");
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "branch-preview-test-"));
 const siteDir = path.join(tempRoot, "site");
@@ -71,7 +72,7 @@ global.fetch = async (url, options) => {
   throw new Error("Prompt no reconocido: " + prompt.slice(0, 80));
 };
 
-const { server } = require("../agente/server");
+const { server, cleanOrphanPreviews } = require("../agente/server");
 let base;
 
 async function call(method, urlPath, body, headers = {}) {
@@ -92,6 +93,18 @@ async function call(method, urlPath, body, headers = {}) {
     text,
     json
   };
+}
+
+// fetch no deja cambiar Host; http.request sí (simula DNS rebinding).
+function rawRequest(method, urlPath, headers = {}, body = "") {
+  return new Promise((resolve, reject) => {
+    const req = http.request(`${base}${urlPath}`, { method, headers }, res => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
 }
 
 const mainHTML = () => fs.readFileSync(path.join(siteDir, "index.html"), "utf8");
@@ -231,6 +244,35 @@ async function main() {
   assert.equal(mainHTML(), html("Con imagen", uploaded));
   assert.ok(fs.readFileSync(path.join(siteDir, uploaded)).equals(png));
   console.log("✓ Al aprobar, la imagen y el HTML llegan a main.");
+
+  console.log("\n--- Riesgos corregidos ---");
+  const evilHost = `evil.example:${server.address().port}`;
+  assert.equal(await rawRequest("POST", `/api/change/${imageId}/reject`, { Host: evilHost, Origin: `http://${evilHost}` }), 403);
+  assert.equal(await rawRequest("GET", `/api/change/${imageId}`, { Host: evilHost }), 403);
+  assert.equal(await rawRequest("GET", "/api/health", { Host: `localhost:${server.address().port}` }), 200);
+  console.log("✓ DNS rebinding bloqueado: solo se aceptan 127.0.0.1 y localhost.");
+
+  assert.equal(await rawRequest("POST", "/api/change", { "Content-Type": "application/json" }, "{mal"), 400);
+  assert.equal(await rawRequest("POST", "/api/change", { "Content-Type": "application/json" }, "null"), 400);
+  console.log("✓ JSON inválido devuelve 400.");
+
+  const pending = await requestChange("Pendiente");
+  assert.equal(pending.status, 200, pending.text);
+  const nosniff = await originalFetch(`${base}/preview/${pending.json.id}/`);
+  assert.equal(nosniff.headers.get("x-content-type-options"), "nosniff");
+  console.log("✓ La vista previa envía nosniff.");
+
+  git("worktree", "add", "-q", "-b", "cambio/huerfano-1", path.join(previewDir, "huerfano-1"), "HEAD");
+  git("branch", "cambio/solo-rama");
+  fs.mkdirSync(path.join(previewDir, "carpeta-suelta"));
+  assert.deepEqual(cleanOrphanPreviews().sort(), ["carpeta-suelta", "huerfano-1", "solo-rama"]);
+  assert.equal(branches(), `cambio/${pending.json.id}`, "el cambio pendiente debe sobrevivir");
+  assert.deepEqual(fs.readdirSync(previewDir).sort(), [pending.json.id, "estado.json"].sort());
+  assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 200);
+  console.log("✓ Al arrancar se borran ramas y carpetas huérfanas, no las pendientes.");
+
+  assert.equal(fs.existsSync(path.join(previewDir, "estado.json.tmp")), false);
+  console.log("✓ estado.json se escribe sin dejar temporales.");
 }
 
 main()

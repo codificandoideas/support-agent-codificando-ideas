@@ -727,7 +727,9 @@ function saveState(id, data) {
   const state = loadState();
   state[id] = { ...state[id], ...data, updatedAt: new Date().toISOString() };
   fs.mkdirSync(PREVIEW_DIR, { recursive: true });
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+  // Temporal + rename: si el proceso muere a mitad, estado.json queda entero.
+  fs.writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 2));
+  fs.renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
 }
 
 function removePreview(id) {
@@ -735,6 +737,23 @@ function removePreview(id) {
   // Cada paso por separado: si uno falla, los demás igual limpian.
   try { git(SITE_DIR, "worktree", "prune"); } catch {}
   try { git(SITE_DIR, "branch", "-D", `cambio/${id}`); } catch {}
+}
+
+// Ramas y carpetas que quedaron de un cambio interrumpido (p. ej. el servidor se reinició).
+function cleanOrphanPreviews() {
+  if (!isGitRoot(SITE_DIR)) return [];
+
+  const state = loadState();
+  const folders = fs.existsSync(PREVIEW_DIR)
+    ? fs.readdirSync(PREVIEW_DIR, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name)
+    : [];
+  const branchIds = git(SITE_DIR, "branch", "--list", "--format=%(refname:short)", "cambio/*")
+    .split("\n").filter(Boolean).map(branch => branch.slice("cambio/".length));
+
+  const orphans = [...new Set([...folders, ...branchIds])]
+    .filter(id => state[id]?.status !== "pending");
+  orphans.forEach(removePreview);
+  return orphans;
 }
 
 function assertSiteCommitted() {
@@ -864,6 +883,7 @@ function servePreview(req, res) {
   res.writeHead(200, {
     "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
     // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.
     "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups"
   });
@@ -924,6 +944,12 @@ function handleChange(instruction, image = null) {
 
 
 const server = http.createServer(async (req, res) => {
+  // Anti DNS rebinding: un dominio ajeno que apunte a 127.0.0.1 llega con su propio Host.
+  const { port } = server.address();
+  if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host)) {
+    return send(res, 403, { error: "Host no permitido." });
+  }
+
   if (req.method === "GET" && req.url === "/api/health") {
     return send(res, 200, {
       ok: true,
@@ -993,9 +1019,14 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const data = JSON.parse(body);
+    let data;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return send(res, 400, { error: "El cuerpo debe ser JSON válido." });
+    }
     if (
-      typeof data.instruction !== "string" ||
+      typeof data?.instruction !== "string" ||
       !data.instruction.trim() ||
       data.instruction.length > 3000
     ) {
@@ -1033,6 +1064,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  const orphans = cleanOrphanPreviews();
+  if (orphans.length) console.log(`Ramas huérfanas eliminadas: ${orphans.join(", ")}`);
+
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`Agente local V2 activo en http://127.0.0.1:${PORT}`);
     console.log(`Modelo: ${MODEL}`);
@@ -1043,6 +1077,7 @@ if (require.main === module) {
 module.exports = {
   handleChange,
   editOnlyIssues,
+  cleanOrphanPreviews,
   parseImage,
   server
 };
