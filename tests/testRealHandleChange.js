@@ -172,7 +172,11 @@ function mockOllama(req, res) {
 
 function resetSite(siteDir) {
   fs.rmSync(siteDir, { recursive: true, force: true });
-  fs.cpSync(SOURCE_SITE, siteDir, { recursive: true });
+  fs.cpSync(SOURCE_SITE, siteDir, {
+    recursive: true,
+    // Sin .git: estas pruebas usan el modo directo, no ramas.
+    filter: source => path.basename(source) !== ".git"
+  });
 }
 
 async function main() {
@@ -186,7 +190,11 @@ async function main() {
 
   fs.mkdirSync(backupDir, { recursive: true });
   fs.mkdirSync(screenshotDir, { recursive: true });
-  fs.cpSync(SOURCE_SITE, siteDir, { recursive: true });
+  fs.cpSync(SOURCE_SITE, siteDir, {
+    recursive: true,
+    // Sin .git: estas pruebas usan el modo directo, no ramas.
+    filter: source => path.basename(source) !== ".git"
+  });
 
   const originalFiles = collectManagedFiles(siteDir);
 

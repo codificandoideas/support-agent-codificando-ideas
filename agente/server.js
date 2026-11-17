@@ -1,6 +1,8 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
+const { execFileSync } = require("node:child_process");
 
 const { inspectSite } = require("./browser");
 const {
@@ -18,6 +20,10 @@ const SITE_DIR = path.resolve(
 
 const BACKUP_DIR = path.resolve(
   process.env.AGENT_BACKUP_DIR || path.join(ROOT_DIR, "backups")
+);
+
+const PREVIEW_DIR = path.resolve(
+  process.env.AGENT_PREVIEW_DIR || path.join(ROOT_DIR, "previews")
 );
 
 const PORT = Number(process.env.AGENT_PORT || 3000);
@@ -68,12 +74,12 @@ function collectSiteFiles(dir = SITE_DIR, prefix = "") {
   return output.sort();
 }
 
-function readSite() {
-  if (!fs.existsSync(SITE_DIR)) {
-    throw new Error(`No existe la carpeta del sitio: ${SITE_DIR}`);
+function readSite(siteDir = SITE_DIR) {
+  if (!fs.existsSync(siteDir)) {
+    throw new Error(`No existe la carpeta del sitio: ${siteDir}`);
   }
 
-  const fileNames = collectSiteFiles();
+  const fileNames = collectSiteFiles(siteDir);
   if (fileNames.length === 0) {
     throw new Error("No encontré archivos HTML, CSS o JavaScript dentro de sitio/.");
   }
@@ -85,7 +91,7 @@ function readSite() {
   let total = 0;
 
   for (const relative of fileNames) {
-    const absolute = path.join(SITE_DIR, relative);
+    const absolute = path.join(siteDir, relative);
     const content = fs.readFileSync(absolute, "utf8");
 
     if (content.length > MAX_FILE_CHARS) {
@@ -336,9 +342,9 @@ function createBackup(originalFiles) {
 }
 
 
-function applyChanges(changes) {
+function applyChanges(changes, siteDir = SITE_DIR) {
   for (const change of changes) {
-    const target = path.join(SITE_DIR, change.file);
+    const target = path.join(siteDir, change.file);
     const temp = `${target}.agent-tmp`;
 
     fs.writeFileSync(temp, change.content, "utf8");
@@ -347,20 +353,20 @@ function applyChanges(changes) {
 }
 
 
-function restoreOriginalFiles(backupPath, originalFiles) {
+function restoreOriginalFiles(backupPath, originalFiles, siteDir = SITE_DIR) {
   return restoreFiles({
     backupPath,
     originalFiles,
-    siteDir: SITE_DIR,
+    siteDir,
     collectSiteFiles
   });
 }
 
-async function performChange(instruction) {
-  const originalFiles = readSite();
+async function performChange(instruction, siteDir = SITE_DIR) {
+  const originalFiles = readSite(siteDir);
 
   // 1. Inspeccionar el sitio antes de modificarlo.
-  const beforeInspection = await inspectSite("before");
+  const beforeInspection = await inspectSite("before", { siteDir });
 
   if (!beforeInspection?.snapshot) {
     throw new Error("No se pudo inspeccionar el sitio antes del cambio.");
@@ -476,11 +482,11 @@ let repairAttempts = 0;
         .filter(prev => !currentChanges.some(change => change.file === prev.file))
         .map(prev => ({ file: prev.file, content: originalFiles[prev.file] }));
 
-      applyChanges([...reverts, ...currentChanges]);
+      applyChanges([...reverts, ...currentChanges], siteDir);
       previousChanges = currentChanges;
 
       // Comprobar la integridad real de todos los archivos.
-      const actualFiles = readSite();
+      const actualFiles = readSite(siteDir);
 
       const integrity = verifyFileIntegrity(
         originalFiles,
@@ -499,7 +505,8 @@ let repairAttempts = 0;
 
       // Inspeccionar el sitio después de modificarlo.
       const afterInspection = await inspectSite(
-        `attempt-${attempt}`
+        `attempt-${attempt}`,
+        { siteDir }
       );
 
       // Comparar el resultado con la solicitud original.
@@ -590,7 +597,7 @@ let repairAttempts = 0;
 
     // 8. Si no se aprobó ningún intento, restaurar originales.
     restorationAttempted = true;
-    restoreOriginalFiles(backupPath, originalFiles);
+    restoreOriginalFiles(backupPath, originalFiles, siteDir);
 
     return {
       success: false,
@@ -617,7 +624,7 @@ let repairAttempts = 0;
     restorationAttempted = true;
 
     try {
-      restoreOriginalFiles(backupPath, originalFiles);
+      restoreOriginalFiles(backupPath, originalFiles, siteDir);
     } catch (restoreError) {
       throw new Error(
         `Error durante el proceso: ${error.message}. ` +
@@ -634,9 +641,176 @@ let repairAttempts = 0;
 
 
 
+// ---------- Ramas, vista previa y aprobación ----------
+
+const STATE_FILE = path.join(PREVIEW_DIR, "estado.json");
+
+function git(dir, ...args) {
+  return execFileSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  }).trim();
+}
+
+// Solo se trabaja con ramas si el sitio es la raíz de su propio repo git.
+function isGitRoot(dir) {
+  try {
+    return fs.realpathSync(git(dir, "rev-parse", "--show-toplevel")) === fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+function httpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function loadState() {
+  return fs.existsSync(STATE_FILE)
+    ? JSON.parse(fs.readFileSync(STATE_FILE, "utf8"))
+    : {};
+}
+
+function saveState(id, data) {
+  const state = loadState();
+  state[id] = { ...state[id], ...data, updatedAt: new Date().toISOString() };
+  fs.mkdirSync(PREVIEW_DIR, { recursive: true });
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+}
+
+function removePreview(id) {
+  fs.rmSync(path.join(PREVIEW_DIR, id), { recursive: true, force: true });
+  // Cada paso por separado: si uno falla, los demás igual limpian.
+  try { git(SITE_DIR, "worktree", "prune"); } catch {}
+  try { git(SITE_DIR, "branch", "-D", `cambio/${id}`); } catch {}
+}
+
+async function changeInBranch(instruction) {
+  const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+  const branch = `cambio/${id}`;
+  const worktree = path.join(PREVIEW_DIR, id);
+
+  fs.mkdirSync(PREVIEW_DIR, { recursive: true });
+  git(SITE_DIR, "worktree", "add", "-b", branch, worktree, "HEAD");
+
+  try {
+    const result = await performChange(instruction, worktree);
+
+    if (!result.applied) {
+      removePreview(id);
+      return result;
+    }
+
+    git(worktree, "add", "-A");
+    git(
+      worktree,
+      "-c", "user.name=Agente",
+      "-c", "user.email=agente@localhost",
+      "commit", "-m", `Cambio ${id}: ${instruction.slice(0, 72)}`
+    );
+
+    saveState(id, { status: "pending", branch, instruction });
+
+    return {
+      ...result,
+      status: "pending_approval",
+      id,
+      branch,
+      previewPath: `/preview/${id}/`
+    };
+  } catch (error) {
+    removePreview(id);
+    throw error;
+  }
+}
+
+function decideChange(id, action) {
+  const entry = loadState()[id];
+
+  if (!entry) throw httpError(404, "Cambio no encontrado.");
+  if (entry.status !== "pending") {
+    throw httpError(409, `El cambio ya fue ${entry.status === "approved" ? "aprobado" : "rechazado"}.`);
+  }
+
+  if (action === "approve") {
+    try {
+      git(SITE_DIR, "merge", "--ff-only", entry.branch);
+    } catch {
+      throw httpError(409, "El sitio cambió desde que se creó esta rama. Recházala y vuelve a pedir el cambio.");
+    }
+  }
+
+  removePreview(id);
+  const status = action === "approve" ? "approved" : "rejected";
+  saveState(id, { status });
+
+  return { success: true, id, status };
+}
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon"
+};
+
+// shortcut: rutas absolutas del sitio ("/css/x.css") no funcionan bajo /preview/<id>/; usar un puerto o subdominio por vista previa si los sitios reales las usan.
+function servePreview(req, res) {
+  const { pathname } = new URL(req.url, "http://localhost");
+  const match = /^\/preview\/([a-z0-9-]+)(\/.*)?$/.exec(pathname);
+
+  if (!match || loadState()[match[1]]?.status !== "pending") {
+    return send(res, 404, { error: "Vista previa no encontrada." });
+  }
+
+  if (!match[2]) {
+    res.writeHead(301, { Location: `/preview/${match[1]}/` });
+    return res.end();
+  }
+
+  let root;
+  let file;
+  try {
+    root = fs.realpathSync(path.join(PREVIEW_DIR, match[1]));
+    const requested = decodeURIComponent(match[2]);
+    file = fs.realpathSync(
+      path.join(root, requested.endsWith("/") ? `${requested}index.html` : requested)
+    );
+  } catch {
+    return send(res, 404, { error: "Archivo no encontrado." });
+  }
+
+  // realpath ya resolvió enlaces simbólicos y "..": el archivo debe quedar dentro del worktree y no ser oculto (.git).
+  const relative = path.relative(root, file);
+  if (
+    !relative ||
+    path.isAbsolute(relative) ||
+    relative.split(path.sep).some(part => part.startsWith(".")) ||
+    !fs.statSync(file).isFile()
+  ) {
+    return send(res, 404, { error: "Archivo no encontrado." });
+  }
+
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
+    "Cache-Control": "no-store"
+  });
+  fs.createReadStream(file).pipe(res);
+}
+
+
 let changeInProgress = false;
 
-async function handleChange(instruction) {
+async function withLock(task) {
   if (changeInProgress) {
     const error = new Error("Ya hay un cambio en curso.");
     error.code = "CHANGE_IN_PROGRESS";
@@ -646,10 +820,16 @@ async function handleChange(instruction) {
   changeInProgress = true;
 
   try {
-    return await performChange(instruction);
+    return await task();
   } finally {
     changeInProgress = false;
   }
+}
+
+function handleChange(instruction) {
+  return withLock(() =>
+    isGitRoot(SITE_DIR) ? changeInBranch(instruction) : performChange(instruction)
+  );
 }
 
 
@@ -667,6 +847,20 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { files: Object.keys(readSite()) });
     } catch (error) {
       return send(res, 500, { error: error.message });
+    }
+  }
+
+  if (req.method === "GET" && req.url.startsWith("/preview/")) {
+    return servePreview(req, res);
+  }
+
+  const decision = /^\/api\/change\/([a-z0-9-]+)\/(approve|reject)$/.exec(req.url);
+  if (req.method === "POST" && decision) {
+    try {
+      return send(res, 200, await withLock(() => decideChange(decision[1], decision[2])));
+    } catch (error) {
+      const status = error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
+      return send(res, status, { success: false, error: error.message });
     }
   }
 
@@ -693,6 +887,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     const result = await handleChange(data.instruction.trim());
+    if (result.previewPath) {
+      result.previewUrl = `http://${req.headers.host}${result.previewPath}`;
+    }
     return send(res, result.success ? 200 : 422, result);
   } catch (error) {
     if (error.code === "CHANGE_IN_PROGRESS") {
