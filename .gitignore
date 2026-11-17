@@ -17,3 +17,6 @@ tests/runtime-*
 
 # Worktrees de vista previa y estado de aprobaciones
 previews/
+
+# Sitio vivo: tiene su propio repo git (ramas de cambios). La copia de pruebas está en tests/fixtures/sitio.
+/sitio/
