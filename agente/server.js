@@ -55,12 +55,12 @@ const EDIT_ONLY_RULE = EDIT_ONLY
   · imágenes existentes: src, srcset, sizes, width, height, poster, data-src y data-srcset de <img>, <source>, <video> e <input type="image">; data-bg, data-background, data-setbg, data-background-image, data-image-src o data-src de cualquier etiqueta; en <picture>, el type de un <source> (o quitar ese <source> si ya no hay versión .webp); el href (y type/sizes) de <link rel="icon"> y de <link rel="preload" as="image">; el content de <meta> og:image, twitter:image e itemprop="image" (y og:image:width, og:image:height y og:image:type); la ruta dentro de url(...) o image-set(...) en CSS, atributos style y bloques <style>; y las rutas de imagen entre comillas en JS, también dentro de "url(...)" (archivos .js o <script> de la página; por ejemplo, las de un carrusel: puedes agregar o quitar rutas de su lista; nada más del JS);
   · agregar una imagen nueva, solo como <img src="..." alt="descripción"> (alt obligatorio y ningún otro atributo salvo srcset, width y height), con una imagen del sitio o una subida;
   · el alt (sin quitarlo), title, placeholder y aria-label; el label de <option>/<optgroup>; el value de los botones <input type="submit|button|reset">;
-  · el href de enlaces <a> existentes, también ponerle href a un <a> que no lo tenía (http, https, mailto, tel, sms o rutas del sitio), y en esos enlaces target (_blank o _self) y rel (noopener, noreferrer, nofollow); el action de un <form> (por ejemplo, https://formspree.io/f/... o mailto:) y, para Formspree, method="POST" en el <form> y name en los campos que no lo tengan (los name existentes no se cambian);
+  · el href de enlaces <a> existentes, también ponerle href a un <a> que no lo tenía (http, https, mailto, tel, sms o rutas del sitio), y en esos enlaces target (_blank o _self) y rel (noopener, noreferrer, nofollow); el action de un <form>, pero solo hacia una ruta del sitio, un dominio que el sitio ya usa en sus enlaces o formularios, o un servicio de formularios (https://formspree.io/f/..., https://formsubmit.co/..., https://getform.io/f/...); un mailto: solo con correos de un dominio que el sitio ya usa; nunca a otro dominio, porque ahí se irían los datos de los visitantes; y, para Formspree, method="POST" en el <form> y name en los campos que no lo tengan (los name existentes no se cambian);
   · el content de <meta> description, keywords, author, application-name, theme-color, og:title, og:description, og:site_name, og:image:alt, twitter:title, twitter:description y twitter:image:alt; y los textos y números del JSON-LD (<script type="application/ld+json">), sin cambiar sus claves; una lista de textos (sameAs, openingHours) o de objetos con las mismas claves (openingHoursSpecification: un día más) puede crecer o achicarse (si cambias un teléfono, nombre, dirección o red social, cámbialo también ahí);
   · colores y fondos en CSS, atributos style y bloques <style>: el valor de color, background, background-color, background-image, border-color, outline-color, accent-color, caret-color, text-decoration-color, fill y stroke (también agregar esas declaraciones a una regla o style existente, o poner style="color:..." en una etiqueta); cualquier #hex, rgb(), hsl() u oklch() dentro de otras propiedades (y colores con nombre o var(--x) en border, outline y box-shadow); variables --nombre que ya tengan un color; fill/stroke de SVG; y las clases de color de Tailwind (bg-blue-500 → bg-red-500) o Bootstrap (bg-primary, text-danger, btn-success, bg-primary-subtle);
   · el src (o data-src) de <iframe> existentes por un mapa o video incrustable: https://www.google.com/maps/embed?pb=... (copiado de Google Maps; nunca inventes un pb) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed (la dirección con %20 en vez de espacios), https://www.openstreetmap.org/export/embed.html?bbox=... (mover un mapa de OpenStreetMap que ya estaba), https://www.youtube.com/embed/ID (convierte youtu.be/ID, watch?v=ID o shorts/ID a ese formato) o https://player.vimeo.com/video/ID (de vimeo.com/ID);
   · el ícono de una red social (clases fa-* con fas/far/fab, bi-*, ri-* o bx/bxl-*/bxs-* de <i>/<span>);
-  · repetir o quitar un bloque que ya tenga al lado un hermano idéntico en etiquetas (una tarjeta de servicio, un <li>, una red social, una pregunta de acordeón), cambiando sus textos e imágenes; si tiene ids, usa ids nuevos y únicos (con sus data-bs-target, aria-controls y for); en un carrusel, agrega o quita también su indicador (data-bs-slide-to). Al repetir un bloque, si el cliente no subió una imagen para él, deja la misma imagen del bloque copiado: nunca inventes rutas; copia su style tal cual (--i, animation-delay) y, si su <img> no tenía alt, ponle uno. Si quitas el elemento activo o abierto (el primero de un acordeón, un nav o un carrusel), pasa su clase active/show (y aria-expanded/aria-current) al siguiente.
+  · repetir o quitar un bloque que ya tenga al lado un hermano idéntico en etiquetas (una tarjeta de servicio, un <li>, una red social, una pregunta de acordeón), cambiando sus textos e imágenes; el <a> de un bloque repetido solo puede llevar a una página del sitio, a un dominio que el sitio ya enlazaba o a una red social (facebook, instagram, tiktok, x/twitter, linkedin, youtube, wa.me, threads, pinterest); si tiene ids, usa ids nuevos y únicos (con sus data-bs-target, aria-controls y for); en un carrusel, agrega o quita también su indicador (data-bs-slide-to). Al repetir un bloque, si el cliente no subió una imagen para él, deja la misma imagen del bloque copiado: nunca inventes rutas; copia su style tal cual (--i, animation-delay) y, si su <img> no tenía alt, ponle uno. Si quitas el elemento activo o abierto (el primero de un acordeón, un nav o un carrusel), pasa su clase active/show (y aria-expanded/aria-current) al siguiente.
 No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atributos ni ids existentes, en CSS no cambies selectores ni otras propiedades (tampoco textos de content:) y en JS solo rutas de imagen. Al reemplazar una imagen cambia todas sus versiones: src, data-src, srcset, data-srcset, cada <source> sin media del mismo <picture> y el href del <a> que la abre en grande; los <source media="..."> son otra foto (por ejemplo, la versión móvil): cámbialos solo si se pide. Las rutas son relativas al archivo que las usa (desde css/estilos.css: ../assets/uploads/x.png; en JS, relativas a la página) y nunca empiezan con "/". Reordenar secciones o cambiar og:url/canonical no se puede. Si la solicitud requiere más que eso, no hagas cambios y explícalo en "limitations".`
   : "";
 const MAX_CHANGES = 12;
@@ -572,6 +572,33 @@ function idCounts(html) {
 const linkTargets = html => tagsOf(html).map(tag => tag.name === "a" ? attrOf(tag, "href") : tag.name === "form" ? attrOf(tag, "action") : null)
   .filter(href => href != null);
 
+const formActions = html => tagsOf(html).filter(tag => tag.name === "form").map(tag => attrOf(tag, "action")).filter(action => action != null);
+const anchorHrefs = html => tagsOf(html).filter(tag => tag.name === "a").map(tag => attrOf(tag, "href") ?? "");
+// Servicios de formularios que reciben los datos por el cliente.
+const FORM_SERVICES = new Set(["formspree.io", "formsubmit.co", "getform.io"]);
+// Redes sociales a las que un bloque repetido puede enlazar ("agrega mi TikTok") aunque el sitio no las tuviera.
+// También sus subdominios: m.facebook.com, es.linkedin.com, vm.tiktok.com, chat.whatsapp.com.
+const SOCIAL_DOMAINS = ["facebook.com", "fb.com", "instagram.com", "tiktok.com", "x.com", "twitter.com", "linkedin.com",
+  "youtube.com", "youtu.be", "wa.me", "whatsapp.com", "threads.net", "threads.com", "pinterest.com", "t.me"];
+const socialDomain = domain => SOCIAL_DOMAINS.some(social => domain === social || domain.endsWith("." + social));
+
+// Dominios a los que lleva un enlace o formulario: el host web (sin www.) o el de cada destinatario de un mailto (también cc y bcc).
+// [] si es una ruta del propio sitio; null si es otro esquema (tel:, javascript:...) o no se entiende.
+function linkDomains(href) {
+  try {
+    const url = new URL(href, "https://sitio.local/");
+    if (url.protocol === "mailto:") {
+      const copies = [...url.searchParams].filter(([key]) => /^(?:to|cc|bcc)$/i.test(key)).map(([, value]) => value);
+      return [decodeURIComponent(url.pathname), ...copies].join(",").split(",")
+        .map(address => address.trim()).filter(Boolean).map(address => address.split("@").pop().toLowerCase());
+    }
+    if (!/^https?:$/.test(url.protocol)) return null;
+    return url.host === "sitio.local" ? [] : [url.host.replace(/^www\./, "")];
+  } catch {
+    return null;
+  }
+}
+
 // Solo web, correo, teléfono, SMS o rutas del sitio; nada de javascript:, data:, etc.
 function safeHref(href) {
   // El navegador decodifica entidades: "&#106;avascript:" o "javascript&colon;" serían javascript:.
@@ -674,6 +701,11 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
   const isKnown = ref => knownImages.has(ref) ||
     (siteHosts.has(absolute(ref)?.host) && knownImages.has(resolveImage("", absolute(ref).pathname)));
   const knownLinks = new Set(Object.values(originalFiles).flatMap(linkTargets));
+  // El dominio propio del cliente (canonical, og:url) cuenta aunque el sitio solo usara rutas relativas.
+  const ownUrls = Object.values(originalFiles).flatMap(html => tagsOf(html).map(tag =>
+    tag.name === "link" && /(?:^|\s)canonical(?:\s|$)/i.test(attrOf(tag, "rel") || "") ? attrOf(tag, "href") : metaKey(tag) === "og:url" ? attrOf(tag, "content") : null))
+    .filter(Boolean);
+  const knownDomains = new Set([...knownLinks, ...ownUrls].flatMap(href => linkDomains(href) || []));
   const knownEmbeds = new Set(Object.values(originalFiles).flatMap(iframeSources));
 
   const issues = [];
@@ -754,6 +786,28 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
     for (const href of ext === ".html" ? linkTargets(content) : []) {
       if (!knownLinks.has(href) && !safeHref(href)) {
         issues.push(`${file}: el enlace "${href}" no es web, correo, teléfono ni una ruta del sitio.`);
+      }
+    }
+    // Lo que llenan los visitantes (nombre, correo, teléfono) no puede irse a un dominio nuevo.
+    for (const action of ext === ".html" ? formActions(content) : []) {
+      const domains = linkDomains(action);
+      if (knownLinks.has(action) || domains?.every(domain => knownDomains.has(domain) || FORM_SERVICES.has(domain))) continue;
+      issues.push(`${file}: el formulario enviaría los datos a "${action}". Su action solo puede ser una ruta del sitio, un dominio que el sitio ya usaba en sus enlaces o formularios, o formspree.io, formsubmit.co o getform.io.`);
+    }
+    // Cambiar el destino de un <a> existente se permite; uno nuevo (al repetir un bloque) no puede llevar a un dominio que el sitio no tenía.
+    // Cada href que desapareció del original (o un <a> sin href que lo recibe) cuenta como un enlace existente que cambió.
+    if (ext === ".html") {
+      const unmatched = anchorHrefs(original);
+      const added = [];
+      for (const href of anchorHrefs(content)) {
+        const at = unmatched.indexOf(href);
+        if (at === -1) added.push(href);
+        else unmatched.splice(at, 1);
+      }
+      const foreign = added.filter(href => !/^\s*mailto:/i.test(href) &&
+        linkDomains(href)?.some(domain => !knownDomains.has(domain) && !socialDomain(domain)));
+      if (foreign.length > unmatched.length) {
+        issues.push(`${file}: el enlace "${foreign[0]}" de un bloque repetido lleva a un dominio que el sitio no tenía; un enlace nuevo solo puede ir a una página del sitio, a un dominio que ya estaba enlazado o a una red social. Si querías cambiar un enlace existente, hazlo en un pedido aparte sin repetir bloques.`);
       }
     }
   }

@@ -376,8 +376,50 @@ pass(negocio, "index.html", '"Mo-Fr 09:00-18:00"', '["Mo-Fr 09:00-18:00","Sa 10:
 pass(negocio, "index.html", '"latitude":20.67,"longitude":-103.35', '"latitude":19.43,"longitude":-99.13');
 fail(negocio, "index.html", '"geo":{', '"geo":{"elevation":{"x":1},');
 pass(negocio, "index.html", "https://formspree.io/f/abc", "https://formspree.io/f/xyz");
-pass(negocio, "index.html", "https://formspree.io/f/abc", "mailto:hola@empresa.mx");
+// mailto en el action: solo correos de un dominio que el sitio ya usaba (negocio no tiene ninguno).
+fail(negocio, "index.html", "https://formspree.io/f/abc", "mailto:hola@empresa.mx");
 fail(negocio, "index.html", "https://formspree.io/f/abc", "javascript:alert(1)");
+
+// Destino de formularios: los datos de los visitantes no pueden irse a otro dominio.
+const envio = page('<form action="https://formsubmit.co/a@b.com" method="POST"><input type="email" name="email"><button>Enviar</button></form>');
+fail(envio, "index.html", "https://formsubmit.co/a@b.com", "https://evil.example/recibir");
+pass(envio, "index.html", "https://formsubmit.co/a@b.com", "https://formsubmit.co/c@d.com");
+pass(envio, "index.html", "https://formsubmit.co/a@b.com", "contacto.php");
+pass(envio, "index.html", "https://formsubmit.co/a@b.com", "/enviar");
+pass(envio, "index.html", "https://formsubmit.co/a@b.com", "https://getform.io/f/abc");
+pass(envio, "index.html", "https://formsubmit.co/a@b.com", "https://www.formspree.io/f/abc");
+// Disfraces de otro dominio: protocolo relativo, barra invertida, usuario@, subdominio parecido, http a un dominio nuevo.
+fail(envio, "index.html", "https://formsubmit.co/a@b.com", "//evil.example/recibir");
+fail(envio, "index.html", "https://formsubmit.co/a@b.com", "/\\evil.example/recibir");
+fail(envio, "index.html", "https://formsubmit.co/a@b.com", "https://formsubmit.co@evil.example/a@b.com");
+fail(envio, "index.html", "https://formsubmit.co/a@b.com", "https://formsubmit.co.evil.example/a@b.com");
+fail(envio, "index.html", "https://formsubmit.co/a@b.com", "http://evil.example/recibir");
+// Dominio que el sitio ya usaba en un enlace: sí; mailto con todos los destinatarios conocidos: sí; uno ajeno en cc: no.
+const conCorreo = page('<a href="https://cliente.mx/aviso">Aviso</a><a href="mailto:hola@cliente.mx">Correo</a><form action="https://formspree.io/f/abc" method="POST"><button>Enviar</button></form>');
+pass(conCorreo, "index.html", "https://formspree.io/f/abc", "https://cliente.mx/contacto.php");
+pass(conCorreo, "index.html", "https://formspree.io/f/abc", "mailto:ventas@cliente.mx");
+fail(conCorreo, "index.html", "https://formspree.io/f/abc", "mailto:ventas@cliente.mx?cc=x@evil.example");
+fail(conCorreo, "index.html", "https://formspree.io/f/abc", "mailto:x@evil.example,ventas@cliente.mx");
+
+// Enlaces de bloques repetidos: un <a> nuevo no puede llevar a un dominio que el sitio no tenía.
+const tarjetasEnlace = page('<nav><a href="https://cliente.mx/blog">Blog</a></nav><div class="cards"><div class="card"><h3>Uno</h3><a href="servicios.html">Ver</a></div></div>');
+const copia = href => `</div><div class="card"><h3>Dos</h3><a href="${href}">Ver</a></div></div>`;
+fail(tarjetasEnlace, "index.html", "</div></div>", copia("https://otro-dominio.example"));
+fail(tarjetasEnlace, "index.html", "</div></div>", copia("//otro-dominio.example/x"));
+pass(tarjetasEnlace, "index.html", "</div></div>", copia("precios.html"));
+pass(tarjetasEnlace, "index.html", "</div></div>", copia("https://cliente.mx/precios"));
+pass(tarjetasEnlace, "index.html", "</div></div>", copia("https://tiktok.com/@cliente"));
+pass(tarjetasEnlace, "index.html", "</div></div>", copia("https://m.facebook.com/cliente"));
+pass(tarjetasEnlace, "index.html", "</div></div>", copia("https://es.linkedin.com/in/cliente"));
+fail(tarjetasEnlace, "index.html", "</div></div>", copia("https://tiktok.com.otro-dominio.example/x"));
+// El dominio propio declarado en canonical/og:url cuenta como conocido (enlaces y formularios).
+const propio = page('<head><link rel="canonical" href="https://www.cliente.com/"></head><form action="enviar.php"><input name="a"></form><div class="c"><a href="x.html">Ver</a></div>');
+pass(propio, "index.html", 'action="enviar.php"', 'action="https://cliente.com/enviar.php"');
+pass(propio, "index.html", "</div>", '</div><div class="c"><a href="https://cliente.com/y.html">Ver</a></div>');
+// Cambiar el destino de un enlace existente sigue permitido; repetir y además cambiar el original no abre un enlace extra.
+pass(tarjetasEnlace, "index.html", 'href="servicios.html"', 'href="https://otro-dominio.example"');
+fail(tarjetasEnlace, "index.html", '<a href="servicios.html">Ver</a></div></div>', '<a href="https://otro-dominio.example">Ver</a></div>' + copia("https://otro2.example"));
+console.log("✓ Solo editar: el action de un formulario y los enlaces de bloques repetidos no llevan a dominios nuevos.");
 fail(negocio, "index.html", 'method="post"', 'method="get"');
 
 // Repetir una tarjeta cuya <img> no tenía alt: la copia lleva alt; idéntica sin alt no.
