@@ -2,8 +2,9 @@
   "name": "agente-local-prueba",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "agente/server.js",
   "scripts": {
+    "start": "node agente/server.js",
     "test": "node tests/runAll.js"
   },
   "keywords": [],
