@@ -2,32 +2,140 @@
 const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
 const OLLAMA_URL =
     process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
+// Sin num_ctx, Ollama recorta en silencio el prompt a su contexto por defecto.
+const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 32768;
+const SHARED_SECTIONS = ["header", "nav", "footer"];
+// Tope de caracteres para lo que se manda de la inspección (num_ctx recorta en silencio lo que sobra).
+const MAX_INSPECTION_CHARS = 60000;
+// performChange agrega esta pista a la instrucción; no es parte del pedido del cliente.
+const IMAGE_HINT = "\n\nImagen nueva subida por el cliente";
+const clientRequest = instruction => instruction.split(IMAGE_HINT)[0];
+const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+// gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" o done_reason "length".
+// Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
+async function chatOllama(messages, signal) {
+    for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
+        const retry = options.temperature === 0.1;
+        const response = await fetch(OLLAMA_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model: MODEL, stream: false, format: "json", options: { ...options, num_ctx: NUM_CTX }, messages }),
+            signal
+        });
+
+        if (!response.ok) {
+            const detail = await response.text();
+            if (retry && response.status === 500 && /repeat limit/i.test(detail)) continue;
+            throw new Error(`Ollama respondió ${response.status}: ${detail.slice(0, 500)}`);
+        }
+
+        const data = await response.json();
+        if (data.done_reason === "length") {
+            if (retry) continue;
+            break;
+        }
+        if (typeof data.message?.content !== "string") {
+            throw new Error("La respuesta de Ollama no contiene message.content.");
+        }
+        return data.message.content;
+    }
+    throw new Error("El modelo se cortó dos veces antes de terminar (se repetía o la respuesta no cabía). Prueba con una solicitud más corta o más concreta.");
+}
+
+const EVERYWHERE = /todas las p[aá]ginas|todo el sitio|cada p[aá]gina/i;
+// Pedido explícito sobre una sola página: "en servicios.html", "solo en...", "la página de contacto".
+function singlePageRequest(instruction, pages) {
+    const request = normalize(clientRequest(instruction));
+    if (EVERYWHERE.test(request)) return false;
+    if (/\.html?\b|\bsolo\b|\bunicamente\b/.test(request)) return true;
+    const names = new Set(pages.map(file => normalize(file.split("/").pop().replace(/\.html?$/i, ""))));
+    if (names.has("index")) ["inicio", "principal", "home"].forEach(name => names.add(name));
+    return [...request.matchAll(/pagina (?:de la |del |de )?([a-z0-9_-]+)/g)].some(match => names.has(match[1]));
+}
+
+// Mete elementos mientras quepan en el tope; el resto solo se nombra.
+function fitList(items, budget) {
+    const kept = [];
+    let size = 0;
+    for (const item of items) {
+        const length = JSON.stringify(item).length;
+        if (kept.length && size + length > budget) break;
+        kept.push(item);
+        size += length;
+    }
+    return kept;
+}
+
+// Inspecciones de una sola página (sin "pages") se tratan como index.html.
+const pagesOf = inspection => inspection.pages || {
+    "index.html": {
+        snapshot: inspection.snapshot,
+        browserErrors: inspection.browserErrors || [],
+        failedRequests: inspection.failedRequests || []
+    }
+};
+
+const sectionText = (page, tag) => page?.shared?.[tag] ?? page?.snapshot?.sections?.find(section => section.tag === tag)?.text;
+
+// header/nav/footer que antes eran iguales en varias páginas y ahora ya no: el cambio quedó a medias.
+function sharedSectionIssues(instruction, before, after) {
+    // Un pedido explícito sobre una página puede romper la igualdad a propósito.
+    if (singlePageRequest(instruction, Object.keys(before))) return [];
+    const issues = [];
+    for (const tag of SHARED_SECTIONS) {
+        const groups = new Map();
+        for (const file of Object.keys(before)) {
+            const text = sectionText(before[file], tag);
+            if (text && after[file]) groups.set(text, [...(groups.get(text) || []), file]);
+        }
+        for (const files of groups.values()) {
+            const changed = files.filter(file => sectionText(after[file], tag) !== sectionText(before[file], tag));
+            const same = files.filter(file => !changed.includes(file));
+            if (changed.length && same.length) {
+                issues.push(`El <${tag}> cambió en ${changed.join(", ")} pero sigue igual en ${same.join(", ")}; aplícalo en todas las páginas.`);
+            }
+        }
+    }
+    return issues;
+}
 
 async function verifyChange(instruction, beforeInspection, afterInspection) {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
     }
 
+    // Al modelo pequeño solo le llegan completas las páginas que cambiaron; de las demás, un resumen.
+    const before = pagesOf(beforeInspection);
+    const after = pagesOf(afterInspection);
+    const changedPages = Object.keys(after).filter(file =>
+        JSON.stringify(before[file]?.snapshot) !== JSON.stringify(after[file].snapshot));
+    const detailed = changedPages.length ? changedPages : Object.keys(after).slice(0, 1);
+    const unchanged = Object.keys(after).filter(file => !detailed.includes(file)).map(file => ({
+        file,
+        sinCambios: true,
+        browserErrors: after[file].browserErrors,
+        failedRequests: after[file].failedRequests
+    }));
+    // Completas solo las que caben; el resto de las cambiadas va resumido (cada página va ANTES y DESPUÉS: mitad del tope).
+    const full = new Set(fitList(detailed.map(file => [after[file], before[file]]), MAX_INSPECTION_CHARS / 2)
+        .map((_, i) => detailed[i]));
+    const summary = page => page?.snapshot
+        ? { title: page.snapshot.title, headings: page.snapshot.headings, sections: page.snapshot.sections, browserErrors: page.browserErrors }
+        : page;
+    const pick = pages => Object.fromEntries(detailed.map(file => {
+        const { shared, ...page } = pages[file] || {};
+        return [file, full.has(file) ? page : summary(page)];
+    }));
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
 
     try {
-        const response = await fetch(OLLAMA_URL, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                model: MODEL,
-                stream: false,
-                format: "json",
-                options: {
-                    temperature: 0.1
-                },
-                messages: [
-                    {
-                        role: "system",
-                        content: `Eres un verificador independiente de modificaciones web.
+        const content = await chatOllama([
+            {
+                role: "system",
+                content: `Eres un verificador independiente de modificaciones web.
 
 Tu trabajo es comprobar si el sitio realmente refleja la solicitud del usuario.
 
@@ -42,6 +150,7 @@ REGLAS:
 - Si la inspección posterior falló, no apruebes.
 - Si faltan datos para comprobar una parte importante, indícalo como problema.
 - No inventes resultados visuales que no puedas observar.
+- Los colores de la inspección vienen en #rrggbb (o rgba() si son transparentes): #0055CC y rgb(0, 85, 204) son el mismo color.
 - Una captura de pantalla no demuestra por sí sola que todos los detalles visuales sean correctos.
 
 Devuelve exclusivamente JSON con esta estructura:
@@ -55,36 +164,23 @@ Devuelve exclusivamente JSON con esta estructura:
 }
 
 Usa approved=false si existe algún problema importante o si no se cumplió la solicitud.`
-                    },
-                    {
-                        role: "user",
-                        content:
-                            `SOLICITUD ORIGINAL:\n${instruction}\n\n` +
-                            `INSPECCIÓN ANTES:\n${JSON.stringify(beforeInspection)}\n\n` +
-                            `INSPECCIÓN DESPUÉS:\n${JSON.stringify(afterInspection)}`
-                    }
-                ]
-            }),
-            signal: controller.signal
-        });
-
-        if (!response.ok) {
-            const detail = await response.text();
-            throw new Error(
-                `Ollama respondió ${response.status}: ${detail.slice(0, 500)}`
-            );
-        }
-
-        const data = await response.json();
-
-        if (typeof data.message?.content !== "string") {
-            throw new Error("Ollama no devolvió contenido para la verificación.");
-        }
+            },
+            {
+                role: "user",
+                content:
+                    `SOLICITUD ORIGINAL:\n${instruction}\n\n` +
+                    // Solo se verifica tras aplicar cambios: si el DOM medido no cambió, el cambio está en algo que la inspección no mide.
+                    `PÁGINAS MODIFICADAS: ${changedPages.join(", ") || "ninguna visible en la inspección (los archivos sí cambiaron; no lo cuentes como problema solo por eso)"}\n\n` +
+                    `INSPECCIÓN ANTES:\n${JSON.stringify(pick(before))}\n\n` +
+                    `INSPECCIÓN DESPUÉS:\n${JSON.stringify(pick(after))}` +
+                    (unchanged.length ? `\n\nOTRAS PÁGINAS:\n${JSON.stringify(fitList(unchanged, MAX_INSPECTION_CHARS / 4))}` : "")
+            }
+        ], controller.signal);
 
         let result;
 
         try {
-            result = JSON.parse(data.message.content);
+            result = JSON.parse(content);
         } catch {
             throw new Error("El verificador devolvió JSON inválido.");
         }
@@ -95,6 +191,24 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
             typeof result.review !== "string"
         ) {
             throw new Error("La respuesta del verificador tiene una estructura inválida.");
+        }
+
+        // Una imagen o archivo que antes cargaba y ahora no (ruta mal escrita) no se aprueba, diga lo que diga el modelo.
+        // Por página: un fallo que ya existía en otra página no tapa uno nuevo.
+        const failedBefore = new Set((beforeInspection.failedRequests || []).map(request => `${request.page}|${request.url}`));
+        for (const request of afterInspection.failedRequests || []) {
+            if (!failedBefore.has(`${request.page}|${request.url}`)) {
+                result.approved = false;
+                result.issues.push(request.error === "Enlace a una página que no existe"
+                    ? `Enlace roto en ${request.page}: ${request.url} no es una página del sitio. Las rutas son relativas al archivo que las usa.`
+                    : `No carga en el navegador: ${request.url}. Revisa la ruta (es relativa al archivo que la usa).`);
+            }
+        }
+
+        const sharedIssues = sharedSectionIssues(instruction, before, after);
+        if (sharedIssues.length) {
+            result.approved = false;
+            result.issues.push(...sharedIssues);
         }
 
         return result;
@@ -117,31 +231,33 @@ async function verifyCurrentState(instruction, inspection) {
         throw new Error("No hay una inspección válida del sitio actual.");
     }
 
+    // Las páginas que nombra la solicitud (o index.html) van completas; las demás, resumidas.
+    const pages = pagesOf(inspection);
+    const named = Object.keys(pages).filter(file => clientRequest(instruction).toLowerCase().includes(file.toLowerCase()));
+    const relevant = named.length ? named : Object.keys(pages).slice(0, 1);
+    // Las relevantes completas; las demás resumidas mientras quepan en el tope.
+    const entries = Object.entries(pages).map(([file, { shared, ...page }]) => [file, relevant.includes(file) || !page.snapshot
+        ? page
+        : { title: page.snapshot.title, headings: page.snapshot.headings, bodyText: page.snapshot.bodyText.slice(0, 1500) }]);
+    const state = Object.fromEntries([
+        ...entries.filter(([file]) => relevant.includes(file)),
+        ...fitList(entries.filter(([file]) => !relevant.includes(file)), MAX_INSPECTION_CHARS / 2)
+    ]);
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
 
     try {
-        const response = await fetch(OLLAMA_URL, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                model: MODEL,
-                stream: false,
-                format: "json",
-                options: {
-                    temperature: 0.1
-                },
-                messages: [
-                    {
-                        role: "system",
-                        content: `Eres un verificador de solicitudes de mantenimiento web.
+        const content = await chatOllama([
+            {
+                role: "system",
+                content: `Eres un verificador de solicitudes de mantenimiento web.
 
 Debes comprobar si el estado ACTUAL del sitio ya cumple completamente la solicitud del usuario.
 
 REGLAS:
 - Evalúa el DOM, textos visibles y estilos recopilados.
+- Los colores vienen en #rrggbb (o rgba() si son transparentes): #0055CC y rgb(0, 85, 204) son el mismo color.
 - No necesitas que exista una modificación reciente.
 - Si el resultado solicitado ya existe y está correctamente aplicado, aprueba.
 - Si falta algún requisito importante, rechaza.
@@ -158,35 +274,19 @@ Devuelve exclusivamente JSON:
   "verifiedTasks": [],
   "unverifiedTasks": []
 }`
-                    },
-                    {
-                        role: "user",
-                        content:
-                            `SOLICITUD:\n${instruction}\n\n` +
-                            `ESTADO ACTUAL DEL SITIO:\n${JSON.stringify(inspection)}`
-                    }
-                ]
-            }),
-            signal: controller.signal
-        });
-
-        if (!response.ok) {
-            const detail = await response.text();
-            throw new Error(
-                `Ollama respondió ${response.status}: ${detail.slice(0, 500)}`
-            );
-        }
-
-        const data = await response.json();
-
-        if (typeof data.message?.content !== "string") {
-            throw new Error("Ollama no devolvió contenido para verificar.");
-        }
+            },
+            {
+                role: "user",
+                content:
+                    `SOLICITUD:\n${instruction}\n\n` +
+                    `ESTADO ACTUAL DEL SITIO:\n${JSON.stringify(state)}`
+            }
+        ], controller.signal);
 
         let result;
 
         try {
-            result = JSON.parse(data.message.content);
+            result = JSON.parse(content);
         } catch {
             throw new Error("El verificador devolvió JSON inválido.");
         }
@@ -199,11 +299,12 @@ Devuelve exclusivamente JSON:
             throw new Error("La respuesta del verificador es inválida.");
         }
 
-        // Los errores reales del navegador tienen prioridad.
+        // Los errores reales del navegador tienen prioridad, pero solo los de las páginas de la solicitud.
         if (
             inspection.success !== true ||
-            inspection.browserErrors?.length > 0 ||
-            inspection.failedRequests?.length > 0
+            // Un enlace roto que ya existía es contenido del sitio, no un fallo del navegador.
+            relevant.some(file => pages[file].browserErrors?.length > 0 ||
+                pages[file].failedRequests?.some(request => request.error !== "Enlace a una página que no existe"))
         ) {
             result.approved = false;
             result.issues.push(
@@ -227,6 +328,10 @@ Devuelve exclusivamente JSON:
 
 module.exports = {
     verifyChange,
-    verifyCurrentState
+    verifyCurrentState,
+    singlePageRequest,
+    clientRequest,
+    chatOllama,
+    IMAGE_HINT
 };
 

@@ -2,7 +2,7 @@
 const { chromium } = require("playwright");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { pathToFileURL, fileURLToPath } = require("node:url");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 
@@ -23,9 +23,13 @@ async function inspectSite(stage = "before", options = {}) {
     const screenshotRoot = path.resolve(
         options.screenshotDir || SCREENSHOT_DIR
     );
-    const siteFile = path.join(siteDir, "index.html");
+    // Varias páginas: cada una se inspecciona por separado; la primera da snapshot/pageInfo/screenshot como antes.
+    const files = (options.pages || ["index.html"]).filter(file => {
+        const absolute = path.resolve(siteDir, file);
+        return absolute.startsWith(siteDir + path.sep) && fs.existsSync(absolute);
+    });
 
-    if (!fs.existsSync(siteFile)) {
+    if (files.length === 0) {
         throw new Error("No se encontró sitio/index.html");
     }
 
@@ -40,7 +44,12 @@ async function inspectSite(stage = "before", options = {}) {
         headless: true
     });
 
-    try {
+    const screenshotPath = path.join(
+        screenshotDir,
+        `${stage}.png`
+    );
+
+    const inspectPage = async (file, first) => {
         const page = await browser.newPage({
             viewport: {
                 width: 1366,
@@ -77,24 +86,34 @@ async function inspectSite(stage = "before", options = {}) {
             }
         });
 
-        const siteURL = pathToFileURL(siteFile).href;
+        const siteURL = pathToFileURL(path.join(siteDir, file)).href;
 
         await page.goto(siteURL, {
             waitUntil: "load",
             timeout: 30000
         });
 
-        const screenshotPath = path.join(
-            screenshotDir,
-            `${stage}.png`
-        );
-
-        await page.screenshot({
-            path: screenshotPath,
-            fullPage: true
-        });
+        // Solo la primera página lleva captura: el verificador recibe el DOM, no la imagen.
+        if (first) {
+            await page.screenshot({
+                path: screenshotPath,
+                fullPage: true
+            });
+        }
 
         const snapshot = await page.evaluate(() => {
+            // El pedido suele venir en hex (#0055cc); getComputedStyle da rgb(0, 85, 204). Los transparentes quedan en rgba().
+            function hex(color) {
+                const match = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(color);
+                return match && (match[4] ?? "1") === "1"
+                    ? "#" + match.slice(1, 4).map(n => Number(n).toString(16).padStart(2, "0")).join("")
+                    : color;
+            }
+
+            // Rutas de la página relativas a su carpeta: file:///home/.../sitio/img/a.png → img/a.png.
+            const base = location.href.replace(/[^/]*$/, "");
+            const relative = url => url && url.split(base).join("");
+
             function getText(element) {
                 return (element.innerText || element.textContent || "")
                     .trim()
@@ -116,8 +135,11 @@ async function inspectSite(stage = "before", options = {}) {
                                 : null,
                             text: getText(element),
                             visible: element.getClientRects().length > 0,
-                            background: style.backgroundColor,
-                            color: style.color
+                            background: hex(style.backgroundColor),
+                            color: hex(style.color),
+                            // Lo que Solo editar permite cambiar y no se ve en el texto: destino del enlace e imagen de fondo.
+                            href: element.getAttribute("href") ?? undefined,
+                            backgroundImage: style.backgroundImage === "none" ? undefined : relative(style.backgroundImage)
                         };
                     });
             }
@@ -126,7 +148,8 @@ async function inspectSite(stage = "before", options = {}) {
                 document.querySelectorAll("h1, h2, h3, h4, h5, h6")
             ).map(element => ({
                 tag: element.tagName.toLowerCase(),
-                text: getText(element)
+                text: getText(element),
+                color: hex(getComputedStyle(element).color)
             }));
 
             const images = Array.from(
@@ -134,6 +157,8 @@ async function inspectSite(stage = "before", options = {}) {
             ).slice(0, 50).map(image => ({
                 alt: image.alt,
                 src: image.getAttribute("src"),
+                // La que se muestra de verdad: srcset, <source> de <picture> o data-src ya cargado por el lazy-load.
+                current: relative(image.currentSrc) || undefined,
                 visible: image.getClientRects().length > 0
             }));
 
@@ -146,6 +171,9 @@ async function inspectSite(stage = "before", options = {}) {
                 placeholder: element.placeholder || null,
                 id: element.id || null
             }));
+
+            const meta = Object.fromEntries(Array.from(document.querySelectorAll("meta[name], meta[property]"),
+                element => [element.getAttribute("name") || element.getAttribute("property"), (element.content || "").slice(0, 200)]));
 
             const hero = document.querySelector(".hero");
             const button = document.querySelector("button");
@@ -173,6 +201,13 @@ async function inspectSite(stage = "before", options = {}) {
                 images,
                 inputs,
 
+                // Mapas/videos, colores de párrafos, metadatos, destino de formularios y JSON-LD: cambios que no se ven en el texto.
+                iframes: Array.from(document.querySelectorAll("iframe"), frame => frame.getAttribute("src") || frame.getAttribute("data-src")),
+                paragraphColors: [...new Set(Array.from(document.querySelectorAll("p"), element => hex(getComputedStyle(element).color)))],
+                meta,
+                forms: Array.from(document.querySelectorAll("form[action]"), form => form.getAttribute("action")),
+                jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]'), script => script.textContent.replace(/\s+/g, " ").trim().slice(0, 1500)),
+
                 pageInfo: {
                     heading: document.querySelector("h1")
                         ?.textContent.trim() ?? null,
@@ -181,11 +216,11 @@ async function inspectSite(stage = "before", options = {}) {
                         ?.textContent.trim() ?? null,
 
                     heroBackground: hero
-                        ? getComputedStyle(hero).backgroundColor
+                        ? hex(getComputedStyle(hero).backgroundColor)
                         : null,
 
                     buttonBackground: button
-                        ? getComputedStyle(button).backgroundColor
+                        ? hex(getComputedStyle(button).backgroundColor)
                         : null,
 
                     pageTitle: document.title
@@ -193,14 +228,66 @@ async function inspectSite(stage = "before", options = {}) {
             };
         });
 
+        // Playwright no sigue los <a>: un enlace a una página del sitio que no existe se detecta aquí.
+        const localLinks = await page.$$eval("a[href]", links =>
+            links.map(link => link.href).filter(href => href.startsWith("file:")));
+        for (const href of new Set(localLinks)) {
+            let target;
+            try {
+                // "//dominio/x" bajo file:// trae host y un % mal formado lanza: no son páginas del sitio.
+                if (new URL(href).host) continue;
+                target = fileURLToPath(href.replace(/[?#].*$/, ""));
+            } catch {
+                continue;
+            }
+            // Solo enlaces a .html: "/contacto" o "servicios/" pueden ser rutas válidas del servidor en producción.
+            if (!/\.html?$/i.test(target)) continue;
+            // "/contacto.html" bajo file:// apunta a la raíz del disco: se busca en la raíz del sitio.
+            if (!target.startsWith(siteDir)) target = path.join(siteDir, target);
+            const exists = fs.existsSync(target) && fs.statSync(target).isFile();
+            if (!exists) failedRequests.push({ url: href, error: "Enlace a una página que no existe" });
+        }
+
+        // Firma completa de header/nav/footer (texto + URLs absolutas): "../contacto.html" y "contacto.html" dan lo mismo.
+        const shared = await page.evaluate(() => Object.fromEntries(["header", "nav", "footer"].map(tag => {
+            const element = document.querySelector(tag);
+            // También fondos de CSS y fondos lazy (data-bg...): un logo de fondo cambiado solo en una página se nota.
+            const absolute = url => { try { return new URL(url, document.baseURI).href; } catch { return url; } };
+            return [tag, element && [element.innerText.replace(/\s+/g, " ").trim(),
+                ...Array.from(element.querySelectorAll("a[href], img[src]"), node => node.href || node.src),
+                ...Array.from(element.querySelectorAll("*"), node => [getComputedStyle(node).backgroundImage,
+                    ...["data-src", "data-bg", "data-background", "data-setbg", "data-background-image", "data-image-src"] // LAZY_BG_ATTRS de server.js
+                        .filter(attr => node.hasAttribute(attr)).map(attr => absolute(node.getAttribute(attr)))]
+                    .filter(value => value && value !== "none").join(" ")).filter(Boolean)].join("|")];
+        })));
+
+        await page.close();
+        return { snapshot, browserErrors, failedRequests, shared };
+    };
+
+    try {
+        const pages = {};
+        for (const [i, file] of files.entries()) {
+            try {
+                pages[file] = await inspectPage(file, i === 0);
+            } catch (error) {
+                // Una subpágina que no carga (iframe colgado, sin red) no bloquea el resto; index.html sí debe cargar.
+                if (i === 0) throw error;
+                pages[file] = { snapshot: null, browserErrors: [`No se pudo cargar la página: ${error.message.split("\n")[0]}`], failedRequests: [], shared: {} };
+            }
+        }
+        const { snapshot } = pages[files[0]];
+
         return {
             success: true,
             stage,
             screenshot: screenshotPath,
             pageInfo: snapshot.pageInfo,
             snapshot,
-            browserErrors,
-            failedRequests
+            pages,
+            // Errores de todas las páginas, marcados con la página donde ocurren.
+            browserErrors: files.flatMap(file => pages[file].browserErrors.map(error => `${file}: ${error}`)),
+            failedRequests: files.flatMap(file => pages[file].failedRequests.map(request => ({ ...request, page: file })))
         };
 
     } finally {

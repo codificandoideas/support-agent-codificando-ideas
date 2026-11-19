@@ -228,7 +228,11 @@ async function main() {
   assert.equal(review.frame, "DENY");
   assert.match(review.text, /Aceptar cambio/);
   const info = await call("GET", `/api/change/${imageId}`);
-  assert.deepEqual(info.json, { id: imageId, status: "pending", instruction: "Cambia el logo por esta imagen" });
+  assert.equal(info.json.status, "pending");
+  assert.equal(info.json.instruction, "Cambia el logo por esta imagen");
+  assert.match(info.json.diff, /^\+.*Con imagen/m, "la página de revisión debe mostrar el código que cambia");
+  assert.deepEqual(info.json.modifiedFiles, ["index.html"], "la revisión debe saber qué páginas cambiaron");
+  assert.equal((await call("GET", `/preview/${imageId}/css`)).status, 301, "una subcarpeta sin barra redirige a carpeta/");
   assert.equal((await call("GET", "/api/change/no-existe")).status, 404);
   console.log("✓ Página de aprobación y estado del cambio disponibles.");
 
@@ -273,6 +277,33 @@ async function main() {
 
   assert.equal(fs.existsSync(path.join(previewDir, "estado.json.tmp")), false);
   console.log("✓ estado.json se escribe sin dejar temporales.");
+
+  console.log("\n--- Limpieza y estado dañado ---");
+  const stateFile = path.join(previewDir, "estado.json");
+  const readState = () => JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  const daysAgo = days => new Date(Date.now() - days * 86400000).toISOString();
+
+  // Un pendiente de hace 8 días caduca; un aprobado de hace 31 días sale del historial.
+  const state = readState();
+  state[pending.json.id].updatedAt = daysAgo(8);
+  state[id].updatedAt = daysAgo(31);
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  assert.deepEqual(cleanOrphanPreviews(), [pending.json.id]);
+  assert.equal(branches(), "");
+  assert.equal(readState()[pending.json.id].status, "expired");
+  assert.equal(readState()[id], undefined);
+  assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 404);
+  assert.match((await call("POST", `/api/change/${pending.json.id}/approve`)).json.error, /caducar/);
+  console.log("✓ Los pendientes caducan a los 7 días y el historial se recorta a 30.");
+
+  // estado.json dañado: error claro, sin borrar nada y sin tumbar el servidor.
+  fs.writeFileSync(stateFile, "{dañado");
+  assert.throws(() => cleanOrphanPreviews(), /está dañado/);
+  assert.equal((await call("GET", `/api/change/${imageId}`)).status, 500);
+  assert.equal((await call("GET", `/preview/${imageId}/`)).status, 500);
+  assert.equal((await call("GET", "/api/health")).status, 200);
+  assert.equal(fs.readFileSync(stateFile, "utf8"), "{dañado", "no se debe sobrescribir");
+  console.log("✓ Con estado.json dañado hay error claro y no se pierde nada.");
 }
 
 main()

@@ -268,7 +268,8 @@ async function main() {
     activeScenario = "rejected";
 
     const rejectedResult = await handleChange(
-      "Cambia el encabezado principal por: Prueba integral V3.3 aprobada."
+      "Cambia el encabezado principal por: Prueba integral V3.3 aprobada.",
+      [{ buffer: Buffer.from("imagen de prueba"), ext: "png" }]
     );
 
     console.log("Resultado:", rejectedResult);
@@ -285,6 +286,9 @@ async function main() {
     );
 
     assert.ok(fs.existsSync(path.resolve(PROJECT_ROOT, rejectedResult.backup)));
+
+    const uploadsDir = path.join(siteDir, "assets", "uploads");
+    assert.equal(fs.existsSync(uploadsDir), false, "La imagen subida y su carpeta deben borrarse si el cambio no se aplica.");
 
     assert.equal(mockCounts.verification, 4);
     // Una verificación del escenario A y tres del escenario B.

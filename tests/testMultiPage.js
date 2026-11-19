@@ -1,0 +1,275 @@
+// Sitio de varias páginas (index, servicios, contacto, blog/post con ../css): Ollama simulado y Playwright real.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const http = require("node:http");
+const assert = require("node:assert/strict");
+
+const FIXTURE = path.join(__dirname, "fixtures", "sitio-multi");
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "multi-page-test-"));
+const siteDir = path.join(tempRoot, "sitio");
+const PAGES = ["blog/post.html", "contacto.html", "index.html", "servicios.html"];
+
+// Qué responde el modelo simulado en cada escenario, y los prompts que recibió.
+let scenario = {};
+let prompts = {};
+
+function readAll(dir, prefix = "") {
+  const files = {};
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const relative = path.posix.join(prefix, entry.name);
+    if (entry.isDirectory()) Object.assign(files, readAll(path.join(dir, entry.name), relative));
+    else files[relative] = fs.readFileSync(path.join(dir, entry.name), "utf8");
+  }
+  return files;
+}
+
+const read = file => fs.readFileSync(path.join(siteDir, file), "utf8");
+const original = readAll(FIXTURE);
+
+function resetSite() {
+  fs.rmSync(siteDir, { recursive: true, force: true });
+  fs.cpSync(FIXTURE, siteDir, { recursive: true });
+  prompts = { plan: [], review: [], repair: [], verify: [], current: [] };
+}
+
+const mock = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", chunk => { body += chunk; });
+  req.on("end", () => {
+    const { messages } = JSON.parse(body);
+    const [system, user] = messages.map(message => message.content);
+    let payload;
+    if (system.includes("Eres un agente de mantenimiento web")) {
+      prompts.plan.push(user);
+      payload = { explanation: "Plan simulado.", changes: scenario.plan, completedTasks: [], limitations: [] };
+    } else if (system.includes("Eres un revisor independiente")) {
+      prompts.review.push(user);
+      payload = { approved: true, issues: [], review: "ok" };
+    } else if (system.includes("Corrige una propuesta de cambios web")) {
+      prompts.repair.push(user);
+      payload = { explanation: "Reparación simulada.", changes: scenario.repair ?? scenario.plan, completedTasks: [], limitations: [] };
+    } else if (system.includes("Eres un verificador independiente")) {
+      prompts.verify.push(user);
+      const approved = scenario.verify !== false;
+      payload = { approved, issues: approved ? [] : ["Rechazo simulado."], review: "simulado", verifiedTasks: [], unverifiedTasks: [] };
+    } else if (system.includes("verificador de solicitudes de mantenimiento")) {
+      prompts.current.push(user);
+      payload = { approved: true, issues: [], review: "Ya cumple.", verifiedTasks: [], unverifiedTasks: [] };
+    } else {
+      res.writeHead(500);
+      return res.end("{}");
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ message: { content: JSON.stringify(payload) } }));
+  });
+});
+
+const edit = (file, from, to) => {
+  assert.ok(original[file].includes(from), `${file} no contiene ${from}`);
+  return { file, content: original[file].split(from).join(to) };
+};
+
+(async () => {
+  await new Promise(resolve => mock.listen(0, "127.0.0.1", resolve));
+  process.env.AGENT_SITE_DIR = siteDir;
+  process.env.AGENT_BACKUP_DIR = path.join(tempRoot, "backups");
+  process.env.AGENT_SCREENSHOT_DIR = path.join(tempRoot, "screenshots");
+  process.env.OLLAMA_URL = `http://127.0.0.1:${mock.address().port}/api/chat`;
+  process.env.AGENT_PORT = "0";
+  const { handleChange, selectContext } = require("../agente/server");
+
+  try {
+    console.log("\n--- Cambio en una subpágina ---");
+    resetSite();
+    scenario = { plan: [edit("servicios.html", "Nuestros servicios", "Servicios 2026")] };
+    let result = await handleChange("En servicios.html cambia el título Nuestros servicios por Servicios 2026");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual(result.modifiedFiles, ["servicios.html"]);
+    assert.match(read("servicios.html"), /<h1>Servicios 2026<\/h1>/);
+    assert.equal(read("index.html"), original["index.html"]);
+    assert.match(prompts.plan[0], /PÁGINAS DEL SITIO[\s\S]*servicios\.html → Servicios \| Mi Empresa \| Nuestros servicios/);
+    assert.match(prompts.verify[0], /PÁGINAS MODIFICADAS: servicios\.html\n/);
+    assert.match(prompts.verify[0], /INSPECCIÓN DESPUÉS:[\s\S]*Servicios 2026/, "el verificador debe ver la página cambiada");
+    assert.match(prompts.verify[0], /OTRAS PÁGINAS:[\s\S]*"file":"index\.html","sinCambios":true/);
+    console.log("✓ El cambio en servicios.html se inspecciona, se verifica y se conserva.");
+
+    console.log("\n--- Cambio en una página de subcarpeta ---");
+    resetSite();
+    scenario = { plan: [edit("blog/post.html", "Primer artículo", "Artículo actualizado")] };
+    result = await handleChange("En el blog cambia el título del artículo por Artículo actualizado");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual(result.modifiedFiles, ["blog/post.html"]);
+    assert.match(prompts.verify[0], /PÁGINAS MODIFICADAS: blog\/post\.html\n/);
+    assert.doesNotMatch(prompts.verify[0], /no existe|ERR_FILE_NOT_FOUND/, "../css y los enlaces ../ del blog deben resolver");
+    console.log("✓ blog/post.html (rutas ../) se inspecciona sin falsos errores.");
+
+    console.log("\n--- Cambio en todas las páginas (footer repetido) ---");
+    resetSite();
+    const phone = [edit("index.html", "5551234\">555-1234", "5559999\">555-9999")];
+    scenario = { plan: phone };
+    result = await handleChange("Cambia el teléfono 555-1234 por 555-9999 en todas las páginas");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual([...result.modifiedFiles].sort(), PAGES);
+    for (const file of PAGES) {
+      assert.match(read(file), /<a href="tel:5559999">555-9999<\/a>/, `${file} debe tener el teléfono nuevo`);
+      assert.doesNotMatch(read(file), /555-?1234/);
+    }
+    assert.match(read("blog/post.html"), /href="\.\.\/contacto\.html"/, "el resto de la página no se toca");
+    assert.doesNotMatch(prompts.review[0], /Nuestros servicios/, "al revisor no le llegan las páginas copiadas completas");
+    assert.match(prompts.review[0], /se copia también a: .*servicios\.html/);
+    console.log("✓ El modelo edita una página y el footer se copia a las 4.");
+
+    console.log("\n--- Rechazo: se restauran todas las páginas ---");
+    resetSite();
+    scenario = { plan: phone, verify: false };
+    result = await handleChange("Cambia el teléfono 555-1234 por 555-9999 en todas las páginas");
+    assert.equal(result.applied, false);
+    assert.equal(result.modifiedFiles.length, 4);
+    assert.deepEqual(readAll(siteDir), original, "todas las páginas deben volver al original byte a byte");
+    console.log("✓ Un cambio de 4 páginas rechazado restaura las 4.");
+
+    console.log("\n--- Menú y teléfono editados en una página: se copian solo dentro de header/footer ---");
+    resetSite();
+    const half = original["index.html"]
+      .replace(">Servicios</a>", ">Soluciones</a>")
+      .replace(">Inicio</a>", ">Home</a>")
+      .replace("555-1234", "555-0000");
+    scenario = { plan: [{ file: "index.html", content: half }] };
+    result = await handleChange("Cambia Servicios del menú por Soluciones, Inicio por Home y el teléfono por 555-0000");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual([...result.modifiedFiles].sort(), PAGES);
+    for (const file of PAGES) {
+      assert.match(read(file), />Soluciones<\/a>[\s\S]*>555-0000</, `${file} debe tener menú y teléfono nuevos`);
+      assert.match(read(file), />Home<\/a>/, `${file}: el <title> de index que dice Inicio no impide copiar`);
+    }
+    assert.match(read("servicios.html"), /<title>Servicios \| Mi Empresa<\/title>/, "el <title> no es parte del menú");
+    assert.match(read("index.html"), /<title>Inicio \| Mi Empresa<\/title>/);
+    console.log("✓ El cambio se copia a las 4 páginas sin tocar <title> ni <h1>.");
+
+    console.log("\n--- Pedido sobre una sola página: no se copia ---");
+    resetSite();
+    scenario = { plan: [edit("contacto.html", "555-1234<", "555-0000<")] };
+    result = await handleChange("Solo en la página de contacto pon el teléfono 555-0000 en el footer");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual(result.modifiedFiles, ["contacto.html"]);
+    assert.equal(read("index.html"), original["index.html"]);
+    console.log("✓ Solo cambia contacto.html.");
+
+    console.log("\n--- Enlace relativo del menú: se reescribe para la subcarpeta ---");
+    resetSite();
+    scenario = { plan: [edit("index.html", "href=\"contacto.html\"", "href=\"contacto.html#form\"")] };
+    result = await handleChange("El enlace Contacto del menú debe ir al formulario (#form)");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual([...result.modifiedFiles].sort(), PAGES);
+    assert.match(read("blog/post.html"), /href="\.\.\/contacto\.html#form"/);
+    console.log("✓ blog/post.html recibe ../contacto.html#form.");
+
+    console.log("\n--- Menú que no se puede copiar a una página: coherencia por URL, no solo por texto ---");
+    resetSite();
+    // El blog enlaza "../blog/post.html", no "post.html": el fragmento no se encuentra y el texto del menú no cambia.
+    scenario = { plan: [edit("index.html", "href=\"blog/post.html\"", "href=\"blog/post.html#top\"")] };
+    result = await handleChange("El enlace Blog del menú debe ir a #top");
+    assert.equal(result.applied, false);
+    assert.ok(
+      result.verification.issues.some(issue => /El <nav> cambió en .*index\.html.* pero sigue igual en blog\/post\.html/.test(issue)),
+      JSON.stringify(result.verification.issues)
+    );
+    assert.deepEqual(readAll(siteDir), original);
+    console.log("✓ Un nav distinto entre páginas (solo en el href) se rechaza y se restaura.");
+
+    console.log("\n--- Enlaces externos sin esquema, rutas limpias y enlaces viejos ---");
+    resetSite();
+    fs.writeFileSync(path.join(siteDir, "index.html"), original["index.html"].replace("</footer>",
+      "<a href=\"//www.facebook.com/miempresa\">FB</a><a href=\"/contacto\">c</a><a href=\"%E0%A4%A\">x</a><a href=\"viejo.html\">v</a></footer>"));
+    scenario = { plan: [] };
+    result = await handleChange("El título de la pestaña de inicio debe ser Inicio | Mi Empresa");
+    assert.equal(result.status, "already_satisfied", JSON.stringify(result.verification));
+    console.log("✓ La inspección no se cae y un enlace roto viejo no bloquea 'ya está cumplido'.");
+
+    console.log("\n--- Enlace a una página que no existe ---");
+    resetSite();
+    scenario = { plan: [edit("index.html", "href=\"contacto.html\"", "href=\"contactos.html\"")] };
+    result = await handleChange("En el menú, el enlace de Contacto debe ir a contactos");
+    assert.equal(result.applied, false);
+    assert.ok(
+      result.verification.issues.some(issue => /Enlace roto en index\.html: .*contactos\.html/.test(issue)),
+      JSON.stringify(result.verification.issues)
+    );
+    assert.deepEqual(readAll(siteDir), original);
+    console.log("✓ Un enlace roto entre páginas se detecta en el navegador y se restaura.");
+
+    console.log("\n--- Ya cumplido, con un error viejo en otra página ---");
+    resetSite();
+    fs.writeFileSync(path.join(siteDir, "blog/post.html"),
+      original["blog/post.html"].replace("</main>", "<img src=\"../img/no-existe.png\" alt=\"\"></main>"));
+    scenario = { plan: [] };
+    result = await handleChange("El título de servicios.html debe ser Nuestros servicios");
+    assert.equal(result.status, "already_satisfied", JSON.stringify(result.verification));
+    assert.match(prompts.current[0], /"servicios\.html":\{"snapshot"/, "la página nombrada va completa");
+    console.log("✓ Un fallo de blog/post.html no bloquea un pedido sobre servicios.html.");
+
+    console.log("\n--- Sitio grande: selección de contexto ---");
+    resetSite();
+    fs.mkdirSync(path.join(siteDir, "pages"));
+    const filler = n => `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Página ${n}</title></head>` +
+      `<body><main><h1>Relleno ${n}</h1><p>${`RELLENO-TEXTO-${n} `.repeat(150)}</p></main></body></html>`;
+    for (let n = 1; n <= 30; n++) fs.writeFileSync(path.join(siteDir, `pages/relleno-${n}.html`), filler(n));
+    scenario = { plan: [edit("contacto.html", "Horario: 9 a 18", "Horario: 10 a 19")] };
+    result = await handleChange("En la página de contacto cambia el horario a 10 a 19");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.deepEqual(result.modifiedFiles, ["contacto.html"]);
+    assert.match(read("contacto.html"), /Horario: 10 a 19/);
+    const plan = prompts.plan[0];
+    assert.match(plan, /pages\/relleno-7\.html → Página 7 \| Relleno 7/, "el índice lista todas las páginas");
+    assert.match(plan, /Horario: 9 a 18/, "la página pedida va completa");
+    assert.match(plan, /styles\.css/, "el CSS cabe y se manda");
+    assert.doesNotMatch(plan, /RELLENO-TEXTO-7/, "las páginas que no se piden no se mandan");
+    assert.ok(plan.length < 70000, `prompt de ${plan.length} caracteres`);
+    console.log("✓ 35 archivos: el modelo recibe el índice y solo contacto.html + CSS.");
+
+    const before = readAll(siteDir);
+    scenario = { plan: [{ file: "pages/relleno-3.html", content: "<p>inventado</p>" }] };
+    const repairsBefore = prompts.repair.length;
+    result = await handleChange("En la página de contacto cambia el horario");
+    // Un plan inválido no aborta: se pide una reparación con el error y, si sigue mal, se responde sin tocar el sitio.
+    assert.equal(result.applied, false);
+    assert.match(result.message, /Ruta no permitida.*relleno-3\.html/);
+    assert.match(prompts.repair.at(-1), /Ruta no permitida/);
+    assert.equal(prompts.repair.length, repairsBefore + 1);
+    assert.deepEqual(readAll(siteDir), before);
+    console.log("✓ Un archivo que no se mandó al modelo se repara o se rechaza sin tocar el sitio.");
+
+    scenario = {
+      plan: [edit("contacto.html", "Horario: 9 a 18", "Horario: 10 a 19")],
+      repair: [{ file: "pages/relleno-3.html", content: "<p>inventado</p>" }],
+      verify: false
+    };
+    result = await handleChange("En la página de contacto cambia el horario a 10 a 19");
+    assert.equal(result.applied, false);
+    assert.deepEqual(readAll(siteDir), before);
+    console.log("✓ Una reparación con un archivo no visto cuenta como intento fallido y se restaura.");
+
+    console.log("\n--- Selección de contexto (unidad) ---");
+    const big = (n, extra = "") => `<html><head><title>${extra}</title></head><body>${"x".repeat(n)}</body></html>`;
+    let ctx = selectContext("cambia el color del botón a verde", { "index.html": big(35000), "css/styles.css": "a{}".repeat(7500) });
+    assert.ok("css/styles.css" in ctx.contextFiles, "un pedido de color lleva el CSS");
+    ctx = selectContext("corrige la respuesta 2 del faq", { "index.html": big(35000), "faq.html": big(35000, "Preguntas") });
+    assert.deepEqual(Object.keys(ctx.contextFiles), ["faq.html"]);
+    console.log("✓ CSS primero en pedidos de estilo; 'faq' elige faq.html.");
+    const { singlePageRequest, IMAGE_HINT } = require("../agente/changeVerifier");
+    assert.equal(singlePageRequest(`Cambia el logo${IMAGE_HINT}: x.png (como blog/post.html, escribe ../x.png)`, PAGES), false,
+      "la pista de imagen subida no convierte el pedido en uno de una sola página");
+    assert.equal(singlePageRequest("Cambia el footer de la página de contacto", PAGES), true);
+    assert.equal(singlePageRequest("Cambia el teléfono en todas las páginas", PAGES), false);
+    console.log("✓ La pista de imagen no cuenta como pedido; 'la página de contacto' sí.");
+
+    console.log("\nRESULTADO: PRUEBA SUPERADA.");
+  } catch (error) {
+    console.error("PRUEBA FALLIDA:", error);
+    process.exitCode = 1;
+  } finally {
+    mock.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+})();

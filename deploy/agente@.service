@@ -1,0 +1,15 @@
+# Un agente por cliente: systemctl --user enable --now agente@<cliente>
+# Lee la configuración de ~/clientes/<cliente>/agente.env
+[Unit]
+Description=Agente Ollama para %i
+After=network.target
+
+[Service]
+EnvironmentFile=%h/clientes/%i/agente.env
+WorkingDirectory=%h/agente-local-prueba
+ExecStart=/home/victor/.nvm/versions/node/v22.23.4/bin/node agente/server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,4 +1,42 @@
 
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+// Huella de todo el sitio (imágenes, fuentes, etc.), no solo HTML/CSS/JS.
+function hashSiteFiles(dir, prefix = "") {
+    const hashes = {};
+
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+
+        const absolute = path.join(dir, entry.name);
+        const relative = path.posix.join(prefix, entry.name);
+
+        if (entry.isSymbolicLink()) {
+            hashes[relative] = `enlace:${fs.readlinkSync(absolute)}`;
+        } else if (entry.isDirectory()) {
+            Object.assign(hashes, hashSiteFiles(absolute, relative));
+        } else if (entry.isFile()) {
+            hashes[relative] = crypto.createHash("sha256").update(fs.readFileSync(absolute)).digest("hex");
+        }
+    }
+
+    return hashes;
+}
+
+// Los archivos que no edita el agente (imágenes, etc.) no deben cambiar nunca.
+function verifyOtherFiles(before, after, managedFiles) {
+    const names = new Set([...Object.keys(before), ...Object.keys(after)]);
+    const changed = [...names].filter(
+        file => !Object.hasOwn(managedFiles, file) && before[file] !== after[file]
+    );
+
+    return changed.length === 0
+        ? []
+        : [`Cambiaron, aparecieron o desaparecieron otros archivos del sitio: ${changed.join(", ")}`];
+}
+
 function verifyFileIntegrity(originalFiles, proposedChanges, actualFiles) {
     if (
         !originalFiles ||
@@ -105,5 +143,7 @@ function verifyFileIntegrity(originalFiles, proposedChanges, actualFiles) {
 }
 
 module.exports = {
-    verifyFileIntegrity
+    verifyFileIntegrity,
+    hashSiteFiles,
+    verifyOtherFiles
 };

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agente</title>
+  <style>
+    body { margin: 0 auto; max-width: 48rem; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+    h1 { font-size: 1rem; margin: 0; padding: .75rem 1rem; border-bottom: 1px solid #d0d7de; }
+    #log { flex: 1; overflow: auto; padding: 1rem; display: flex; flex-direction: column; gap: .75rem; }
+    .msg { padding: .6rem .9rem; border-radius: 8px; white-space: pre-wrap; max-width: 85%; }
+    .yo { align-self: flex-end; background: #0969da; color: #fff; }
+    .agente { align-self: flex-start; background: #f6f8fa; border: 1px solid #d0d7de; }
+    form { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem 1rem; border-top: 1px solid #d0d7de; }
+    textarea { flex: 1 1 100%; min-height: 4rem; font: inherit; padding: .5rem; }
+    button { padding: .6rem 1.2rem; border: 0; border-radius: 6px; font-size: 1rem; background: #1a7f37; color: #fff; cursor: pointer; margin-left: auto; }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid #0969da; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <h1 id="title">Agente</h1>
+  <div id="log" role="log" aria-live="polite"></div>
+  <form id="form">
+    <label for="instruction" hidden>Qué quieres cambiar</label>
+    <textarea id="instruction" maxlength="3000" required placeholder="Ej.: cambia el color del botón principal a verde"></textarea>
+    <label>Imágenes (opcional, hasta 6) <input id="image" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,image/x-icon,.ico,.heic,.heif"></label>
+    <button id="send">Enviar</button>
+  </form>
+
+  <script>
+    const $ = selector => document.querySelector(selector);
+
+    function say(who, text, link) {
+      const div = document.createElement("div");
+      div.className = `msg ${who}`;
+      div.textContent = text;
+      if (link) {
+        const a = document.createElement("a");
+        a.href = link;
+        a.target = "_blank";
+        a.textContent = "\nVer vista previa y aceptar/rechazar";
+        div.append(a);
+      }
+      $("#log").append(div);
+      div.scrollIntoView();
+    }
+
+    fetch("/api/health").then(r => r.json()).then(h => {
+      const site = h.siteDirectory.split("/").filter(Boolean).slice(-2).join("/");
+      $("#title").textContent = document.title = `Agente · ${site}`;
+    });
+
+    function toBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    const MAX_BYTES = 2 * 1024 * 1024;
+
+    // Fotos de celular (pesadas o HEIC): se reducen a 2560 px y se pasan a WEBP/JPG en el navegador.
+    // GIF y SVG se mandan tal cual (se perdería la animación o el vector).
+    async function prepare(file) {
+      if ((file.size <= MAX_BYTES && !/hei[cf]/i.test(file.type + file.name)) || /gif|svg/.test(file.type)) return file;
+      const bitmap = await createImageBitmap(file); // respeta la orientación EXIF
+      const scale = Math.min(1, 2560 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      // Safari viejo no codifica WEBP (devuelve PNG): entonces JPG.
+      for (const type of ["image/webp", "image/jpeg"]) {
+        for (const quality of [0.85, 0.7, 0.5]) {
+          const blob = await new Promise(resolve => canvas.toBlob(resolve, type, quality));
+          if (blob?.type === type && blob.size <= MAX_BYTES) return blob;
+        }
+      }
+      throw new Error(`${file.name} sigue pesando más de 2 MB después de reducirla.`);
+    }
+
+    $("#form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const instruction = $("#instruction").value.trim();
+      if (!instruction) return;
+      const files = [...$("#image").files];
+      if (files.length > 6) return say("agente", "Puedes adjuntar hasta 6 imágenes por cambio.");
+
+      say("yo", instruction + files.map(file => `\n📎 ${file.name}`).join(""));
+      $("#send").disabled = true;
+      $("#send").textContent = "Trabajando…";
+
+      try {
+        const body = { instruction };
+        body.images = await Promise.all(files.map(async file =>
+          ({ name: file.name, base64: await toBase64(await prepare(file)) })));
+        const response = await fetch("/api/change", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        const result = await response.json();
+        // Solo si quedó aplicado: en un resultado restaurado, modifiedFiles son archivos que ya se revirtieron.
+        const pages = result.applied && result.modifiedFiles?.length ? `Páginas cambiadas: ${result.modifiedFiles.join(", ")}` : "";
+        const text = [result.message || result.error, result.explanation, pages].filter(Boolean).join("\n");
+        say("agente", text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
+        if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }
+      } catch (error) {
+        say("agente", `No se pudo enviar: ${error.message}`);
+      } finally {
+        $("#send").disabled = false;
+        $("#send").textContent = "Enviar";
+      }
+    });
+  </script>
+</body>
+</html>

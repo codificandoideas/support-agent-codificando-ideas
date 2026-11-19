@@ -17,6 +17,9 @@
     #approve { background: #1a7f37; }
     #reject { background: #cf222e; }
     iframe { flex: 1; width: 100%; border: 0; }
+    details { margin-top: .5rem; }
+    #pages button { margin: .25rem .25rem 0 0; padding: .2rem .6rem; font-size: .85rem; background: #0969da; }
+    #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; font-size: .8rem; white-space: pre; }
   </style>
 </head>
 <body>
@@ -25,6 +28,11 @@
       <h1>Tu solicitud</h1>
       <p id="instruction">Cargando…</p>
       <p id="status" role="status" aria-live="polite"></p>
+      <p id="pages" hidden></p>
+      <details id="code" hidden>
+        <summary>Ver el código que cambia</summary>
+        <pre id="diff"></pre>
+      </details>
     </div>
     <button id="approve" type="button" disabled>Aceptar cambio</button>
     <button id="reject" type="button" disabled>Rechazar</button>
@@ -37,7 +45,8 @@
     const LABELS = {
       pending: "Revisa la vista previa y decide.",
       approved: "Cambio aceptado y publicado.",
-      rejected: "Cambio rechazado."
+      rejected: "Cambio rechazado.",
+      expired: "Este cambio caducó sin decidirse y se descartó."
     };
     let current = null;
 
@@ -51,9 +60,24 @@
       $("#instruction").textContent = change.instruction;
       $("#status").textContent = LABELS[change.status] || change.status;
       setButtons(change.status === "pending");
+      $("#code").hidden = !change.diff;
+      if (change.diff) $("#diff").textContent = change.diff;
+
+      // Un botón por página cambiada: el cambio puede no estar en index.html.
+      const files = change.modifiedFiles || [];
+      const pages = files.filter(file => file.endsWith(".html"));
+      $("#pages").hidden = change.status !== "pending" || !files.length;
+      $("#pages").replaceChildren("Archivos cambiados: ", ...files.map(file => {
+        if (!file.endsWith(".html")) return `${file} `;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = file;
+        button.addEventListener("click", () => { $("#preview").src = `/preview/${id}/${encodeURI(file)}`; });
+        return button;
+      }));
 
       if (change.status === "pending") {
-        if (!$("#preview").getAttribute("src")) $("#preview").src = `/preview/${id}/`;
+        if (!$("#preview").getAttribute("src")) $("#preview").src = `/preview/${id}/${encodeURI(pages[0] || "")}`;
       } else {
         $("#preview")?.remove();
       }
@@ -68,7 +92,7 @@
         const response = await fetch(`/api/change/${id}/${action}`, { method: "POST" });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
-        show({ ...current, status: data.status });
+        show({ ...current, status: data.status, diff: null });
       } catch (error) {
         $("#status").textContent = error.message || "No se pudo completar la acción.";
         setButtons(true);
