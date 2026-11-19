@@ -14,6 +14,10 @@ const SCREENSHOT_DIR = path.resolve(
     process.env.AGENT_SCREENSHOT_DIR || path.join(ROOT_DIR, "screenshots")
 );
 
+// Tras el load casi todas ya cargaron; la espera extra queda muy por debajo de los 30 s de carga de la página.
+// shortcut: se suma al goto (hasta ~35 s por página en el peor caso); descontarla del mismo presupuesto si eso molesta.
+const IMAGE_WAIT_MS = 5000;
+
 async function inspectSite(stage = "before", options = {}) {
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(stage)) {
         throw new Error("Nombre de inspección no válido.");
@@ -93,6 +97,18 @@ async function inspectSite(stage = "before", options = {}) {
             timeout: 30000
         });
 
+        // Las imágenes que siguen cargando (lazy dentro de pantalla, lentas) se esperan acotado: si vence, se leen como estén.
+        // Las lazy fuera de pantalla no se piden: esperarlas solo gastaría el tope en cada página.
+        await page.evaluate(limit => Promise.race([
+            Promise.all(Array.from(document.images)
+                .filter(image => !image.complete && image.getClientRects().length > 0 && (image.loading !== "lazy" || image.getBoundingClientRect().top < innerHeight))
+                .map(image => new Promise(resolve => {
+                    image.addEventListener("load", resolve, { once: true });
+                    image.addEventListener("error", resolve, { once: true });
+                }))),
+            new Promise(resolve => setTimeout(resolve, limit))
+        ]), IMAGE_WAIT_MS);
+
         // Solo la primera página lleva captura: el verificador recibe el DOM, no la imagen.
         if (first) {
             await page.screenshot({
@@ -159,7 +175,14 @@ async function inspectSite(stage = "before", options = {}) {
                 src: image.getAttribute("src"),
                 // La que se muestra de verdad: srcset, <source> de <picture> o data-src ya cargado por el lazy-load.
                 current: relative(image.currentSrc) || undefined,
-                visible: image.getClientRects().length > 0
+                visible: image.getClientRects().length > 0,
+                // Para detectar imágenes rotas (complete y naturalWidth 0), deformadas u ocultas tras un cambio.
+                complete: image.complete,
+                naturalWidth: image.naturalWidth,
+                naturalHeight: image.naturalHeight,
+                width: Math.round(image.getBoundingClientRect().width),
+                height: Math.round(image.getBoundingClientRect().height),
+                objectFit: getComputedStyle(image).objectFit
             }));
 
             const inputs = Array.from(

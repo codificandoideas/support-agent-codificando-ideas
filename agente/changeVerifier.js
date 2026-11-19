@@ -106,6 +106,39 @@ function sharedSectionIssues(instruction, before, after) {
     return issues;
 }
 
+// Estados de una <img> del snapshot (inspecciones viejas sin estos campos no cuentan como mal).
+const isBroken = image => image?.src != null && image.visible === true && image.complete === true && image.naturalWidth === 0;
+// fill (por defecto) estira; cover/contain/none/scale-down conservan la proporción. Un SVG en <img> nunca se estira (preserveAspectRatio).
+const isDistorted = image => !/\.svg(?:[?#]|$)/i.test(image?.current || image?.src || "") && image?.width > 0 && image.height > 0 && image.naturalWidth > 0 && image.naturalHeight > 0 &&
+    (image.objectFit ?? "fill") === "fill" &&
+    Math.abs((image.width / image.height) / (image.naturalWidth / image.naturalHeight) - 1) > 0.15;
+const isShown = image => image?.visible === true && image.width > 0 && image.height > 0;
+
+// Imágenes rotas, deformadas u ocultas por el cambio; las que ya estaban así antes no bloquean.
+// La misma imagen es la de la misma página y posición entre las <img> (un reemplazo cambia el src, no el lugar).
+// shortcut: agregar o quitar una <img> corre las posiciones; por eso también cuenta como "ya estaba mal" otra <img> previa
+// con el mismo src en la página. Si da falsos rechazos al reordenar, emparejar por selector o alt.
+function imageIssues(before, after) {
+    const issues = [];
+    for (const [file, page] of Object.entries(after)) {
+        const previous = before[file]?.snapshot?.images || [];
+        (page.snapshot?.images || []).forEach((image, i) => {
+            const wasBad = check => check(previous[i]) || previous.some(old => old?.src === image?.src && check(old));
+            const src = image?.current || image?.src;
+            if (isBroken(image) && !wasBad(isBroken)) {
+                issues.push(`Imagen rota en ${file}: ${src} no carga. Revisa la ruta (es relativa al archivo que la usa).`);
+            } else if (isDistorted(image) && !wasBad(isDistorted)) {
+                issues.push(`Imagen deformada en ${file}: ${src} se muestra a ${image.width}x${image.height} pero es de ${image.naturalWidth}x${image.naturalHeight}; respeta su proporción (quita width o height, o usa object-fit: cover).`);
+            // Oculta solo si esa misma src se veía antes (una <img> nueva en un menú oculto no es "ocultar") y no sigue cargando.
+            } else if (!isShown(image) && !(image?.visible && image.complete === false) &&
+                previous.some(old => old?.src === image?.src && isShown(old)) && !previous.some(old => old?.src === image?.src && !isShown(old))) {
+                issues.push(`Imagen oculta en ${file}: ${src} se veía y ahora mide 0 o no es visible.`);
+            }
+        });
+    }
+    return issues;
+}
+
 async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "") {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
@@ -131,8 +164,13 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
         : page;
     const pick = pages => Object.fromEntries(detailed.map(file => {
         const { shared, ...page } = pages[file] || {};
+        // Los campos de medida de <img> son para imageIssues; al modelo solo le van alt/src/current/visible.
+        if (page.snapshot?.images) page.snapshot = { ...page.snapshot, images: page.snapshot.images.map(({ alt, src, current, visible }) => ({ alt, src, current, visible })) };
         return [file, full.has(file) ? page : summary(page)];
     }));
+
+    // Regla determinista: se calcula antes del modelo y se aplica diga lo que diga.
+    const brokenImages = imageIssues(before, after);
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
@@ -210,6 +248,11 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
                     ? `Enlace roto en ${request.page}: ${request.url} no es una página del sitio. Las rutas son relativas al archivo que las usa.`
                     : `No carga en el navegador: ${request.url}. Revisa la ruta (es relativa al archivo que la usa).`);
             }
+        }
+
+        if (brokenImages.length) {
+            result.approved = false;
+            result.issues.push(...brokenImages);
         }
 
         const sharedIssues = sharedSectionIssues(instruction, before, after);
