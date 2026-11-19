@@ -65,7 +65,7 @@ No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atribut
   : "";
 const MAX_CHANGES = 12;
 const MAX_BACKUPS = 20;
-const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // vista previa sin decidir: caduca a los 7 días
+const PENDING_TTL_MS = 60 * 60 * 1000;            // vista previa sin decidir: caduca a la hora
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
 
 function send(res, status, data) {
@@ -1374,7 +1374,9 @@ const STATE_FILE = path.join(PREVIEW_DIR, "estado.json");
 function git(dir, ...args) {
   return execFileSync("git", ["-C", dir, ...args], {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["ignore", "pipe", "pipe"],
+    // El diff de un cambio puede pasar del 1 MB por defecto.
+    maxBuffer: 20 * 1024 * 1024
   }).trim();
 }
 
@@ -1418,6 +1420,11 @@ function saveState(id, data) {
 
 function ageMs(entry) {
   return Date.now() - Date.parse(entry.updatedAt);
+}
+
+// Un pendiente vencido ya no se ve ni se decide, aunque la limpieza todavía no lo haya marcado.
+function isExpired(entry) {
+  return entry.status === "expired" || (entry.status === "pending" && ageMs(entry) > PENDING_TTL_MS);
 }
 
 function removePreview(id) {
@@ -1498,7 +1505,8 @@ async function changeInBranch(instruction, images) {
       id,
       branch,
       previewPath: `/preview/${id}/`,
-      reviewPath: `/review/${id}`
+      reviewPath: `/review/${id}`,
+      expiresAt: new Date(Date.now() + PENDING_TTL_MS).toISOString()
     };
   } catch (error) {
     removePreview(id);
@@ -1506,10 +1514,12 @@ async function changeInBranch(instruction, images) {
   }
 }
 
-function decideChange(id, action) {
+function decideChange(id, action, reason = "") {
   const entry = loadState()[id];
 
   if (!entry) throw httpError(404, "Cambio no encontrado.");
+  // Vencido pero aún sin marcar por la limpieza; el ya marcado cae abajo como "descartado por caducar".
+  if (entry.status === "pending" && isExpired(entry)) throw httpError(409, "El cambio caducó; pídelo de nuevo");
   if (entry.status !== "pending") {
     const done = { approved: "aprobado", rejected: "rechazado", expired: "descartado por caducar" };
     throw httpError(409, `El cambio ya fue ${done[entry.status] || entry.status}.`);
@@ -1526,9 +1536,9 @@ function decideChange(id, action) {
 
   removePreview(id);
   const status = action === "approve" ? "approved" : "rejected";
-  saveState(id, { status });
+  saveState(id, status === "rejected" ? { status, reason } : { status });
 
-  return { success: true, id, status };
+  return { success: true, id, status, reason: status === "rejected" ? reason : undefined };
 }
 
 const MIME_TYPES = {
@@ -1557,7 +1567,7 @@ function servePreview(req, res) {
   } catch (error) {
     return send(res, 500, { error: error.message });
   }
-  if (entry?.status !== "pending") {
+  if (entry?.status !== "pending" || isExpired(entry)) {
     return send(res, 404, { error: "Vista previa no encontrada." });
   }
 
@@ -1735,11 +1745,14 @@ async function withLock(task) {
 }
 
 function handleChange(instruction, images = []) {
-  return withLock(() =>
-    isGitRoot(SITE_DIR)
-      ? changeInBranch(instruction, images)
-      : performChange(instruction, SITE_DIR, images)
-  );
+  return withLock(async () => {
+    if (isGitRoot(SITE_DIR)) return changeInBranch(instruction, images);
+    // Sin git no hay vista previa ni aprobación: publicar directo solo si se pidió explícitamente.
+    if (process.env.AGENT_DIRECT_MODE !== "1") {
+      throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+    }
+    return { ...(await performChange(instruction, SITE_DIR, images)), direct: true };
+  });
 }
 
 
@@ -1795,14 +1808,22 @@ const server = http.createServer(async (req, res) => {
     try {
       const entry = loadState()[changeStatus[1]];
       if (!entry) return send(res, 404, { error: "Cambio no encontrado." });
+      const status = isExpired(entry) ? "expired" : entry.status;
       return send(res, 200, {
         id: changeStatus[1],
-        status: entry.status,
+        status,
         instruction: entry.instruction,
         modifiedFiles: entry.modifiedFiles || [],
+        reason: entry.reason || null,
+        expiresAt: status === "pending" ? new Date(Date.parse(entry.updatedAt) + PENDING_TTL_MS).toISOString() : null,
         // El código exacto que entraría al sitio: el sandbox solo protege la vista previa, no el sitio real.
-        diff: entry.status === "pending"
-          ? git(SITE_DIR, "diff", `HEAD...${entry.branch}`).slice(0, 200000)
+        // Las imágenes subidas (un SVG pesa megas) se listan en vez de volcarlas al diff.
+        diff: status === "pending"
+          ? [
+              ...git(SITE_DIR, "diff", "--name-only", `HEAD...${entry.branch}`, "--", "assets/uploads")
+                .split("\n").filter(Boolean).map(file => `Imagen subida: ${file}`),
+              git(SITE_DIR, "diff", `HEAD...${entry.branch}`, "--", ".", ":(exclude)assets/uploads")
+            ].filter(Boolean).join("\n").slice(0, 200000)
           : null
       });
     } catch (error) {
@@ -1813,7 +1834,28 @@ const server = http.createServer(async (req, res) => {
   const decision = /^\/api\/change\/([a-z0-9-]+)\/(approve|reject)$/.exec(req.url);
   if (req.method === "POST" && decision) {
     try {
-      return send(res, 200, await withLock(() => decideChange(decision[1], decision[2])));
+      // Motivo de rechazo opcional ({ reason }): lo mostrará el ticket.
+      let reason = "";
+      if (decision[2] === "reject") {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 4000) return send(res, 413, { success: false, error: "El motivo es demasiado largo." });
+          chunks.push(chunk);
+        }
+        const raw = Buffer.concat(chunks).toString("utf8");
+        try {
+          reason = raw ? JSON.parse(raw).reason ?? "" : "";
+        } catch {
+          return send(res, 400, { success: false, error: "El cuerpo debe ser JSON válido." });
+        }
+        if (typeof reason !== "string" || reason.length > 1000) {
+          return send(res, 400, { success: false, error: "El motivo debe ser texto de hasta 1000 caracteres." });
+        }
+        reason = reason.trim();
+      }
+      return send(res, 200, await withLock(() => decideChange(decision[1], decision[2], reason)));
     } catch (error) {
       const status = error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
       return send(res, status, { success: false, error: error.message });
@@ -1914,6 +1956,9 @@ if (require.main === module) {
     // El servidor arranca igual; las rutas de cambios mostrarán el mismo error hasta que se arregle.
     console.error(`No se pudo limpiar vistas previas: ${error.message}`);
   }
+
+  // Las vistas previas caducan a la hora aunque nadie pida otro cambio; si hay uno en curso, se espera al siguiente minuto.
+  setInterval(() => withLock(cleanOrphanPreviews).catch(() => {}), 60 * 1000);
 
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`Agente local V2 activo en http://127.0.0.1:${PORT}`);

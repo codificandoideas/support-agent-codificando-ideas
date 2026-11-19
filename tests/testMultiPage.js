@@ -73,6 +73,7 @@ const edit = (file, from, to) => {
 (async () => {
   await new Promise(resolve => mock.listen(0, "127.0.0.1", resolve));
   process.env.AGENT_SITE_DIR = siteDir;
+  process.env.AGENT_DIRECT_MODE = "1"; // sitio sin git: modo directo explícito
   process.env.AGENT_BACKUP_DIR = path.join(tempRoot, "backups");
   process.env.AGENT_SCREENSHOT_DIR = path.join(tempRoot, "screenshots");
   process.env.OLLAMA_URL = `http://127.0.0.1:${mock.address().port}/api/chat`;

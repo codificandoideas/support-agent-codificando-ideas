@@ -31,6 +31,7 @@ const modifiedHTML = `<!DOCTYPE html>
 fs.writeFileSync(path.join(siteDir, "index.html"), originalHTML);
 
 process.env.AGENT_SITE_DIR = siteDir;
+process.env.AGENT_DIRECT_MODE = "1"; // sitio sin git: modo directo explícito
 process.env.AGENT_BACKUP_DIR = backupDir;
 process.env.AGENT_SCREENSHOT_DIR = screenshotDir;
 process.env.AGENT_PORT = "0";

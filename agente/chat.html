@@ -11,6 +11,9 @@
     .msg { padding: .6rem .9rem; border-radius: 8px; white-space: pre-wrap; max-width: 85%; }
     .yo { align-self: flex-end; background: #0969da; color: #fff; }
     .agente { align-self: flex-start; background: #f6f8fa; border: 1px solid #d0d7de; }
+    .aviso { align-self: flex-start; background: #fff8c5; border: 1px solid #d4a72c; }
+    .error { align-self: flex-start; background: #ffebe9; border: 1px solid #ff8182; }
+    .msg a.revisar { display: inline-block; margin-top: .5rem; padding: .4rem .8rem; border-radius: 6px; background: #1a7f37; color: #fff; text-decoration: none; }
     form { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem 1rem; border-top: 1px solid #d0d7de; }
     textarea { flex: 1 1 100%; min-height: 4rem; font: inherit; padding: .5rem; }
     button { padding: .6rem 1.2rem; border: 0; border-radius: 6px; font-size: 1rem; background: #1a7f37; color: #fff; cursor: pointer; margin-left: auto; }
@@ -39,8 +42,9 @@
         const a = document.createElement("a");
         a.href = link;
         a.target = "_blank";
-        a.textContent = "\nVer vista previa y aceptar/rechazar";
-        div.append(a);
+        a.className = "revisar";
+        a.textContent = "Ver vista previa y aceptar/rechazar";
+        div.append(document.createElement("br"), a);
       }
       $("#log").append(div);
       div.scrollIntoView();
@@ -87,11 +91,18 @@
       const instruction = $("#instruction").value.trim();
       if (!instruction) return;
       const files = [...$("#image").files];
-      if (files.length > 6) return say("agente", "Puedes adjuntar hasta 6 imágenes por cambio.");
+      if (files.length > 6) return say("error", "Puedes adjuntar hasta 6 imágenes por cambio.");
 
       say("yo", instruction + files.map(file => `\n📎 ${file.name}`).join(""));
       $("#send").disabled = true;
-      $("#send").textContent = "Trabajando…";
+      // El modelo local puede tardar minutos: el contador deja ver que sigue trabajando.
+      const started = Date.now();
+      const working = () => {
+        const s = Math.floor((Date.now() - started) / 1000);
+        $("#send").textContent = `Trabajando… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      };
+      working();
+      const timer = setInterval(working, 1000);
 
       try {
         const body = { instruction };
@@ -105,12 +116,22 @@
         const result = await response.json();
         // Solo si quedó aplicado: en un resultado restaurado, modifiedFiles son archivos que ya se revirtieron.
         const pages = result.applied && result.modifiedFiles?.length ? `Páginas cambiadas: ${result.modifiedFiles.join(", ")}` : "";
-        const text = [result.message || result.error, result.explanation, pages].filter(Boolean).join("\n");
-        say("agente", text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
+        const expires = result.expiresAt
+          ? `La vista previa caduca a las ${new Date(result.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (1 hora).`
+          : "";
+        // Fuera de alcance (sección nueva, botones, rediseño): no es un error, lo atiende el equipo.
+        const limits = !result.applied && result.limitations?.length
+          ? `El agente solo cambia textos, imágenes, enlaces y colores. Esto lo revisará el equipo:\n• ${result.limitations.join("\n• ")}`
+          : "";
+        const direct = result.applied && result.direct ? "Cambio publicado directamente, sin aprobación." : "";
+        const text = [direct, limits || result.message || result.error, result.explanation, pages, expires].filter(Boolean).join("\n");
+        const kind = result.success ? "agente" : limits ? "aviso" : "error";
+        say(kind, text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
         if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }
       } catch (error) {
-        say("agente", `No se pudo enviar: ${error.message}`);
+        say("error", `No se pudo enviar: ${error.message}`);
       } finally {
+        clearInterval(timer);
         $("#send").disabled = false;
         $("#send").textContent = "Enviar";
       }

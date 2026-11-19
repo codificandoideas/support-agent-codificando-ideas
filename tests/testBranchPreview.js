@@ -49,7 +49,7 @@ global.fetch = async (url, options) => {
   if (!String(url).includes("/mock")) return originalFetch(url, options);
 
   const [{ content: prompt }, { content: userMessage }] = JSON.parse(options.body).messages;
-  const upload = /assets\/uploads\/[a-f0-9]+\.png/.exec(userMessage)?.[0];
+  const upload = /assets\/uploads\/[a-f0-9]+\.(?:png|svg)/.exec(userMessage)?.[0];
   const plan = {
     explanation: "Cambio de prueba.",
     changes: [{ file: "index.html", content: html(nextHeading, upload) }],
@@ -182,8 +182,9 @@ async function main() {
 
   const second = await requestChange("Segundo");
   assert.equal(second.status, 200, second.text);
-  const rejected = await call("POST", `/api/change/${second.json.id}/reject`);
+  const rejected = await call("POST", `/api/change/${second.json.id}/reject`, { reason: "  No me gusta el color  " });
   assert.equal(rejected.status, 200, rejected.text);
+  assert.equal((await call("GET", `/api/change/${second.json.id}`)).json.reason, "No me gusta el color");
   assert.equal(mainHTML(), html("Primero"), "rechazar no toca main");
   assert.equal(branches(), "");
   console.log("✓ Rechazar borra la rama sin tocar main.");
@@ -249,6 +250,26 @@ async function main() {
   assert.ok(fs.readFileSync(path.join(siteDir, uploaded)).equals(png));
   console.log("✓ Al aprobar, la imagen y el HTML llegan a main.");
 
+  console.log("\n--- Diff con un SVG grande ---");
+  // ~1.5 MB en muchas líneas: volcado al diff pasaría el maxBuffer de 1 MB de execFileSync.
+  const bigSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">\n${'<rect width="1" height="1" fill="#000"/>\n'.repeat(37000)}</svg>`;
+  assert.ok(bigSvg.length > 1.4 * 1024 * 1024);
+  nextHeading = "Con SVG";
+  const withSvg = await call("POST", "/api/change", {
+    instruction: "Cambia el logo por este SVG",
+    images: [{ name: "logo.svg", base64: Buffer.from(bigSvg).toString("base64") }]
+  });
+  assert.equal(withSvg.status, 200, withSvg.text);
+  const svgInfo = await call("GET", `/api/change/${withSvg.json.id}`);
+  assert.equal(svgInfo.status, 200, svgInfo.text);
+  const svgPath = /assets\/uploads\/[a-f0-9]+\.svg/.exec(svgInfo.json.diff)?.[0];
+  assert.ok(svgPath, "el diff debe nombrar el SVG subido");
+  assert.match(svgInfo.json.diff, new RegExp(`^Imagen subida: ${svgPath}$`, "m"));
+  assert.doesNotMatch(svgInfo.json.diff, /<rect/, "el contenido del SVG no va en el diff");
+  assert.match(svgInfo.json.diff, /^\+.*Con SVG/m, "el HTML sí va en el diff");
+  assert.equal((await call("POST", `/api/change/${withSvg.json.id}/reject`)).status, 200);
+  console.log("✓ Un SVG grande se lista como imagen subida y el diff responde 200.");
+
   console.log("\n--- Riesgos corregidos ---");
   const evilHost = `evil.example:${server.address().port}`;
   assert.equal(await rawRequest("POST", `/api/change/${imageId}/reject`, { Host: evilHost, Origin: `http://${evilHost}` }), 403);
@@ -288,13 +309,20 @@ async function main() {
   state[pending.json.id].updatedAt = daysAgo(8);
   state[id].updatedAt = daysAgo(31);
   fs.writeFileSync(stateFile, JSON.stringify(state));
+  // Vencido pero aún sin limpiar: ya no se ve ni se decide.
+  assert.equal((await call("GET", `/api/change/${pending.json.id}`)).json.status, "expired");
+  assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 404);
+  const expiredApprove = await call("POST", `/api/change/${pending.json.id}/approve`);
+  assert.equal(expiredApprove.status, 409);
+  assert.equal(expiredApprove.json.error, "El cambio caducó; pídelo de nuevo");
+  assert.equal(branches(), `cambio/${pending.json.id}`, "aprobar uno vencido no fusiona nada");
   assert.deepEqual(cleanOrphanPreviews(), [pending.json.id]);
   assert.equal(branches(), "");
   assert.equal(readState()[pending.json.id].status, "expired");
   assert.equal(readState()[id], undefined);
   assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 404);
   assert.match((await call("POST", `/api/change/${pending.json.id}/approve`)).json.error, /caducar/);
-  console.log("✓ Los pendientes caducan a los 7 días y el historial se recorta a 30.");
+  console.log("✓ Los pendientes caducan a la hora y el historial se recorta a 30 días.");
 
   // estado.json dañado: error claro, sin borrar nada y sin tumbar el servidor.
   fs.writeFileSync(stateFile, "{dañado");

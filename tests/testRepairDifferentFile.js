@@ -25,6 +25,7 @@ fs.writeFileSync(path.join(siteDir, "index.html"), originalHTML);
 fs.writeFileSync(path.join(siteDir, "css/styles.css"), originalCSS);
 
 process.env.AGENT_SITE_DIR = siteDir;
+process.env.AGENT_DIRECT_MODE = "1"; // sitio sin git: modo directo explícito
 process.env.AGENT_BACKUP_DIR = path.join(tempRoot, "backups");
 process.env.AGENT_SCREENSHOT_DIR = path.join(tempRoot, "screenshots");
 process.env.AGENT_PORT = "0";
