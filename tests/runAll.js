@@ -18,6 +18,7 @@ const tests = [
   "tests/testEditOnly.js",
   "tests/testMaintenance.js",
   "tests/testMultiPage.js",
+  "tests/testLargeSite.js",
   "tests/testServerRobustness.js",
   "tests/testClientContent.js"
 ];

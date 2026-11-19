@@ -46,13 +46,16 @@ async function chatOllama(messages, signal) {
     throw new Error("El modelo se cortó dos veces antes de terminar (se repetía o la respuesta no cabía). Prueba con una solicitud más corta o más concreta.");
 }
 
+// Nombre de página tal como lo escribe el cliente: "blog/Post.html" → "post". server.js lo usa para elegir páginas en sitios grandes.
+const pageName = file => normalize(file.split("/").pop().replace(/\.html?$/i, ""));
+
 const EVERYWHERE = /todas las p[aá]ginas|todo el sitio|cada p[aá]gina/i;
 // Pedido explícito sobre una sola página: "en servicios.html", "solo en...", "la página de contacto".
 function singlePageRequest(instruction, pages) {
     const request = normalize(clientRequest(instruction));
     if (EVERYWHERE.test(request)) return false;
     if (/\.html?\b|\bsolo\b|\bunicamente\b/.test(request)) return true;
-    const names = new Set(pages.map(file => normalize(file.split("/").pop().replace(/\.html?$/i, ""))));
+    const names = new Set(pages.map(pageName));
     if (names.has("index")) ["inicio", "principal", "home"].forEach(name => names.add(name));
     return [...request.matchAll(/pagina (?:de la |del |de )?([a-z0-9_-]+)/g)].some(match => names.has(match[1]));
 }
@@ -335,6 +338,7 @@ module.exports = {
     verifyChange,
     verifyCurrentState,
     singlePageRequest,
+    pageName,
     clientRequest,
     chatOllama,
     IMAGE_HINT

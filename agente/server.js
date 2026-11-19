@@ -9,6 +9,7 @@ const {
   verifyChange,
   verifyCurrentState,
   singlePageRequest,
+  pageName,
   clientRequest,
   chatOllama,
   IMAGE_HINT
@@ -45,8 +46,8 @@ const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
 const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
 
 const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js"]);
-// Límites de lectura (memoria/disco): el respaldo y la barrera de integridad siempre usan el sitio completo.
-const MAX_FILES = 200;
+// Límites de lo que recibe el modelo: un sitio mayor se edita por partes (modelSite). El respaldo y la integridad usan el sitio completo.
+const MAX_FILES = Number(process.env.AGENT_MAX_FILES) || 200;
 const MAX_FILE_CHARS = 50000;
 const MAX_TOTAL_CHARS = 2000000;
 // Lo que cabe en el prompt del modelo (~3 caracteres por token, por debajo de OLLAMA_NUM_CTX menos la respuesta).
@@ -151,12 +152,7 @@ function readSite(siteDir = SITE_DIR) {
   if (fileNames.length === 0) {
     throw new Error("No encontré archivos HTML, CSS o JavaScript dentro de sitio/.");
   }
-  if (fileNames.length > MAX_FILES) {
-    throw new Error(`El sitio contiene ${fileNames.length} archivos permitidos; el máximo es ${MAX_FILES}.`);
-  }
-
   const files = {};
-  let total = 0;
 
   for (const relative of fileNames) {
     const absolute = path.join(siteDir, relative);
@@ -166,15 +162,51 @@ function readSite(siteDir = SITE_DIR) {
       throw new Error(`El archivo ${relative} supera el límite de ${MAX_FILE_CHARS} caracteres.`);
     }
 
-    total += content.length;
     files[relative] = content;
   }
 
-  if (total > MAX_TOTAL_CHARS) {
-    throw new Error(`El contenido del sitio supera el límite de ${MAX_TOTAL_CHARS} caracteres.`);
-  }
-
   return files;
+}
+
+const siteChars = files => Object.values(files).reduce((sum, content) => sum + content.length, 0);
+
+// Sitio que supera MAX_FILES o MAX_TOTAL_CHARS: el modelo recibe las páginas nombradas en el pedido (o index.html)
+// y el CSS/JS que enlazan. Solo puede editar esos archivos (validateChanges usa lo que recibió).
+function modelSite(instruction, files) {
+  if (Object.keys(files).length <= MAX_FILES && siteChars(files) <= MAX_TOTAL_CHARS) return files;
+  const pages = htmlFiles(files);
+  // "servicios-12.html", "/blog/post.html", "./x.html" o la URL completa: palabras completas, así servicios-1 no elige servicios-12.
+  const words = new Set((normalize(instruction).match(/[a-z0-9_:\/.-]+/g) || [])
+    .map(word => word.replace(/[.:]+$/, "").replace(/^(?:[a-z]+:\/\/[^/]+)?\.?\//, "").replace(/\.html?$/, "")));
+  // La ruta exacta manda: "index.html" es el de la raíz, no también blog/index.html; el nombre suelto ("post") busca en todas las carpetas.
+  const named = [...new Set([...words].flatMap(word => {
+    const exact = pages.filter(file => normalize(file).replace(/\.html?$/, "") === word);
+    return exact.length ? exact : pages.filter(file => pageName(file) === word);
+  }))];
+  const chosen = named.length ? named : pages.filter(file => file === "index.html");
+  const subset = {};
+  for (const page of chosen) {
+    subset[page] = files[page];
+    // tagsOf no lee <script>…</script> como etiqueta: de esos bloques basta la de apertura.
+    for (const tag of (files[page].match(HTML_TOKENS) || []).map(token => parseTag(/^<script\b/i.test(token) ? token.slice(0, token.indexOf(">") + 1) : token))) {
+      if (!tag || tag.close) continue;
+      const ref = tag.name === "link" && /\bstylesheet\b/i.test(attrOf(tag, "rel") || "") ? attrOf(tag, "href") : tag.name === "script" ? attrOf(tag, "src") : null;
+      if (!ref || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(ref)) continue;
+      let clean = ref.split(/[?#]/)[0];
+      try { clean = decodeURIComponent(clean); } catch {}
+      const file = clean.startsWith("/") ? clean.slice(1) : path.posix.normalize(path.posix.join(path.posix.dirname(page), clean));
+      if (file in files) subset[file] = files[file];
+    }
+  }
+  const count = Object.keys(subset).length;
+  if (!chosen.length || count > MAX_FILES || siteChars(subset) > MAX_TOTAL_CHARS) {
+    const example = pages.find(file => file !== "index.html") || "contacto.html";
+    const advice = named.length === 1
+      ? "Esa página con su CSS y JS es demasiado grande para el agente: hay que dividirla o editarla a mano."
+      : `Nombra en la solicitud una sola página, por ejemplo: "en ${named[0] || example} cambia…".`;
+    throw new Error(`El sitio es grande (${Object.keys(files).length} archivos) y ${named.length ? `las páginas nombradas (${named.join(", ")})` : "index.html"} con su CSS y JS ${chosen.length ? `supera${named.length > 1 ? "n" : ""} el límite de ${MAX_FILES} archivos o ${MAX_TOTAL_CHARS} caracteres` : "no existe"}. ${advice}`);
+  }
+  return subset;
 }
 
 function parseModelJson(content) {
@@ -1249,6 +1281,8 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const clientContent = readClientContent();
   const originalFiles = readSite(siteDir);
   const originalHashes = hashSiteFiles(siteDir);
+  // Antes de inspeccionar: un sitio grande sin página que quepa falla rápido.
+  const siteForModel = modelSite(clientRequest(instruction), originalFiles);
 
   // 1. Inspeccionar el sitio antes de modificarlo: todas las páginas, porque el cambio (o una reparación)
   // puede caer en cualquiera y el header/footer se compara entre ellas. index.html primero.
@@ -1263,7 +1297,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // 2. Solicitar una propuesta a Ollama. Solo puede devolver archivos que vio (contextFiles);
   // respaldo, integridad y restauración siguen usando originalFiles completo.
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
-  const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), originalFiles, clientContent.length);
+  const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), siteForModel, clientContent.length);
   const prepareChanges = proposal => propagateShared(completeTruncatedCss(validateChanges(proposal, contextFiles), originalFiles), originalFiles, instruction);
   // Lo propagado se vuelve a copiar después de cada reparación: no hace falta mandárselo al modelo.
   const ownChanges = list => list.filter(change => !change.propagated);

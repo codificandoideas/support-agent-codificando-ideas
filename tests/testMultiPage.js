@@ -200,6 +200,56 @@ const edit = (file, from, to) => {
     assert.deepEqual(readAll(siteDir), original);
     console.log("✓ Un enlace roto entre páginas se detecta en el navegador y se restaura.");
 
+    console.log("\n--- Cambio en servicios.html que rompe el enlace a contacto.html ---");
+    resetSite();
+    scenario = { plan: [edit("servicios.html", "href=\"contacto.html\"", "href=\"contacto-nuevo.html\"")] };
+    result = await handleChange("En servicios.html el enlace de Contacto debe ir a contacto-nuevo.html");
+    assert.equal(result.applied, false);
+    assert.ok(result.verification.issues.some(issue => /Enlace roto en servicios\.html: .*contacto-nuevo\.html/.test(issue)),
+      JSON.stringify(result.verification.issues));
+    assert.deepEqual(readAll(siteDir), original);
+    console.log("✓ El enlace roto nuevo se rechaza y se restaura.");
+
+    console.log("\n--- Enlaces rotos a una carpeta y al dominio propio ---");
+    // canonical con www: el enlace sin www es del mismo sitio. og:url de la portada: la raíz es "/".
+    const canonical = "<link rel=\"canonical\" href=\"https://www.miempresa.com/servicios.html\">";
+    for (const [label, href, broken, head] of [
+      ["carpeta sin index.html", "blog/", "blog/", canonical],
+      ["dominio propio", "https://miempresa.com/contactos.html", "miempresa.com/contactos.html", canonical],
+      ["dominio propio (og:url)", "https://miempresa.com/contactos.html", "miempresa.com/contactos.html", "<meta property=\"og:url\" content=\"https://miempresa.com/servicios\">"],
+      [".htm", "contacto-nuevo.htm", "contacto-nuevo.htm", ""]
+    ]) {
+      resetSite();
+      const withCanonical = original["servicios.html"].replace("</head>", `${head}</head>`);
+      fs.writeFileSync(path.join(siteDir, "servicios.html"), withCanonical);
+      scenario = { plan: [{ file: "servicios.html", content: withCanonical.replace("href=\"contacto.html\"", `href="${href}"`) }] };
+      result = await handleChange(`En servicios.html el enlace de Contacto debe ir a ${href}`);
+      assert.equal(result.applied, false, label);
+      assert.ok(result.verification.issues.some(issue => issue.startsWith("Enlace roto en servicios.html") && issue.includes(broken)),
+        `${label}: ${JSON.stringify(result.verification.issues)}`);
+      console.log(`✓ Enlace roto a ${label}: se rechaza.`);
+    }
+
+    console.log("\n--- Cambio de texto con enlaces que ya estaban rotos ---");
+    resetSite();
+    // Enlaces viejos rotos (página, carpeta y dominio propio): siguen ahí y no bloquean.
+    const oldBroken = original["servicios.html"]
+      // Publicado en una subcarpeta (/es/): los enlaces absolutos se buscan desde ahí.
+      .replace("</head>", "<link rel=\"canonical\" href=\"https://miempresa.com/es/servicios.html\"></head>")
+      .replace("<p>Diseño web y soporte.</p>", "<p>Diseño web y soporte. <a href=\"viejo.html\">v</a> <a href=\"vieja/\">c</a> " +
+        "<a href=\"https://miempresa.com/es/antes.html\">a</a> <a href=\"x.html\">b</a> <a href=\"y.html\">i</a></p>");
+    fs.writeFileSync(path.join(siteDir, "servicios.html"), oldBroken);
+    fs.writeFileSync(path.join(siteDir, "blog/index.html"), original["blog/post.html"]);
+    // Enlaces nuevos que sí existen: una carpeta con index.html, la raíz "/" y una página del dominio propio.
+    scenario = { plan: [{ file: "servicios.html", content: oldBroken.replace("Nuestros servicios", "Servicios 2026")
+      .replace("href=\"x.html\"", "href=\"blog/\"").replace("href=\"y.html\"", "href=\"/\"")
+      .replace("href=\"vieja/\"", "href=\"https://www.miempresa.com/es/contacto.html\"")
+      .replace("href=\"viejo.html\"", "href=\"https://miempresa.com/otra-app/\"") }] };
+    result = await handleChange("En servicios.html cambia el título Nuestros servicios por Servicios 2026");
+    assert.equal(result.applied, true, JSON.stringify(result.verification));
+    assert.match(read("servicios.html"), /<h1>Servicios 2026<\/h1>/);
+    console.log("✓ Los enlaces rotos viejos no bloquean; carpeta con index.html, '/' y el dominio propio existente no son rotos.");
+
     console.log("\n--- Ya cumplido, con un error viejo en otra página ---");
     resetSite();
     fs.writeFileSync(path.join(siteDir, "blog/post.html"),

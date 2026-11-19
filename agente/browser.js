@@ -229,22 +229,49 @@ async function inspectSite(stage = "before", options = {}) {
         });
 
         // Playwright no sigue los <a>: un enlace a una página del sitio que no existe se detecta aquí.
-        const localLinks = await page.$$eval("a[href]", links =>
-            links.map(link => link.href).filter(href => href.startsWith("file:")));
-        for (const href of new Set(localLinks)) {
+        // Relativos y desde la raíz (file:), y absolutos al dominio propio del sitio (canonical u og:url).
+        const { links: allLinks, own } = await page.evaluate(() => ({
+            links: Array.from(document.querySelectorAll("a[href]"), link => link.href),
+            own: [document.querySelector("link[rel~=canonical]")?.href, document.querySelector("meta[property='og:url']")?.content]
+        }));
+        const host = url => { try { return new URL(url).host.replace(/^www\./, ""); } catch { return null; } };
+        // Raíz publicada: el canonical de blog/post.html en https://x.com/mi-sitio/blog/post.html da /mi-sitio/.
+        // Si no termina en la ruta de la página (ni en carpeta/ ni sin .html), sus enlaces absolutos no se revisan.
+        const roots = own.flatMap(url => {
+            try {
+                const { protocol, pathname } = new URL(url);
+                const decoded = decodeURIComponent(pathname);
+                const suffix = [file, file.replace(/(^|\/)index\.html?$/i, "$1"), file.replace(/\.html?$/i, "")]
+                    .find(end => decoded.endsWith("/" + end));
+                return /^https?:$/.test(protocol) && suffix != null ? [{ host: host(url), base: decoded.slice(0, decoded.length - suffix.length) }] : [];
+            } catch {
+                return [];
+            }
+        });
+        for (const href of new Set(allLinks)) {
             let target;
             try {
-                // "//dominio/x" bajo file:// trae host y un % mal formado lanza: no son páginas del sitio.
-                if (new URL(href).host) continue;
-                target = fileURLToPath(href.replace(/[?#].*$/, ""));
+                const url = new URL(href);
+                const decoded = /^https?:$/.test(url.protocol) ? decodeURIComponent(url.pathname) : "";
+                const root = roots.find(root => root.host === host(href) && decoded.startsWith(root.base));
+                if (root) {
+                    target = path.join(siteDir, decoded.slice(root.base.length) || "/");
+                } else if (/^https?:$/.test(url.protocol)) {
+                    continue;
+                } else {
+                    // "//dominio/x" bajo file:// trae host y un % mal formado lanza: no son páginas del sitio.
+                    if (url.protocol !== "file:" || url.host) continue;
+                    target = fileURLToPath(href.replace(/[?#].*$/, ""));
+                }
             } catch {
                 continue;
             }
-            // Solo enlaces a .html: "/contacto" o "servicios/" pueden ser rutas válidas del servidor en producción.
-            if (!/\.html?$/i.test(target)) continue;
             // "/contacto.html" bajo file:// apunta a la raíz del disco: se busca en la raíz del sitio.
-            if (!target.startsWith(siteDir)) target = path.join(siteDir, target);
-            const exists = fs.existsSync(target) && fs.statSync(target).isFile();
+            if (!target.startsWith(siteDir + path.sep)) target = path.join(siteDir, target);
+            const isFile = file => fs.existsSync(file) && fs.statSync(file).isFile();
+            // Una carpeta ("blog/") sirve su index.html (o blog.html con URLs limpias). "/contacto" sin extensión puede ser una ruta del servidor: no se revisa.
+            const exists = /[\\/]$/.test(target) ? isFile(path.join(target, "index.html")) || isFile(target.replace(/[\\/]+$/, "") + ".html")
+                : /\.html?$/i.test(target) ? isFile(target) : true;
             if (!exists) failedRequests.push({ url: href, error: "Enlace a una página que no existe" });
         }
 
