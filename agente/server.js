@@ -30,6 +30,16 @@ const PREVIEW_DIR = path.resolve(
   process.env.AGENT_PREVIEW_DIR || path.join(ROOT_DIR, "previews")
 );
 
+// Sale de SITE_DIR configurado, no del worktree de la vista previa.
+const CONTENT_FILE = path.resolve(
+  process.env.AGENT_CONTENT_FILE || path.join(path.dirname(SITE_DIR), "contenido.md")
+);
+// Error de configuración del servidor: mejor no arrancar que fallar cada solicitud.
+if (![".md", ".txt", ".json"].includes(path.extname(CONTENT_FILE).toLowerCase())) {
+  throw new Error(`AGENT_CONTENT_FILE debe ser .md, .txt o .json: ${CONTENT_FILE}`);
+}
+const MAX_CONTENT_CHARS = 20000;
+
 const PORT = Number(process.env.AGENT_PORT || 3000);
 const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
 const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
@@ -195,14 +205,14 @@ const htmlFiles = files => Object.keys(files).filter(file => path.extname(file).
 const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 // Índice de páginas para el modelo y, si el sitio no cabe en el prompt, solo las páginas que nombra la solicitud.
-function selectContext(instruction, files) {
+function selectContext(instruction, files, extraChars = 0) {
   const pages = htmlFiles(files);
   const titles = Object.fromEntries(pages.map(file => [file,
     [/<title[^>]*>([\s\S]*?)<\/title>/i, /<h1[^>]*>([\s\S]*?)<\/h1>/i]
       .map(re => (re.exec(files[file])?.[1] || "").replace(/<[^>]*>|\s+/g, " ").trim()).join(" | ")]));
   const pageIndex = pages.length > 1 ? pages.map(file => `${file} → ${titles[file]}`).join("\n") : "";
-  // El índice también ocupa prompt.
-  const budget = MAX_PROMPT_CHARS - pageIndex.length;
+  // El índice y el contenido oficial también ocupan prompt.
+  const budget = MAX_PROMPT_CHARS - pageIndex.length - extraChars;
   if (JSON.stringify(files).length <= budget) return { contextFiles: files, pageIndex };
 
   // El nombre del archivo pesa más que el título: "contacto" elige contacto.html antes que una página titulada "Contacto rápido".
@@ -232,7 +242,29 @@ function selectContext(instruction, files) {
   return { contextFiles, pageIndex };
 }
 
-function buildEditorPrompt(instruction, files, pageIndex = "") {
+// Se lee en cada solicitud para que el cliente lo actualice sin reiniciar. Sin archivo devuelve "" y los prompts quedan igual.
+function readClientContent() {
+  const tooLong = chars => httpError(400, `El contenido oficial del cliente (${path.basename(CONTENT_FILE)}) tiene ${chars} caracteres; el máximo es ${MAX_CONTENT_CHARS}. Acórtalo y vuelve a enviar la solicitud.`);
+  let text;
+  try {
+    // Un archivo enorme puesto por error tumbaría el proceso por memoria: se descarta antes de leerlo (UTF-8 usa como máximo 4 bytes por carácter).
+    const { size } = fs.statSync(CONTENT_FILE);
+    if (size > MAX_CONTENT_CHARS * 4) throw tooLong(`más de ${MAX_CONTENT_CHARS}`);
+    text = fs.readFileSync(CONTENT_FILE, "utf8").trim();
+  } catch (error) {
+    if (error.status) throw error;
+    if (error.code === "ENOENT") return "";
+    throw httpError(500, `No se pudo leer el contenido oficial (${CONTENT_FILE}): ${error.code}`);
+  }
+  // Por caracteres reales, no unidades UTF-16: un emoji cuenta 1.
+  let chars = 0;
+  for (const _ of text) chars++;
+  // Recortarlo en silencio dejaría al modelo sin datos que el cliente cree haber entregado.
+  if (chars > MAX_CONTENT_CHARS) throw tooLong(chars);
+  return text && `CONTENIDO OFICIAL DEL CLIENTE:\nUsa estos datos tal cual cuando la solicitud los involucre. No inventes precios, teléfonos, horarios ni datos que no estén aquí o en la solicitud.\n${text}\n\n`;
+}
+
+function buildEditorPrompt(instruction, files, pageIndex = "", clientContent = "") {
   return [
     {
       role: "system",
@@ -265,7 +297,7 @@ REGLAS OBLIGATORIAS:
     },
     {
       role: "user",
-      content: `SOLICITUD DEL USUARIO:\n${instruction}\n\n` +
+      content: `SOLICITUD DEL USUARIO:\n${instruction}\n\n${clientContent}` +
         (pageIndex ? `PÁGINAS DEL SITIO (archivo → título | h1):\n${pageIndex}\n\n` : "") +
         `ARCHIVOS ACTUALES:\n${JSON.stringify(files)}`
     }
@@ -881,7 +913,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
   return issues;
 }
 
-async function reviewChanges(instruction, before, changes, uploadedImages = []) {
+async function reviewChanges(instruction, before, changes, uploadedImages = [], clientContent = "") {
   if (EDIT_ONLY) {
     const issues = editOnlyIssues(before, changes, uploadedImages);
     if (issues.length) {
@@ -911,13 +943,13 @@ No ejecutes ni propongas comandos.`
     },
     {
       role: "user",
-      content: `SOLICITUD:\n${instruction}\n\nANTES:\n${JSON.stringify(touched)}\n\nDESPUÉS PROPUESTO:\n${JSON.stringify(own)}` +
+      content: `SOLICITUD:\n${instruction}\n\n${clientContent}ANTES:\n${JSON.stringify(touched)}\n\nDESPUÉS PROPUESTO:\n${JSON.stringify(own)}` +
         (copies.length ? `\n\nEl mismo cambio de header/nav/footer se copia también a: ${copies.join(", ")}` : "")
     }
   ]);
 }
 
-async function repairChanges(instruction, before, proposed, issues) {
+async function repairChanges(instruction, before, proposed, issues, clientContent = "") {
   return askOllama([
     {
       role: "system",
@@ -934,7 +966,7 @@ Devuelve TODOS los archivos que deben quedar cambiados (también los de la propu
     },
     {
       role: "user",
-      content: `SOLICITUD ORIGINAL:\n${instruction}\n\nARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed)}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
+      content: `SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed)}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
     }
   ]);
 }
@@ -1214,6 +1246,7 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
 }
 
 async function runChange(instruction, siteDir, uploadedImages) {
+  const clientContent = readClientContent();
   const originalFiles = readSite(siteDir);
   const originalHashes = hashSiteFiles(siteDir);
 
@@ -1230,13 +1263,13 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // 2. Solicitar una propuesta a Ollama. Solo puede devolver archivos que vio (contextFiles);
   // respaldo, integridad y restauración siguen usando originalFiles completo.
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
-  const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), originalFiles);
+  const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), originalFiles, clientContent.length);
   const prepareChanges = proposal => propagateShared(completeTruncatedCss(validateChanges(proposal, contextFiles), originalFiles), originalFiles, instruction);
   // Lo propagado se vuelve a copiar después de cada reparación: no hace falta mandárselo al modelo.
   const ownChanges = list => list.filter(change => !change.propagated);
 
   let plan = await askOllama(
-    buildEditorPrompt(instruction, contextFiles, pageIndex)
+    buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
   );
 
   // gemma a veces devuelve un plan con forma rota: se repara como cualquier otro problema, no aborta.
@@ -1253,7 +1286,8 @@ if (!review && changes.length === 0) {
   // Comprobar si el sitio ya cumple la solicitud.
   const currentVerification = await verifyCurrentState(
     instruction,
-    beforeInspection
+    beforeInspection,
+    clientContent
   );
 
   if (currentVerification.approved === true) {
@@ -1284,7 +1318,7 @@ if (!review && changes.length === 0) {
 
 
   // 3. Primera revisión del código propuesto.
-  review ??= await reviewChanges(instruction, originalFiles, changes, uploadedImages);
+  review ??= await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
 
   if (review.approved !== true) {
     try {
@@ -1292,7 +1326,8 @@ if (!review && changes.length === 0) {
         instruction,
         contextFiles,
         ownChanges(changes),
-        review.issues || []
+        review.issues || [],
+        clientContent
       );
       changes = prepareChanges(plan);
     } catch (error) {
@@ -1314,7 +1349,7 @@ if (!review && changes.length === 0) {
       };
     }
 
-    review = await reviewChanges(instruction, originalFiles, changes, uploadedImages);
+    review = await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
 
     if (review.approved !== true) {
       return {
@@ -1386,7 +1421,8 @@ let repairAttempts = 0;
       const verification = await verifyChange(
         instruction,
         beforeInspection,
-        afterInspection
+        afterInspection,
+        clientContent
       );
 
       lastVerification = verification;
@@ -1427,7 +1463,8 @@ let repairAttempts = 0;
             instruction,
             contextFiles,
             ownChanges(currentChanges),
-            repairIssues
+            repairIssues,
+            clientContent
           );
           repairedChanges = prepareChanges(repairedPlan);
         } catch (error) {
@@ -1446,7 +1483,7 @@ let repairAttempts = 0;
 
         // La propuesta reparada también debe pasar
         // la revisión del código antes de aplicarse.
-        const repairedReview = await reviewChanges(instruction, originalFiles, repairedChanges, uploadedImages);
+        const repairedReview = await reviewChanges(instruction, originalFiles, repairedChanges, uploadedImages, clientContent);
 
         if (repairedReview.approved === true) {
           currentChanges = repairedChanges;

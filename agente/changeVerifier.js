@@ -103,7 +103,7 @@ function sharedSectionIssues(instruction, before, after) {
     return issues;
 }
 
-async function verifyChange(instruction, beforeInspection, afterInspection) {
+async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "") {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
     }
@@ -172,6 +172,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
                 role: "user",
                 content:
                     `SOLICITUD ORIGINAL:\n${instruction}\n\n` +
+                    (clientContent && `${clientContent}Marca como problema cualquier texto nuevo que contradiga el CONTENIDO OFICIAL DEL CLIENTE.\n\n`) +
                     // Solo se verifica tras aplicar cambios: si el DOM medido no cambió, el cambio está en algo que la inspección no mide.
                     `PÁGINAS MODIFICADAS: ${changedPages.join(", ") || "ninguna visible en la inspección (los archivos sí cambiaron; no lo cuentes como problema solo por eso)"}\n\n` +
                     `INSPECCIÓN ANTES:\n${JSON.stringify(pick(before))}\n\n` +
@@ -229,7 +230,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
 }
 
 
-async function verifyCurrentState(instruction, inspection) {
+async function verifyCurrentState(instruction, inspection, clientContent = "") {
     if (!inspection?.snapshot) {
         throw new Error("No hay una inspección válida del sitio actual.");
     }
@@ -282,6 +283,7 @@ Devuelve exclusivamente JSON:
                 role: "user",
                 content:
                     `SOLICITUD:\n${instruction}\n\n` +
+                    (clientContent && `${clientContent}Si un dato que la solicitud involucra contradice el CONTENIDO OFICIAL DEL CLIENTE, no apruebes.\n\n`) +
                     `ESTADO ACTUAL DEL SITIO:\n${JSON.stringify(state)}`
             }
         ], controller.signal);
