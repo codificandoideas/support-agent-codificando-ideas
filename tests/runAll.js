@@ -17,7 +17,8 @@ const tests = [
   "tests/testDirectMode.js",
   "tests/testEditOnly.js",
   "tests/testMaintenance.js",
-  "tests/testMultiPage.js"
+  "tests/testMultiPage.js",
+  "tests/testServerRobustness.js"
 ];
 
 let passed = 0;

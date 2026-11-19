@@ -1,15 +1,22 @@
 # Un agente por cliente: systemctl --user enable --now agente@<cliente>
 # Lee la configuración de ~/clientes/<cliente>/agente.env
+# node se busca en el PATH: el de systemd --user no carga nvm, así que pon en agente.env
+# PATH=/home/USUARIO/.nvm/versions/node/vXX/bin:/usr/local/bin:/usr/bin:/bin (o instala node en /usr/bin).
 [Unit]
 Description=Agente Ollama para %i
-After=network.target
+# Un servicio --user no puede depender de ollama.service del sistema: estas líneas solo actúan
+# si Ollama corre como servicio de usuario; si no, el agente reintenta (Restart=on-failure).
+After=network.target ollama.service
+Wants=ollama.service
 
 [Service]
 EnvironmentFile=%h/clientes/%i/agente.env
 WorkingDirectory=%h/agente-local-prueba
-ExecStart=/home/victor/.nvm/versions/node/v22.23.4/bin/node agente/server.js
+ExecStart=/usr/bin/env node agente/server.js
 Restart=on-failure
 RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
 
 [Install]
 WantedBy=default.target

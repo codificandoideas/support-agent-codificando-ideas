@@ -77,6 +77,28 @@ function send(res, status, data) {
   res.end(JSON.stringify(data, null, 2));
 }
 
+// Las cabeceras se escriben al abrir el archivo: si no se puede abrir (borrado, sin permisos) aún cabe un 500.
+// Sin manejador de 'error' el stream tumbaría el proceso.
+function pipeFile(res, file, headers) {
+  const stream = fs.createReadStream(file);
+  stream.on("error", () => {
+    if (res.headersSent) return res.destroy();
+    send(res, 500, { error: "No se pudo leer el archivo." });
+  });
+  stream.on("open", () => {
+    res.writeHead(200, headers);
+    stream.pipe(res);
+  });
+}
+
+// Se descarta el resto del cuerpo en vez de cortar ya: cerrar con datos sin leer manda un RST y
+// fetch/navegadores ven ECONNRESET en lugar del 413. El destroy diferido acota a quien no para de enviar.
+function sendTooLarge(req, res, data) {
+  req.resume();
+  setTimeout(() => req.destroy(), 10000).unref();
+  return send(res, 413, data);
+}
+
 function collectSiteFiles(dir = SITE_DIR, prefix = "") {
   const output = [];
 
@@ -1175,6 +1197,10 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
     for (const dir of ["assets/uploads", "assets"]) try { fs.rmdirSync(path.join(siteDir, dir)); } catch {}
   };
 
+  // Solo el modo directo toca SITE_DIR (las vistas previas usan un worktree): es lo que una señal debe deshacer.
+  const tracked = { siteDir, uploads: uploadedImages, removeUploads };
+  if (siteDir === SITE_DIR) activeChange = tracked;
+
   try {
     const result = await runChange(instruction, siteDir, uploadedImages);
     if (!result.applied) removeUploads();
@@ -1182,6 +1208,8 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   } catch (error) {
     removeUploads();
     throw error;
+  } finally {
+    if (activeChange === tracked) activeChange = null;
   }
 }
 
@@ -1302,6 +1330,7 @@ if (!review && changes.length === 0) {
 
   // 4. Respaldar el estado original completo.
   const backupPath = createBackup(originalFiles);
+  if (activeChange?.siteDir === siteDir) Object.assign(activeChange, { backupPath, originalFiles });
 
   let currentChanges = changes;
   let previousChanges = [];
@@ -1724,14 +1753,13 @@ function servePreview(req, res) {
     return send(res, 404, { error: "Archivo no encontrado." });
   }
 
-  res.writeHead(200, {
+  pipeFile(res, file, {
     "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.
     "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups"
   });
-  fs.createReadStream(file).pipe(res);
 }
 
 
@@ -1845,6 +1873,8 @@ function parseImages(data) {
 
 
 let changeInProgress = false;
+// Cambio directo en curso ({ siteDir, uploads, removeUploads, backupPath, originalFiles }): lo que SIGTERM debe deshacer.
+let activeChange = null;
 
 async function withLock(task) {
   if (changeInProgress) {
@@ -1890,8 +1920,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url === "/") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "DENY" });
-    return fs.createReadStream(path.join(__dirname, "chat.html")).pipe(res);
+    return pipeFile(res, path.join(__dirname, "chat.html"), { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "DENY" });
   }
 
   if (req.method === "GET" && req.url === "/api/files") {
@@ -1912,13 +1941,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && /^\/review\/[a-z0-9-]+$/.test(req.url)) {
-    res.writeHead(200, {
+    return pipeFile(res, path.join(__dirname, "review.html"), {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       // Nadie puede incrustar la página y engañar al cliente para que pulse "Aceptar".
       "X-Frame-Options": "DENY"
     });
-    return fs.createReadStream(path.join(__dirname, "review.html")).pipe(res);
   }
 
   const changeStatus = /^\/api\/change\/([a-z0-9-]+)$/.exec(req.url);
@@ -1955,11 +1983,14 @@ const server = http.createServer(async (req, res) => {
       // Motivo de rechazo opcional ({ reason }): lo mostrará el ticket.
       let reason = "";
       if (decision[2] === "reject") {
+        const tooLarge = { success: false, error: "El motivo es demasiado largo." };
+        if (Number(req.headers["content-length"]) > 4000) return sendTooLarge(req, res, tooLarge);
         const chunks = [];
         let size = 0;
-        for await (const chunk of req) {
+        // destroyOnReturn: false: salir del bucle no corta el socket antes de que salga el 413.
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
           size += chunk.length;
-          if (size > 4000) return send(res, 413, { success: false, error: "El motivo es demasiado largo." });
+          if (size > 4000) return sendTooLarge(req, res, tooLarge);
           chunks.push(chunk);
         }
         const raw = Buffer.concat(chunks).toString("utf8");
@@ -1984,15 +2015,19 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: "Ruta no encontrada." });
   }
 
+  const tooLarge = { error: "La solicitud es demasiado grande." };
+  if (Number(req.headers["content-length"]) > MAX_REQUEST_BYTES) return sendTooLarge(req, res, tooLarge);
+
   try {
     // Buffers juntos: un carácter UTF-8 partido entre dos trozos no se corrompe.
     const chunks = [];
     let size = 0;
-    for await (const chunk of req) {
+    // destroyOnReturn: false: salir del bucle no corta el socket antes de que salga el 413.
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       chunks.push(chunk);
       size += chunk.length;
       if (size > MAX_REQUEST_BYTES) {
-        return send(res, 413, { error: "La solicitud es demasiado grande." });
+        return sendTooLarge(req, res, tooLarge);
       }
     }
 
@@ -2060,7 +2095,25 @@ function claimPidFile() {
   const release = () => { try { fs.unlinkSync(pidFile); } catch {} };
   process.on("exit", release);
   for (const signal of ["SIGINT", "SIGTERM"]) {
-    process.on(signal, () => process.exit(0));
+    process.on(signal, shutdown);
+  }
+}
+
+// Restauración síncrona: una segunda señal espera en la cola de eventos y no corta a medias.
+function shutdown() {
+  const change = activeChange;
+  if (!change) process.exit(0);
+
+  try {
+    // Sin backupPath el sitio aún no se tocó: basta con borrar las imágenes subidas.
+    if (change.backupPath) restoreOriginalFiles(change.backupPath, change.originalFiles, change.siteDir);
+    change.removeUploads();
+    console.error("Cambio interrumpido por señal: sitio restaurado.");
+    process.exit(0);
+  } catch (error) {
+    // Las imágenes se quedan: el sitio a medio restaurar puede seguir usándolas.
+    console.error(`No se pudo restaurar el sitio al cerrar: ${error.message}. Revisa el respaldo en ${change.backupPath}`);
+    process.exit(1);
   }
 }
 
