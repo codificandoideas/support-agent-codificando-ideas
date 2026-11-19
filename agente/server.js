@@ -12,6 +12,7 @@ const {
   pageName,
   clientRequest,
   chatOllama,
+  TIMEOUT_MINUTES,
   IMAGE_HINT
 } = require("./changeVerifier");
 const { verifyFileIntegrity, hashSiteFiles, verifyOtherFiles } = require("./changeIntegrity");
@@ -218,18 +219,13 @@ function parseModelJson(content) {
 }
 
 async function askOllama(messages) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
-
   try {
-    return parseModelJson(await chatOllama(messages, controller.signal));
+    return parseModelJson(await chatOllama(messages));
   } catch (error) {
     if (error.name === "AbortError") {
-      throw new Error("Ollama tardó más de 5 minutos en responder.");
+      throw new Error(`Ollama tardó más de ${TIMEOUT_MINUTES} minutos en responder.`);
     }
     throw error;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

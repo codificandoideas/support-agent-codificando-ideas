@@ -22,7 +22,8 @@ const tests = [
   "tests/testServerRobustness.js",
   "tests/testClientContent.js",
   "tests/testImageChecks.js",
-  "tests/testBrowserRobustness.js"
+  "tests/testBrowserRobustness.js",
+  "tests/testOllamaTimeout.js"
 ];
 
 let passed = 0;

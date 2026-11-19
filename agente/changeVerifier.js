@@ -4,9 +4,12 @@ const OLLAMA_URL =
     process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
 // Sin num_ctx, Ollama recorta en silencio el prompt a su contexto por defecto.
 const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 32768;
-// Tope de la respuesta: un bucle de generación termina en done_reason "length" (y se reintenta) antes del límite de 5 min.
+// Tope de la respuesta: un bucle de generación termina en done_reason "length" (y se reintenta) antes de OLLAMA_TIMEOUT_MS.
 // shortcut: 4096 tokens ≈ 4 min a ~17 tok/s en CPU; subirlo si un archivo editado no cabe en la respuesta.
 const NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT) || 4096;
+// Límite de CADA intento a Ollama (el reintento tiene el suyo): en CPU el primero puede gastar casi todo antes de "length".
+const OLLAMA_TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS) || 5 * 60 * 1000;
+const TIMEOUT_MINUTES = OLLAMA_TIMEOUT_MS / 60000;
 const SHARED_SECTIONS = ["header", "nav", "footer"];
 // Tope de caracteres para lo que se manda de la inspección (num_ctx recorta en silencio lo que sobra).
 const MAX_INSPECTION_CHARS = 60000;
@@ -17,31 +20,38 @@ const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").
 
 // gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" o done_reason "length".
 // Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
-async function chatOllama(messages, signal) {
+// Si un intento pasa de OLLAMA_TIMEOUT_MS lanza AbortError (quien llama pone el mensaje).
+async function chatOllama(messages) {
     for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
         const retry = options.temperature === 0.1;
-        const response = await fetch(OLLAMA_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: MODEL, stream: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
-            signal
-        });
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS);
+        try {
+            const response = await fetch(OLLAMA_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ model: MODEL, stream: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
+                signal: controller.signal
+            });
 
-        if (!response.ok) {
-            const detail = await response.text();
-            if (retry && response.status === 500 && /repeat limit/i.test(detail)) continue;
-            throw new Error(`Ollama respondió ${response.status}: ${detail.slice(0, 500)}`);
-        }
+            if (!response.ok) {
+                const detail = await response.text();
+                if (retry && response.status === 500 && /repeat limit/i.test(detail)) continue;
+                throw new Error(`Ollama respondió ${response.status}: ${detail.slice(0, 500)}`);
+            }
 
-        const data = await response.json();
-        if (data.done_reason === "length") {
-            if (retry) continue;
-            break;
+            const data = await response.json();
+            if (data.done_reason === "length") {
+                if (retry) continue;
+                break;
+            }
+            if (typeof data.message?.content !== "string") {
+                throw new Error("La respuesta de Ollama no contiene message.content.");
+            }
+            return data.message.content;
+        } finally {
+            clearTimeout(timeout);
         }
-        if (typeof data.message?.content !== "string") {
-            throw new Error("La respuesta de Ollama no contiene message.content.");
-        }
-        return data.message.content;
     }
     throw new Error("El modelo se cortó dos veces antes de terminar (se repetía o la respuesta no cabía). Prueba con una solicitud más corta o más concreta.");
 }
@@ -172,9 +182,6 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     // Regla determinista: se calcula antes del modelo y se aplica diga lo que diga.
     const brokenImages = imageIssues(before, after);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
-
     try {
         const content = await chatOllama([
             {
@@ -220,7 +227,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
                     `INSPECCIÓN DESPUÉS:\n${JSON.stringify(pick(after))}` +
                     (unchanged.length ? `\n\nOTRAS PÁGINAS:\n${JSON.stringify(fitList(unchanged, MAX_INSPECTION_CHARS / 4))}` : "")
             }
-        ], controller.signal);
+        ]);
 
         let result;
 
@@ -265,13 +272,10 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
 
     } catch (error) {
         if (error.name === "AbortError") {
-            throw new Error("La verificación superó el límite de 5 minutos.");
+            throw new Error(`La verificación superó el límite de ${TIMEOUT_MINUTES} minutos.`);
         }
 
         throw error;
-
-    } finally {
-        clearTimeout(timeout);
     }
 }
 
@@ -293,9 +297,6 @@ async function verifyCurrentState(instruction, inspection, clientContent = "") {
         ...entries.filter(([file]) => relevant.includes(file)),
         ...fitList(entries.filter(([file]) => !relevant.includes(file)), MAX_INSPECTION_CHARS / 2)
     ]);
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
 
     try {
         const content = await chatOllama([
@@ -332,7 +333,7 @@ Devuelve exclusivamente JSON:
                     (clientContent && `${clientContent}Si un dato que la solicitud involucra contradice el CONTENIDO OFICIAL DEL CLIENTE, no apruebes.\n\n`) +
                     `ESTADO ACTUAL DEL SITIO:\n${JSON.stringify(state)}`
             }
-        ], controller.signal);
+        ]);
 
         let result;
 
@@ -367,13 +368,10 @@ Devuelve exclusivamente JSON:
 
     } catch (error) {
         if (error.name === "AbortError") {
-            throw new Error("La verificación superó el límite de 5 minutos.");
+            throw new Error(`La verificación superó el límite de ${TIMEOUT_MINUTES} minutos.`);
         }
 
         throw error;
-
-    } finally {
-        clearTimeout(timeout);
     }
 }
 
@@ -384,6 +382,7 @@ module.exports = {
     pageName,
     clientRequest,
     chatOllama,
+    TIMEOUT_MINUTES,
     IMAGE_HINT
 };
 
