@@ -21,7 +21,8 @@ const tests = [
   "tests/testLargeSite.js",
   "tests/testServerRobustness.js",
   "tests/testClientContent.js",
-  "tests/testImageChecks.js"
+  "tests/testImageChecks.js",
+  "tests/testBrowserRobustness.js"
 ];
 
 let passed = 0;

@@ -64,29 +64,53 @@ async function inspectSite(stage = "before", options = {}) {
         const browserErrors = [];
         const failedRequests = [];
 
-        page.on("pageerror", error => {
-            browserErrors.push(error.message);
-        });
+        // Un error dentro de un listener de Playwright no tiene quién lo capture y tumba el servidor entero.
+        const safe = listener => (...args) => {
+            try {
+                listener(...args);
+            } catch {
+                // Un evento perdido solo empeora el reporte; caerse deja sin agente a todos los clientes.
+            }
+        };
 
-        page.on("console", message => {
+        page.on("pageerror", safe(error => {
+            browserErrors.push(error.message);
+        }));
+
+        page.on("console", safe(message => {
             if (message.type() === "error") {
                 browserErrors.push(message.text());
             }
-        });
+        }));
 
-        page.on("requestfailed", request => {
+        page.on("requestfailed", safe(request => {
             failedRequests.push({
                 url: request.url(),
                 error: request.failure()?.errorText || "Error desconocido"
             });
-        });
+        }));
 
-        page.on("response", response => {
+        page.on("response", safe(response => {
             if (response.status() >= 400) {
                 failedRequests.push({
                     url: response.url(),
                     status: response.status()
                 });
+            }
+        }));
+
+        // Bajo file:// "/css/x.css" apunta a la raíz del disco: se sirve desde la raíz del sitio, como en el hosting.
+        await page.route(url => url.protocol === "file:", async route => {
+            try {
+                // "%E0%A4%A" (mal codificada) hace lanzar a decodeURIComponent: cae al catch y sigue como petición normal.
+                const target = path.join(siteDir, decodeURIComponent(new URL(route.request().url()).pathname));
+                const asked = fileURLToPath(route.request().url());
+                return await (!asked.startsWith(siteDir + path.sep) && target.startsWith(siteDir + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()
+                    ? route.fulfill({ path: target })
+                    : route.continue());
+            } catch {
+                // Si tampoco se puede continuar (página ya cerrada), no queda nada que hacer con esa petición.
+                await route.continue().catch(() => {});
             }
         });
 
@@ -128,7 +152,7 @@ async function inspectSite(stage = "before", options = {}) {
 
             // Rutas de la página relativas a su carpeta: file:///home/.../sitio/img/a.png → img/a.png.
             const base = location.href.replace(/[^/]*$/, "");
-            const relative = url => url && url.split(base).join("");
+            const relative = url => url && url.split(base).join("").split("file:///").join("/");
 
             function getText(element) {
                 return (element.innerText || element.textContent || "")
