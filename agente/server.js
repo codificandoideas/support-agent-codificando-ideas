@@ -53,15 +53,16 @@ const EDIT_ONLY_RULE = EDIT_ONLY
 - SOLO EDITAR: únicamente puedes cambiar contenido que ya existe:
   · textos visibles del HTML (puedes poner o quitar <br> sin atributos para partir una línea);
   · imágenes existentes: src, srcset, sizes, width, height, poster, data-src y data-srcset de <img>, <source>, <video> e <input type="image">; data-bg, data-background, data-setbg, data-background-image, data-image-src o data-src de cualquier etiqueta; en <picture>, el type de un <source> (o quitar ese <source> si ya no hay versión .webp); el href (y type/sizes) de <link rel="icon"> y de <link rel="preload" as="image">; el content de <meta> og:image, twitter:image e itemprop="image" (y og:image:width, og:image:height y og:image:type); la ruta dentro de url(...) o image-set(...) en CSS, atributos style y bloques <style>; y las rutas de imagen entre comillas en JS, también dentro de "url(...)" (archivos .js o <script> de la página; por ejemplo, las de un carrusel: puedes agregar o quitar rutas de su lista; nada más del JS);
-  · agregar una imagen nueva, solo como <img src="..." alt="descripción"> (alt obligatorio y ningún otro atributo salvo srcset, width y height), con una imagen del sitio o una subida;
-  · el alt (sin quitarlo), title, placeholder y aria-label; el label de <option>/<optgroup>; el value de los botones <input type="submit|button|reset">;
-  · el href de enlaces <a> existentes, también ponerle href a un <a> que no lo tenía (http, https, mailto, tel, sms o rutas del sitio), y en esos enlaces target (_blank o _self) y rel (noopener, noreferrer, nofollow); el action de un <form>, pero solo hacia una ruta del sitio, un dominio que el sitio ya usa en sus enlaces o formularios, o un servicio de formularios (https://formspree.io/f/..., https://formsubmit.co/..., https://getform.io/f/...); un mailto: solo con correos de un dominio que el sitio ya usa; nunca a otro dominio, porque ahí se irían los datos de los visitantes; y, para Formspree, method="POST" en el <form> y name en los campos que no lo tengan (los name existentes no se cambian);
-  · el content de <meta> description, keywords, author, application-name, theme-color, og:title, og:description, og:site_name, og:image:alt, twitter:title, twitter:description y twitter:image:alt; y los textos y números del JSON-LD (<script type="application/ld+json">), sin cambiar sus claves; una lista de textos (sameAs, openingHours) o de objetos con las mismas claves (openingHoursSpecification: un día más) puede crecer o achicarse (si cambias un teléfono, nombre, dirección o red social, cámbialo también ahí);
-  · colores y fondos en CSS, atributos style y bloques <style>: el valor de color, background, background-color, background-image, border-color, outline-color, accent-color, caret-color, text-decoration-color, fill y stroke (también agregar esas declaraciones a una regla o style existente, o poner style="color:..." en una etiqueta); cualquier #hex, rgb(), hsl() u oklch() dentro de otras propiedades (y colores con nombre o var(--x) en border, outline y box-shadow); variables --nombre que ya tengan un color; fill/stroke de SVG; y las clases de color de Tailwind (bg-blue-500 → bg-red-500) o Bootstrap (bg-primary, text-danger, btn-success, bg-primary-subtle);
-  · el src (o data-src) de <iframe> existentes por un mapa o video incrustable: https://www.google.com/maps/embed?pb=... (copiado de Google Maps; nunca inventes un pb) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed (la dirección con %20 en vez de espacios), https://www.openstreetmap.org/export/embed.html?bbox=... (mover un mapa de OpenStreetMap que ya estaba), https://www.youtube.com/embed/ID (convierte youtu.be/ID, watch?v=ID o shorts/ID a ese formato) o https://player.vimeo.com/video/ID (de vimeo.com/ID);
+  · agregar una imagen nueva, solo como <img src="..." alt="descripción"> (alt obligatorio y ningún otro atributo salvo srcset, width, height, loading="lazy" y una class que ya tenga otra <img> del sitio, como img-fluid), con una imagen del sitio o una subida;
+  · el alt (sin quitarlo), title, placeholder y aria-label; el label de <option>/<optgroup>; el value de los botones <input type="submit|button|reset">; textos sin HTML en data-typed-items (texto que se escribe solo), data-title, data-caption y data-sub-html (pies de foto de galería) y data-bs-title (tooltips); el value de los <input type="hidden"> de FormSubmit/Formspree cuyo name empieza con "_" (_subject, _cc, _next...);
+  · cifras de contadores y cuentas regresivas: data-purecounter-end/start, data-count, data-to, data-from, data-countdown y aria-valuenow (solo números o fechas, como 500 o 2025/12/24), y el width: N% del style de una barra de progreso;
+  · el href de enlaces <a> existentes, también ponerle href a un <a> que no lo tenía (http, https, mailto, tel, sms, rutas del sitio o el mismo esquema que ya usa otro enlace del sitio, como whatsapp://), y en esos enlaces target (_blank o _self) y rel (noopener, noreferrer, nofollow); el action de un <form>, pero solo hacia una ruta del sitio, un dominio que el sitio ya usa en sus enlaces o formularios, o un servicio de formularios (https://formspree.io/f/..., https://formsubmit.co/..., https://getform.io/f/...); un mailto: solo con correos de un dominio que el sitio ya usa; nunca a otro dominio, porque ahí se irían los datos de los visitantes; y, para Formspree, method="POST" en el <form> y name en los campos que no lo tengan (los name existentes no se cambian);
+  · el content de <meta> description, keywords, author, application-name, theme-color, og:title, og:description, og:site_name, og:image:alt, twitter:title, twitter:description y twitter:image:alt; el content de etiquetas con itemprop telephone, price, priceCurrency, name, description, address, email u openingHours y el datetime de <time> (cámbialos junto con el texto visible); y los textos y números del JSON-LD (<script type="application/ld+json">), sin cambiar sus claves; una lista de textos (sameAs, openingHours) o de objetos con las mismas claves (openingHoursSpecification: un día más) puede crecer o achicarse (si cambias un teléfono, nombre, dirección o red social, cámbialo también ahí);
+  · colores y fondos en CSS, atributos style y bloques <style>: el valor de color, background, background-color, background-image, border-color, outline-color, accent-color, caret-color, text-decoration-color, fill y stroke (también agregar esas declaraciones a una regla o style existente, o poner style="color:..." en una etiqueta); cualquier #hex, rgb(), hsl() u oklch() dentro de otras propiedades (y colores con nombre o var(--x) en border, outline y box-shadow); variables --nombre que ya tengan un color; fill/stroke de SVG; bgcolor y <font color> de sitios antiguos; y las clases de color de Tailwind (bg-blue-500 → bg-red-500) o Bootstrap (bg-primary, text-danger, btn-success, bg-primary-subtle);
+  · el src (o data-src) de <iframe> existentes por un mapa o video incrustable: https://www.google.com/maps/embed?pb=... (copiado de Google Maps; nunca inventes un pb) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed (la dirección con %20 en vez de espacios), https://www.openstreetmap.org/export/embed.html?bbox=... (mover un mapa de OpenStreetMap que ya estaba), https://www.youtube.com/embed/ID (convierte youtu.be/ID, watch?v=ID o shorts/ID a ese formato) o https://player.vimeo.com/video/ID (de vimeo.com/ID); un mapa de Google My Maps (https://www.google.com/maps/d/embed?mid=...); o, en un iframe de otro servicio que ya está (Spotify, Google Forms, Google Calendar), otra URL del mismo servicio;
   · el ícono de una red social (clases fa-* con fas/far/fab, bi-*, ri-* o bx/bxl-*/bxs-* de <i>/<span>);
   · repetir o quitar un bloque que ya tenga al lado un hermano idéntico en etiquetas (una tarjeta de servicio, un <li>, una red social, una pregunta de acordeón), cambiando sus textos e imágenes; el <a> de un bloque repetido solo puede llevar a una página del sitio, a un dominio que el sitio ya enlazaba o a una red social (facebook, instagram, tiktok, x/twitter, linkedin, youtube, wa.me, threads, pinterest); si tiene ids, usa ids nuevos y únicos (con sus data-bs-target, aria-controls y for); en un carrusel, agrega o quita también su indicador (data-bs-slide-to). Al repetir un bloque, si el cliente no subió una imagen para él, deja la misma imagen del bloque copiado: nunca inventes rutas; copia su style tal cual (--i, animation-delay) y, si su <img> no tenía alt, ponle uno. Si quitas el elemento activo o abierto (el primero de un acordeón, un nav o un carrusel), pasa su clase active/show (y aria-expanded/aria-current) al siguiente.
-No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atributos ni ids existentes, en CSS no cambies selectores ni otras propiedades (tampoco textos de content:) y en JS solo rutas de imagen. Al reemplazar una imagen cambia todas sus versiones: src, data-src, srcset, data-srcset, cada <source> sin media del mismo <picture> y el href del <a> que la abre en grande; los <source media="..."> son otra foto (por ejemplo, la versión móvil): cámbialos solo si se pide. Las rutas son relativas al archivo que las usa (desde css/estilos.css: ../assets/uploads/x.png; en JS, relativas a la página) y nunca empiezan con "/". Reordenar secciones o cambiar og:url/canonical no se puede. Si la solicitud requiere más que eso, no hagas cambios y explícalo en "limitations".`
+No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atributos ni ids existentes, en CSS no cambies selectores ni otras propiedades (tampoco textos de content:) y en JS solo rutas de imagen. Al reemplazar una imagen cambia todas sus versiones: src, data-src, srcset, data-srcset, cada <source> sin media del mismo <picture> y el href del <a> que la abre en grande; los <source media="..."> son otra foto (por ejemplo, la versión móvil): cámbialos solo si se pide. Las rutas son relativas al archivo que las usa (desde index.html: assets/uploads/x.png; desde css/estilos.css: ../assets/uploads/x.png; en JS, relativas a la página) y nunca empiezan con "/". Reordenar secciones o cambiar og:url/canonical no se puede. Si la solicitud requiere más que eso, no hagas cambios y explícalo en "limitations".`
   : "";
 const MAX_CHANGES = 12;
 const MAX_BACKUPS = 20;
@@ -296,6 +297,12 @@ const tagsOf = html => (html.match(HTML_TOKENS) || []).map(parseTag).filter(tag 
 
 // Atributos de texto que el cliente puede poner, quitar o cambiar en cualquier etiqueta.
 const TEXT_ATTRS = new Set(["title", "placeholder", "aria-label"]);
+// Textos visibles en data-* (Typed.js, lightbox2, fancybox, lightGallery, tooltips de Bootstrap): esas librerías los insertan como HTML, así que sin "<".
+const DATA_TEXT_ATTRS = new Set(["data-typed-items", "data-title", "data-caption", "data-bs-title", "data-original-title", "data-bs-original-title", "data-sub-html"]);
+// Cifras de contadores animados, cuentas regresivas y barras de progreso: solo números o fechas.
+const COUNTER_ATTRS = new Set(["data-purecounter-start", "data-purecounter-end", "data-count", "data-to", "data-from", "data-countdown", "aria-valuenow"]);
+// Microdatos que acompañan un texto visible (precio, teléfono): igual que el JSON-LD, cambian con él.
+const ITEMPROP_TEXT = new Set(["telephone", "price", "pricecurrency", "name", "description", "address", "streetaddress", "addresslocality", "addressregion", "postalcode", "email", "openinghours"]);
 // ids y sus referencias: cambian al repetir o quitar una tarjeta o una pregunta de acordeón (idCounts impide repetirlos).
 const ID_ATTRS = new Set(["id", "for", "aria-controls", "aria-labelledby", "aria-describedby", "data-bs-target", "data-target", "data-bs-parent", "data-parent", "data-aos-delay", "data-wow-delay", "data-delay", "data-sal-delay", "data-bs-slide-to", "data-slide-to"]);
 // shortcut: og:url y canonical no son editables (cambiar de dominio no es editar contenido); liberarlos validando el dominio si se pide.
@@ -345,7 +352,7 @@ const COLOR_SHORTHAND = /^(?:border(?:-(?:top|right|bottom|left|block|inline)(?:
 const COLOR_ANY = new RegExp(`${COLOR_LITERAL.source}|\\bvar\\(--[\\w-]+\\)|\\b(?:${COLOR_NAMES.replaceAll(" ", "|")})\\b`, "gi");
 const COLOR_VAR = new RegExp(`^\\s*(?:#[0-9a-f]{3,8}|${COLOR_FN}.*\\)|[\\w-]*gradient\\(.*\\)|var\\(.*\\)|${COLOR_NAMES.replaceAll(" ", "|")}|[\\d.]+%?(?:\\s*[,\\s]\\s*[\\d.]+%?){2}(?:\\s*[,/]\\s*[\\d.]+%?)?)\\s*(?:!important)?\\s*$`, "i");
 // Mapas y videos incrustables (se compara host + ruta de la URL ya interpretada).
-const EMBED_URL = /^(?:(?:www\.)?google\.com\/maps(?:\/embed|$)|maps\.google\.com\/maps|(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/|player\.vimeo\.com\/video\/|(?:www\.)?openstreetmap\.org\/export\/embed\.html$)/;
+const EMBED_URL = /^(?:(?:www\.)?google\.com\/maps(?:\/d)?(?:\/embed|$)|maps\.google\.com\/maps|(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/|player\.vimeo\.com\/video\/|(?:www\.)?openstreetmap\.org\/export\/embed\.html$)/;
 const VOID_TAGS = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
 // Hermanos que se cierran solos (<li>a<li>b, <p> sin </p>).
 const IMPLICIT_CLOSE = new Set("p li dt dd option tr td th".split(" "));
@@ -399,6 +406,8 @@ function editableRemoved(tag) {
   // Bloques <script> son código: no se edita nada dentro (salvo los textos del JSON-LD).
   if (/^<script\b/i.test(tag)) return scriptSkeleton(tag);
   if (/^<style\b/i.test(tag)) return cssSkeleton(tag);
+  // <!doctype html> (estilo de Prettier) es lo mismo que <!DOCTYPE html>.
+  if (/^<!doctype/i.test(tag)) return tag.toLowerCase().replace(/\s+/g, " ");
   const parsed = parseTag(tag);
   if (!parsed) return tag;
 
@@ -418,8 +427,10 @@ function editableRemoved(tag) {
       (attr === "name" && ["input", "textarea", "select"].includes(name))) continue;
     if (name === "a" && ((attr === "target" && /^_(?:blank|self)$/i.test(value)) ||
       (attr === "rel" && /^\s*(?:(?:noopener|noreferrer|nofollow)\s*)+$/i.test(value)))) continue;
-    if (icon && ((attr === "type" && IMAGE_MIME.test(value)) ||
-      (attr === "sizes" && /^(?:\s*\d+x\d+)+\s*$|^any$/i.test(value)) || (attr === "color" && COLOR_VALUE.test(value)))) continue;
+    if (DATA_TEXT_ATTRS.has(attr) && !value.includes("<")) continue;
+    // Al subir un PNG para un <source media> (versión móvil), su type pasa de image/webp a image/png.
+    if ((icon || name === "source") && attr === "type" && IMAGE_MIME.test(value)) continue;
+    if (icon && ((attr === "sizes" && /^(?:\s*\d+x\d+)+\s*$|^any$/i.test(value)) || (attr === "color" && COLOR_VALUE.test(value)))) continue;
 
     const editable = ID_ATTRS.has(attr) || LAZY_BG_ATTRS.includes(attr) ||
       (IMAGE_TAGS.has(name) && [...IMAGE_URL_ATTRS, "width", "height"].includes(attr)) ||
@@ -429,12 +440,22 @@ function editableRemoved(tag) {
         (meta === "theme-color" && COLOR_VALUE.test(value)) ||
         (/^og:image:(?:width|height)$/.test(meta) && /^\d{1,5}$/.test(value)) ||
         (meta === "og:image:type" && IMAGE_MIME.test(value)))) ||
+      (attr === "content" && ITEMPROP_TEXT.has((attrOf(parsed, "itemprop") || "").toLowerCase())) ||
+      (attr === "datetime" && name === "time" && /^[\dT:.+Z -]{4,35}$/.test(value)) ||
+      (COUNTER_ATTRS.has(attr) && /^[\d.,/: -]{1,20}$/.test(value)) ||
       (attr === "value" && name === "input" && /^(?:submit|button|reset)$/i.test(attrOf(parsed, "type") || "")) ||
+      // FormSubmit/Formspree se configuran con campos ocultos _subject, _cc, _next...; _next es una URL a la que se redirige.
+      (attr === "value" && name === "input" && /^hidden$/i.test(attrOf(parsed, "type") || "") && /^_/.test(attrOf(parsed, "name") || "") &&
+        (attrOf(parsed, "name") !== "_next" || safeHref(value))) ||
       (attr === "label" && (name === "option" || name === "optgroup")) ||
-      (["fill", "stroke", "stop-color"].includes(attr) && COLOR_VALUE.test(value));
+      // Sitios viejos (Dreamweaver): <font color> y bgcolor de tablas y <body>.
+      ((["fill", "stroke", "stop-color", "bgcolor"].includes(attr) || (name === "font" && attr === "color")) && COLOR_VALUE.test(value));
+    // Barra de progreso o de habilidad: su ancho en % es la cifra (80% → 95%); en otra etiqueta un width es maquetación.
+    const bar = /progress|skill/i.test(attrOf(parsed, "class") || "") || attrOf(parsed, "role") === "progressbar";
     // El retraso escalonado de la animación (animation-delay: .3s, --i: 2) distingue tarjetas iguales: quitar la del medio no cambia la maquetación.
     let kept = editable ? "" : attr === "style"
-      ? cssSkeleton(value.replace(/((?:^|;)\s*(?:animation-delay|transition-delay|--i)\s*:)\s*-?\d*\.?\d+(?:m?s)?\s*(?=;|$)/gi, "$1")) : value;
+      ? cssSkeleton(value.replace(/((?:^|;)\s*(?:animation-delay|transition-delay|--i)\s*:)\s*-?\d*\.?\d+(?:m?s)?\s*(?=;|$)/gi, "$1")
+        .replace(/((?:^|;)\s*width\s*:)\s*\d*\.?\d+%\s*(?=;|$)/gi, bar ? "$1%" : "$&")) : value;
     // Íconos de redes (fa-facebook → fa-tiktok, fas → fab de Font Awesome 5, bx bxl-twitter de Boxicons): el resto de la clase sigue bloqueado.
     if (attr === "class" && (name === "i" || name === "span")) kept = value.replace(/(?<![\w-])(?:fa[srlbd]?|bi|ri|bx[ls]?)(?:-[\w-]+)?(?![\w-])/g, "ico");
     // Colores de Tailwind/Bootstrap viven en clases (bg-blue-500 → bg-red-500, btn-primary → btn-danger).
@@ -445,15 +466,19 @@ function editableRemoved(tag) {
   return `<${parsed.close ? "/" : ""}${name}${attrs.join("")}>`;
 }
 
-// Única excepción a "no crear": una imagen <img src alt> con alt y nada más (imageRefs valida que sea del sitio o subida).
-const plainImage = tag => tag?.name === "img" && !tag.close && attrOf(tag, "alt")?.trim() && attrOf(tag, "src") &&
-  tag.attrs.every(([attr]) => ["src", "srcset", "width", "height", "alt"].includes(attr));
+// Única excepción a "no crear": una imagen <img src alt> con alt (imageRefs valida que sea del sitio o subida), loading/decoding
+// y una class que ya tenga otra <img> del sitio (img-fluid: sin ella una foto de celular se desborda en Bootstrap).
+const plainImage = (tag, imgClasses) => tag?.name === "img" && !tag.close && attrOf(tag, "alt")?.trim() && attrOf(tag, "src") &&
+  tag.attrs.every(([attr, value]) => ["src", "srcset", "width", "height", "alt"].includes(attr) ||
+    (attr === "loading" && /^(?:lazy|eager)$/i.test(value)) || (attr === "decoding" && /^(?:auto|async|sync)$/i.test(value)) ||
+    (attr === "class" && imgClasses.has(value.trim().replace(/\s+/g, " "))));
+const imgClassesOf = html => new Set(tagsOf(html).filter(tag => tag.name === "img").map(tag => (attrOf(tag, "class") || "").trim().replace(/\s+/g, " ")).filter(Boolean));
 // Un <source> de imagen (srcset, sin src ni media) se puede quitar o poner: al subir un PNG, el <source type="image/webp"> sobra.
 const optionalSource = tag => tag?.name === "source" && !tag.close && attrOf(tag, "srcset") != null && tag.attrs.every(([attr, value]) =>
   ["srcset", "data-srcset", "sizes", "width", "height"].includes(attr) || (attr === "type" && IMAGE_MIME.test(value)));
 
 // Líneas del esqueleto; plain marca las <img src alt> que pueden ser nuevas (no dentro de <head>, <title> ni <textarea>).
-function skeletonLines(html) {
+function skeletonLines(html, imgClasses = new Set()) {
   const lines = [];
   const plain = [];
   let inRawText = 0;
@@ -462,8 +487,10 @@ function skeletonLines(html) {
     if (/^<!--/.test(tag)) continue;
     const parsed = parseTag(tag);
     if ((parsed?.name === "br" && !parsed.attrs.length) || optionalSource(parsed)) continue;
-    if (["head", "title", "textarea"].includes(parsed?.name)) inRawText += parsed.close ? -1 : 1;
-    plain[lines.length] = !inRawText && plainImage(parsed);
+    if (["head", "title", "textarea"].includes(parsed?.name)) inRawText = Math.max(0, inRawText + (parsed.close ? -1 : 1));
+    // </head> es opcional: <body> lo cierra.
+    if (parsed?.name === "body" && !parsed.close) inRawText = 0;
+    plain[lines.length] = !inRawText && plainImage(parsed, imgClasses);
     lines.push(editableRemoved(tag).replace(/\s+/g, " "));
     // <path/> o <circle/> de un SVG se cierran solos: sin su cierre quedarían abiertos.
     if (parsed?.selfClose && !parsed.close && !VOID_TAGS.has(parsed.name)) lines.push(`</${parsed.name}>`);
@@ -477,7 +504,7 @@ const htmlSkeleton = html => collapseRepeats(skeletonLines(html).lines);
 // Se empareja ya colapsado: si en el mismo cambio se repite una tarjeta con <img>, su copia no calza en orden con el original.
 // Las <img> que pueden ser nuevas van marcadas con \0 (las copias iguales colapsan igual) y la marca se quita al final.
 function withoutAddedImages(content, original) {
-  const { lines, plain } = skeletonLines(content);
+  const { lines, plain } = skeletonLines(content, imgClassesOf(original));
   const marked = collapseRepeats(lines.map((line, i) => plain[i] ? "\0" + line : line)).split("\n").filter(Boolean);
   const old = htmlSkeleton(original).split("\n").filter(Boolean);
   let next = 0;
@@ -527,7 +554,8 @@ function colorDecls(file, content) {
     ? [content]
     : (content.match(HTML_TOKENS) || []).flatMap(tag =>
       /^<style\b/i.test(tag) ? [tag] : /^<(?:!--|script\b)/i.test(tag) ? [] : [attrOf(parseTag(tag) || { attrs: [] }, "style") ?? ""]);
-  return css.flatMap(text => [...withoutCssComments(text).replace(CSS_URL, "url()").matchAll(CSS_COLOR_DECL)].map(match => [match[2].toLowerCase(), match[3]]));
+  // Recortado y con image-set como url(): reformatear (": " antes de un valor con comillas) no cambia la declaración.
+  return css.flatMap(text => [...imageSetUrls(withoutCssComments(text)).replace(CSS_URL, "url()").matchAll(CSS_COLOR_DECL)].map(match => [match[2].toLowerCase(), match[3].trim()]));
 }
 
 // shortcut: un número nuevo en --i de un bloque repetido se rechaza aquí (no es un color; animation-delay sí pasa y quitar bloques también);
@@ -600,12 +628,12 @@ function linkDomains(href) {
 }
 
 // Solo web, correo, teléfono, SMS o rutas del sitio; nada de javascript:, data:, etc.
-function safeHref(href) {
+function safeHref(href, extraProtocols = []) {
   // El navegador decodifica entidades: "&#106;avascript:" o "javascript&colon;" serían javascript:.
   // Ya decodificadas: "&tab=reviews" de una URL real no es la entidad &tab;.
   if (/&(?:#|colon;|tab;|newline;)/i.test(href)) return false;
   try {
-    return ["http:", "https:", "mailto:", "tel:", "sms:"].includes(new URL(href, "https://sitio.local/").protocol);
+    return ["http:", "https:", "mailto:", "tel:", "sms:", ...extraProtocols].includes(new URL(href, "https://sitio.local/").protocol);
   } catch {
     return false;
   }
@@ -680,6 +708,8 @@ function imageGroups(file, html) {
         const src = attrOf(tag, "data-src") ?? attrOf(tag, "src");
         group.src = src ? resolveImage(file, src) : null;
         if (link) group.refs.push(link);
+        // Lazy-load con src y data-src: si cambia el src, el script vuelve a poner el data-src viejo.
+        if (attrOf(tag, "data-src") && attrOf(tag, "src")) groups.push({ src: resolveImage(file, attrOf(tag, "src")), refs: [resolveImage(file, attrOf(tag, "data-src"))] });
       }
     }
   }
@@ -707,6 +737,12 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
     .filter(Boolean);
   const knownDomains = new Set([...knownLinks, ...ownUrls].flatMap(href => linkDomains(href) || []));
   const knownEmbeds = new Set(Object.values(originalFiles).flatMap(iframeSources));
+  // Un iframe que el sitio ya tenía (Spotify, Google Forms, Calendar) puede cambiar de contenido dentro del mismo servicio: mismo host y primer segmento.
+  const embedBase = src => { try { const url = new URL(src); return url.protocol === "https:" && !url.username && !url.password && url.host + "/" + url.pathname.split("/")[1]; } catch { return false; } };
+  const knownEmbedBases = new Set([...knownEmbeds].map(embedBase).filter(Boolean));
+  // Esquemas que el sitio ya usa (whatsapp:, skype:, geo:): cambiar el número no es crear; los que ejecutan código, nunca.
+  const knownProtocols = [...knownLinks].flatMap(href => { try { return [new URL(href, "https://sitio.local/").protocol]; } catch { return []; } })
+    .filter(protocol => !["javascript:", "data:", "vbscript:", "file:", "blob:"].includes(protocol));
 
   const issues = [];
   for (const { file, content } of changes) {
@@ -714,7 +750,13 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
     const original = originalFiles[file];
     if (ext === ".css") {
       if (cssSkeleton(content) !== cssSkeleton(original)) {
-        issues.push(`${file}: en CSS solo se pueden cambiar colores, fondos y la ruta de las imágenes dentro de url(...).`);
+        // gemma suele cortar el CSS después de la regla que edita: decirle qué falta para que la reparación lo corrija.
+        const selectors = css => new Set((css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+(?=\{)/g) || []).map(sel => sel.trim().replace(/\s+/g, " ")));
+        const now = selectors(content);
+        const missing = [...selectors(original)].filter(sel => !now.has(sel));
+        issues.push(missing.length
+          ? `${file}: faltan las reglas ${missing.slice(0, 8).join(", ")}; devuelve el archivo COMPLETO, igual al original salvo los colores o rutas pedidos.`
+          : `${file}: en CSS solo se pueden cambiar colores, fondos y la ruta de las imágenes dentro de url(...).`);
       }
     } else if (ext === ".js") {
       if (jsSkeleton(content) !== jsSkeleton(original)) {
@@ -735,9 +777,8 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
       // Se busca por imagen (no por posición) porque repetir o quitar bloques mueve los grupos.
       const versionsOf = new Map();
       for (const group of imageGroups(file, original)) {
-        for (const ref of group.refs) {
-          if (ref !== group.src) versionsOf.set(ref, (versionsOf.get(ref) || new Set()).add(group.src));
-        }
+        // También las iguales al src (<a href="img/a.jpg"><img src="img/a.jpg">): al cambiar el src, el enlace debe cambiar con él.
+        for (const ref of group.refs) versionsOf.set(ref, (versionsOf.get(ref) || new Set()).add(group.src));
       }
       for (const group of imageGroups(file, content)) {
         for (const ref of new Set(group.refs.filter(ref => ref !== group.src && versionsOf.has(ref) && !versionsOf.get(ref).has(group.src)))) {
@@ -763,7 +804,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
       if (lostName) issues.push(`${file}: se cambió o quitó el name="${lostName}" de un campo del formulario; solo se puede poner un name a un campo que no lo tenía.`);
 
       for (const src of iframeSources(content)) {
-        if (!knownEmbeds.has(src) && !embedOk(src)) {
+        if (!knownEmbeds.has(src) && !embedOk(src) && !knownEmbedBases.has(embedBase(src))) {
           issues.push(`${file}: el iframe "${src}" no es un mapa ni un video incrustable. Usa https://www.google.com/maps/embed?pb=... (Compartir → Insertar un mapa) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed; https://www.youtube.com/embed/ID (de youtu.be/ID, watch?v=ID o shorts/ID) o https://player.vimeo.com/video/ID (de vimeo.com/ID).`);
         }
       }
@@ -779,12 +820,16 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
       // Las páginas se revisan abiertas como archivo: "/img/x.png" apuntaría a la raíz del disco.
       if (/^\/(?!\/)/.test(ref)) {
         issues.push(`${file}: la ruta "${ref}" empieza con "/"; usa una ruta relativa al archivo (assets/uploads/x.png, o ../assets/uploads/x.png desde una subcarpeta).`);
+      } else if (!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(ref) &&
+        path.posix.normalize(path.posix.join(path.posix.dirname(refBase(file)), ref.split(/[?#]/)[0])).startsWith("../")) {
+        // new URL recorta el ".." sobrante en la raíz, pero el navegador (file://) sale del sitio.
+        issues.push(`${file}: la ruta "${ref}" sale de la carpeta del sitio; desde ${refBase(file)} escribe la ruta relativa a ese archivo (p. ej. assets/uploads/x.png en una página de la raíz).`);
       } else if (!isKnown(resolveImage(refBase(file), ref))) {
         issues.push(`${file}: la imagen "${resolveImage(refBase(file), ref)}" no es del sitio ni la subió el cliente (las rutas son relativas al archivo). No inventes rutas: si repites un bloque sin imagen nueva, deja la del bloque copiado.`);
       }
     }
     for (const href of ext === ".html" ? linkTargets(content) : []) {
-      if (!knownLinks.has(href) && !safeHref(href)) {
+      if (!knownLinks.has(href) && !safeHref(href, knownProtocols)) {
         issues.push(`${file}: el enlace "${href}" no es web, correo, teléfono ni una ruta del sitio.`);
       }
     }
@@ -870,6 +915,25 @@ Devuelve TODOS los archivos que deben quedar cambiados (también los de la propu
       content: `SOLICITUD ORIGINAL:\n${instruction}\n\nARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed)}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
     }
   ]);
+}
+
+// gemma corta el CSS largo justo después de la regla que edita y repite el corte aunque se le pida el archivo completo
+// (comprobado con Ollama real). Si lo devuelto es el inicio del original con solo colores/rutas cambiados, se completa con el resto.
+function completeTruncatedCss(changes, originalFiles) {
+  if (!EDIT_ONLY) return changes;
+  return changes.map(change => {
+    const original = originalFiles[change.file];
+    if (path.extname(change.file).toLowerCase() !== ".css" || typeof original !== "string") return change;
+    const skeleton = cssSkeleton(change.content);
+    if (!skeleton || skeleton === cssSkeleton(original)) return change;
+    // Prueba cada fin de regla del original, del más largo al más corto.
+    for (let end = original.lastIndexOf("}"); end > 0; end = original.lastIndexOf("}", end - 1)) {
+      if (cssSkeleton(original.slice(0, end + 1)) === skeleton) {
+        return { ...change, content: change.content.trimEnd() + original.slice(end + 1) };
+      }
+    }
+    return change;
+  });
 }
 
 function validateChanges(plan, originalFiles) {
@@ -1139,7 +1203,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // respaldo, integridad y restauración siguen usando originalFiles completo.
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
   const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), originalFiles);
-  const prepareChanges = proposal => propagateShared(validateChanges(proposal, contextFiles), originalFiles, instruction);
+  const prepareChanges = proposal => propagateShared(completeTruncatedCss(validateChanges(proposal, contextFiles), originalFiles), originalFiles, instruction);
   // Lo propagado se vuelve a copiar después de cada reparación: no hace falta mandárselo al modelo.
   const ownChanges = list => list.filter(change => !change.propagated);
 
@@ -2032,6 +2096,7 @@ module.exports = {
   cleanOrphanPreviews,
   parseImage,
   parseImages,
+  completeTruncatedCss,
   imageSize,
   server
 };

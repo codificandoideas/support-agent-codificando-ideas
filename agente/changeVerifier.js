@@ -4,6 +4,9 @@ const OLLAMA_URL =
     process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
 // Sin num_ctx, Ollama recorta en silencio el prompt a su contexto por defecto.
 const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 32768;
+// Tope de la respuesta: un bucle de generación termina en done_reason "length" (y se reintenta) antes del límite de 5 min.
+// shortcut: 4096 tokens ≈ 4 min a ~17 tok/s en CPU; subirlo si un archivo editado no cabe en la respuesta.
+const NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT) || 4096;
 const SHARED_SECTIONS = ["header", "nav", "footer"];
 // Tope de caracteres para lo que se manda de la inspección (num_ctx recorta en silencio lo que sobra).
 const MAX_INSPECTION_CHARS = 60000;
@@ -20,7 +23,7 @@ async function chatOllama(messages, signal) {
         const response = await fetch(OLLAMA_URL, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: MODEL, stream: false, format: "json", options: { ...options, num_ctx: NUM_CTX }, messages }),
+            body: JSON.stringify({ model: MODEL, stream: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
             signal
         });
 

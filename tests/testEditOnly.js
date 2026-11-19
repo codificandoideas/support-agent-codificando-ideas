@@ -511,6 +511,66 @@ const copias = propagateShared([{ file: "index.html", content: `<body>${logo("",
 assert.equal(copias.find(change => change.file === "blog/post.html")?.content, `<body>${logo("../", UPLOAD[0])}</body>`);
 console.log("✓ Ronda 3: entidades en español, tarjetas WOW/animation-delay, íconos FA5/Boxicons, oklch, Bootstrap 5.3, comentarios CSS, url() y coma en JS, Formspree, horario JSON-LD, mapas por dirección/OSM, tarjeta repetida + <img> nueva y propagación a subcarpetas.");
 
+// Ronda 4: contadores, data-* de texto, colores HTML viejos, otros iframes, <img> nueva con clase, microdatos, FormSubmit y versiones de imagen.
+const contador = page('<span data-purecounter-start="0" data-purecounter-end="232" class="purecounter"></span><h2 class="counter" data-count="150">0</h2><div class="countdown" data-count="2025/12/24"></div><div class="progress-bar" role="progressbar" style="width: 80%" aria-valuenow="80"></div><div class="col" style="width: 50%"></div>');
+pass(contador, "index.html", "232", "500");
+pass(contador, "index.html", '"150"', '"300"');
+pass(contador, "index.html", "2025/12/24", "2026/01/06");
+pass(contador, "index.html", 'style="width: 80%" aria-valuenow="80"', 'style="width:95%" aria-valuenow="95"');
+fail(contador, "index.html", "232", "232\" onclick=\"alert(1)");
+fail(contador, "index.html", '"150"', '"x"');
+fail(contador, "index.html", "width: 80%", "width: 80px");
+fail(contador, "index.html", "width: 50%", "width: 60%"); // una columna no es una barra
+const datos = page('<span class="typed" data-typed-items="Designer, Developer"></span><a href="img/a.jpg" data-lightbox="g" data-title="Boda"><img src="img/a.jpg" alt="B"></a><a href="#" data-bs-toggle="tooltip" data-bs-title="Llámanos">T</a>');
+pass(datos, "index.html", "Designer, Developer", "Fotógrafo, Videógrafo");
+pass(datos, "index.html", 'data-title="Boda"', 'data-title="Boda en Zapopan"');
+pass(datos, "index.html", "Llámanos", "Escríbenos");
+fail(datos, "index.html", 'data-title="Boda"', 'data-title="&lt;img src=x onerror=alert(1)&gt;"');
+const legado = page('<!DOCTYPE html><body bgcolor="white"><font color="#ff0000" face="Arial">Oferta</font><table><tr><td bgcolor="#cccccc">P</td></tr></table></body>');
+pass(legado, "index.html", "#ff0000", "#0000ff");
+pass(legado, "index.html", "#cccccc", "#ffeecc");
+pass(legado, "index.html", "<!DOCTYPE html>", "<!doctype html>");
+fail(legado, "index.html", 'face="Arial"', 'face="Verdana"');
+const iframes = page('<iframe src="https://www.google.com/maps/d/embed?mid=1AbC"></iframe><iframe src="https://open.spotify.com/embed/playlist/AAA"></iframe>');
+pass(iframes, "index.html", "mid=1AbC", "mid=2XyZ");
+pass(iframes, "index.html", "playlist/AAA", "playlist/BBB");
+fail(iframes, "index.html", "https://open.spotify.com/embed/playlist/AAA", "https://evil.example/embed/x");
+fail(iframes, "index.html", "https://open.spotify.com/embed/playlist/AAA", "https://open.spotify.com/otra/x");
+const nueva = page('<!DOCTYPE html><html><head><title>t</title><body><section class="container"><p>Texto</p></section><section><img src="img/a.jpg" class="img-fluid" alt="A"></section></body></html>');
+pass(nueva, "index.html", "<p>Texto</p>", '<p>Texto</p><img src="assets/uploads/abc.png" class="img-fluid" alt="N" loading="lazy">', UPLOAD); // también sin </head>
+fail(nueva, "index.html", "<p>Texto</p>", '<p>Texto</p><img src="assets/uploads/abc.png" class="w-100 position-absolute" alt="N">', UPLOAD);
+fail(nueva, "index.html", "<p>Texto</p>", '<p>Texto</p><img src="assets/uploads/abc.png" alt="N" loading="x">', UPLOAD);
+const micro = page('<time datetime="2025-03-15">15 de marzo</time><span itemprop="price" content="150">$150</span><meta itemprop="telephone" content="+5233"><div itemprop="x" content="a"></div>');
+pass(micro, "index.html", "2025-03-15", "2025-04-20");
+pass(micro, "index.html", 'content="150">$150', 'content="200">$200');
+pass(micro, "index.html", "+5233", "+5299");
+fail(micro, "index.html", "2025-03-15", "mañana");
+fail(micro, "index.html", 'content="a"', 'content="b"');
+const formsubmit = page('<form action="https://formsubmit.co/a@b.com" method="POST"><input type="hidden" name="_subject" value="Nuevo"><input type="hidden" name="_next" value="https://a.com/gracias"><input type="hidden" name="token" value="1"></form>');
+pass(formsubmit, "index.html", 'value="Nuevo"', 'value="Cotización web"');
+pass(formsubmit, "index.html", "https://a.com/gracias", "gracias.html");
+fail(formsubmit, "index.html", "https://a.com/gracias", "javascript:alert(1)");
+fail(formsubmit, "index.html", 'value="1"', 'value="2"');
+// CSS reformateado: una declaración con comillas o image-set que no se tocó sigue igual.
+const cssComillas = { "index.html": "<p>x</p>", "css/s.css": ':root{--font:"Inter", sans-serif;--c:#000}.h{background-image:image-set("../img/a.png" 1x)}' };
+pass(cssComillas, "css/s.css", /[^]*/, ':root {\n  --font: "Inter", sans-serif;\n  --c: #e63946;\n}\n.h {\n  background-image: image-set("../assets/uploads/abc.png" 1x);\n}', UPLOAD);
+// Versiones que son el mismo archivo (lightbox, srcset, <source>, data-src) también deben cambiar con el src.
+const misma = page('<a href="img/a.jpg"><img src="img/a.jpg" alt="x"></a><picture><source srcset="img/b.jpg"><img src="img/b.jpg" alt="x"></picture><img src="img/c.jpg" data-src="img/c.jpg" class="lazyload" alt="x">');
+fail(misma, "index.html", '<img src="img/a.jpg"', `<img src="${UPLOAD[0]}"`, UPLOAD);
+fail(misma, "index.html", '<img src="img/b.jpg"', `<img src="${UPLOAD[0]}"`, UPLOAD);
+fail(misma, "index.html", '<img src="img/c.jpg"', `<img src="${UPLOAD[0]}"`, UPLOAD);
+pass(misma, "index.html", '<a href="img/a.jpg"><img src="img/a.jpg"', `<a href="${UPLOAD[0]}"><img src="${UPLOAD[0]}"`, UPLOAD);
+pass(misma, "index.html", 'src="img/c.jpg" data-src="img/c.jpg"', `src="${UPLOAD[0]}" data-src="${UPLOAD[0]}"`, UPLOAD);
+// <source media> con PNG subido: su type pasa a image/png.
+pass(page('<picture><source media="(max-width:600px)" type="image/webp" srcset="img/m.webp"><img src="img/d.jpg" alt="x"></picture>'), "index.html",
+  'type="image/webp" srcset="img/m.webp"', `type="image/png" srcset="${UPLOAD[0]}"`, UPLOAD);
+fail(page('<video><source type="video/mp4" src="v/a.mp4"></video>'), "index.html", "video/mp4", "text/html");
+// Esquemas que el sitio ya usaba (WhatsApp); javascript: nunca, aunque ya estuviera.
+const wa = page('<a href="whatsapp://send?phone=5215555555555">WA</a><a href="javascript:void(0)">M</a>');
+pass(wa, "index.html", "5215555555555", "5215511112222");
+fail(wa, "index.html", "javascript:void(0)", "javascript:alert(1)");
+console.log("✓ Ronda 4: contadores y barras, textos data-*, <font color>/bgcolor, doctype, My Maps y otros iframes, <img> nueva con clase/loading, microdatos, FormSubmit, CSS con comillas, versiones iguales al src, <source type> y esquemas existentes.");
+
 // Imágenes
 const b64 = bytes => Buffer.from(bytes).toString("base64");
 assert.deepEqual(parseImages({}), []);
@@ -606,5 +666,24 @@ console.log("✓ Se lee el CSS de assets/ sin subidas, librerías ni .min.");
   global.fetch = realFetch;
   console.log("✓ Un 500 por repetición o una respuesta cortada se reintenta una vez.");
 
-  console.log("\nRESULTADO: TODAS LAS PRUEBAS SUPERADAS.");
+  // Hallazgos de la prueba con Ollama real
+{
+  const base = { "index.html": '<html><body><h1>Hola</h1><img src="img/a.png" alt="A"></body></html>', "css/s.css": ".btn { color: blue; }\n.galeria { display: grid; }\n.card img { width: 100%; }\n" };
+  const up = ["assets/uploads/n.png"];
+  const raiz = editOnlyIssues(base, [{ file: "index.html", content: base["index.html"].replace("img/a.png", "../assets/uploads/n.png") }], up);
+  assert.ok(raiz.some(issue => /sale de la carpeta del sitio/.test(issue)), "../ desde la raíz sale del sitio");
+  assert.deepEqual(editOnlyIssues(base, [{ file: "index.html", content: base["index.html"].replace("img/a.png", "assets/uploads/n.png") }], up), []);
+  const cortado = editOnlyIssues(base, [{ file: "css/s.css", content: ".btn { color: green; }" }]);
+  assert.ok(cortado.some(issue => /faltan las reglas \.galeria, \.card img/.test(issue)), cortado.join("; "));
+  const { completeTruncatedCss } = require("../agente/server");
+  const [completo] = completeTruncatedCss([{ file: "css/s.css", content: ".btn {\n  color: green;\n}" }], base);
+  assert.equal(completo.content, ".btn {\n  color: green;\n}\n.galeria { display: grid; }\n.card img { width: 100%; }\n");
+  assert.deepEqual(editOnlyIssues(base, [completo]), []);
+  // Cortado con otra cosa cambiada: no se completa y sigue rechazándose.
+  const [mal] = completeTruncatedCss([{ file: "css/s.css", content: ".btn { color: green; display: none; }" }], base);
+  assert.equal(mal.content, ".btn { color: green; display: none; }");
+  console.log("✓ Se rechaza ../ que sale del sitio; el CSS cortado se completa con el original o dice qué reglas faltan.");
+}
+
+console.log("\nRESULTADO: TODAS LAS PRUEBAS SUPERADAS.");
 })().catch(error => { console.error(error); process.exit(1); });
