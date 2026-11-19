@@ -48,11 +48,11 @@ global.fetch = async (_url, options) => {
 
   // Primer intento: cambia solo el CSS (el archivo equivocado).
   if (prompt.includes("agente de mantenimiento web")) {
-    return reply({ explanation: "Intento 1", changes: [{ file: "css/styles.css", content: wrongCSS }] });
+    return reply({ explanation: "Intento 1", changes: [{ file: "css/styles.css", edits: [{ find: "color: black", replace: "color: red" }] }] });
   }
   // Reparación: cambia solo el HTML y deja el CSS original.
   if (prompt.includes("Corrige una propuesta de cambios web")) {
-    return reply({ explanation: "Reparado", changes: [{ file: "index.html", content: modifiedHTML }] });
+    return reply({ explanation: "Reparado", changes: [{ file: "index.html", edits: [{ find: "Encabezado original", replace: "Encabezado reparado" }] }] });
   }
   if (prompt.includes("revisor independiente de cambios web")) {
     return reply({ approved: true, issues: [], review: "ok" });

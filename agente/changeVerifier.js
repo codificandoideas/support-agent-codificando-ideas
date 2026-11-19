@@ -383,6 +383,7 @@ module.exports = {
     clientRequest,
     chatOllama,
     TIMEOUT_MINUTES,
+    NUM_PREDICT,
     IMAGE_HINT
 };
 

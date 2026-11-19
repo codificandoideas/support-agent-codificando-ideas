@@ -11,6 +11,7 @@ const tests = [
   "tests/testRealHandleChange.js",
   "tests/testConcurrentRequests.js",
   "tests/testRepairDifferentFile.js",
+  "tests/testSearchReplace.js",
   "tests/testBranchPreview.js",
   "tests/testChatPage.js",
   "tests/testFailedRequests.js",

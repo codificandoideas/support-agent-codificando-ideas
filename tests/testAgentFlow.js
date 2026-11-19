@@ -81,10 +81,11 @@ global.fetch = async (_url, options) => {
   if (systemPrompt.includes("agente de mantenimiento web")) {
     return mockResponse({
       explanation: "Se modificó el encabezado principal.",
+      // Formato buscar/reemplazar: el servidor arma modifiedHTML completo.
       changes: [
         {
           file: "index.html",
-          content: modifiedHTML
+          edits: [{ find: "<h1>Encabezado original</h1>", replace: "<h1>Encabezado modificado correctamente</h1>" }]
         }
       ],
       completedTasks: ["Modificar el encabezado principal"],

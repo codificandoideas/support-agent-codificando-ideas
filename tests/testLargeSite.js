@@ -79,7 +79,7 @@ const mock = http.createServer((req, res) => {
   });
 });
 
-const edit = (file, from, to) => ({ file, content: original[file].replace(from, to) });
+const edit = (file, from, to) => ({ file, edits: [{ find: from, replace: to }] });
 
 (async () => {
   try {
@@ -131,8 +131,9 @@ const edit = (file, from, to) => ({ file, content: original[file].replace(from, 
     result = await handleChange("En servicios-12.html cambia el título Servicio 12 por Servicio doce");
     assert.equal(result.applied, false);
     assert.match(result.message, /Ruta no permitida o inexistente: servicios-3\.html/);
-    assert.deepEqual(received, [["servicios-12.html", "css/styles.css", "css/extra-12.css"], ["servicios-12.html", "css/styles.css", "css/extra-12.css"]],
-      "la reparación tampoco recibe otras páginas");
+    // Editor + primera reparación + su reintento: ninguno recibe otras páginas.
+    const ctx = ["servicios-12.html", "css/styles.css", "css/extra-12.css"];
+    assert.deepEqual(received, [ctx, ctx, ctx], "la reparación tampoco recibe otras páginas");
     assert.deepEqual(readAll(), original);
     console.log("✓ Se rechaza y el sitio queda igual.");
 

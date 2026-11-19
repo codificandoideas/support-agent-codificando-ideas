@@ -69,7 +69,7 @@ async function requestChange() {
 }
 
 const text = (role, list = prompts) => list.filter(p => p.role === role).map(p => JSON.stringify(p.messages)).join("\n");
-// Referencia fija: prompt del editor de antes de AGENT_CONTENT_FILE (generado una vez desde 09a4afc).
+// Referencia fija: prompt del editor de antes de AGENT_CONTENT_FILE (generado desde 09a4afc; actualizado al pasar a buscar/reemplazar).
 const editorPromptBefore = require("./fixtures/prompt-editor-sin-contenido.json");
 const section = content => `CONTENIDO OFICIAL DEL CLIENTE:\nUsa estos datos tal cual cuando la solicitud los involucre. No inventes precios, teléfonos, horarios ni datos que no estén aquí o en la solicitud.\n${content.trim()}\n\n`;
 

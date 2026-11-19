@@ -13,6 +13,7 @@ const {
   clientRequest,
   chatOllama,
   TIMEOUT_MINUTES,
+  NUM_PREDICT,
   IMAGE_HINT
 } = require("./changeVerifier");
 const { verifyFileIntegrity, hashSiteFiles, verifyOtherFiles } = require("./changeIntegrity");
@@ -301,7 +302,7 @@ function buildEditorPrompt(instruction, files, pageIndex = "", clientContent = "
 REGLAS OBLIGATORIAS:
 - Analiza toda la solicitud y todos los archivos antes de decidir.
 - Divide mentalmente la solicitud en tareas pequeñas y asegúrate de cubrir TODAS.
-- Devuelve el contenido COMPLETO de cada archivo que realmente necesite cambios; no devuelvas fragmentos ni parches.
+- No devuelvas archivos completos: por cada archivo que necesite cambios devuelve "edits" de buscar/reemplazar. "find" es un fragmento copiado EXACTO del archivo actual (mismos espacios, comillas y etiquetas internas como <span>, <strong>, <em> y <a>), lo bastante largo para aparecer UNA sola vez (agrega texto o etiquetas vecinas si hace falta); "replace" es ese mismo fragmento ya cambiado. Los find de un archivo no deben solaparse.
 - Conserva todo el código y contenido que no sea necesario modificar.
 - No inventes archivos ni rutas. Solo puedes editar archivos que aparezcan en los archivos proporcionados.
 - No agregues dependencias, bibliotecas externas ni llamadas de red.
@@ -315,7 +316,10 @@ REGLAS OBLIGATORIAS:
 {
   "explanation": "resumen en español",
   "changes": [
-    { "file": "ruta/relativa/permitida", "content": "contenido completo del archivo" }
+    { "file": "index.html", "edits": [
+      { "find": "<h1>Panadería <span>Sol</span></h1>", "replace": "<h1>Panadería <span>Luna</span></h1>" },
+      { "find": "<p>Abrimos de <strong>9 a 18</strong></p>", "replace": "<p>Abrimos de <strong>10 a 19</strong></p>" }
+    ] }
   ],
   "completedTasks": ["tarea que sí quedó reflejada"],
   "limitations": ["limitación real, si existe"]
@@ -837,7 +841,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
         const now = selectors(content);
         const missing = [...selectors(original)].filter(sel => !now.has(sel));
         issues.push(missing.length
-          ? `${file}: faltan las reglas ${missing.slice(0, 8).join(", ")}; devuelve el archivo COMPLETO, igual al original salvo los colores o rutas pedidos.`
+          ? `${file}: faltan las reglas ${missing.slice(0, 8).join(", ")}; no las quites: cambia solo los colores o rutas pedidos con edits de buscar/reemplazar.`
           : `${file}: en CSS solo se pueden cambiar colores, fondos y la ruta de las imágenes dentro de url(...).`);
       }
     } else if (ext === ".js") {
@@ -954,6 +958,7 @@ async function reviewChanges(instruction, before, changes, uploadedImages = [], 
   const own = changes.filter(change => !change.propagated);
   const copies = changes.filter(change => change.propagated).map(change => change.file);
   const touched = Object.fromEntries(own.map(change => [change.file, before[change.file]]));
+  // Con edits no se repite el archivo completo: ANTES + DESPUÉS de una página de 40 KB desbordaba MAX_PROMPT_CHARS.
 
   return askOllama([
     {
@@ -971,7 +976,7 @@ No ejecutes ni propongas comandos.`
     },
     {
       role: "user",
-      content: `SOLICITUD:\n${instruction}\n\n${clientContent}ANTES:\n${JSON.stringify(touched)}\n\nDESPUÉS PROPUESTO:\n${JSON.stringify(own)}` +
+      content: `SOLICITUD:\n${instruction}\n\n${clientContent}ANTES:\n${JSON.stringify(touched)}\n\nDESPUÉS PROPUESTO (archivo completo, o edits find→replace sobre ANTES):\n${JSON.stringify(own.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}` +
         (copies.length ? `\n\nEl mismo cambio de header/nav/footer se copia también a: ${copies.join(", ")}` : "")
     }
   ]);
@@ -985,16 +990,17 @@ async function repairChanges(instruction, before, proposed, issues, clientConten
 Devuelve exclusivamente JSON con:
 {
   "explanation": "resumen en español",
-  "changes": [{"file":"ruta existente","content":"contenido COMPLETO corregido"}],
+  "changes": [{"file":"ruta existente","edits":[{"find":"<h2>Nuestros <em>servicios</em></h2>","replace":"<h2>Nuestros <em>productos</em></h2>"}]}],
   "completedTasks": ["..."],
   "limitations": []
 }
+No devuelvas archivos completos: cada "find" es un fragmento copiado EXACTO de ARCHIVOS ANTES (con sus etiquetas internas <span>, <strong>, <em>, <a>), lo bastante largo para aparecer UNA sola vez, y "replace" es ese fragmento ya corregido; los find de un archivo no se solapan.
 Solo modifica archivos que existan en el conjunto proporcionado. Conserva todo lo que no necesite cambiar.
 Devuelve TODOS los archivos que deben quedar cambiados (también los de la propuesta que ya estaban bien): un archivo que no devuelvas vuelve a su versión original. Atiende todos los problemas del revisor y todas las partes de la solicitud.${EDIT_ONLY_RULE}`
     },
     {
       role: "user",
-      content: `SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed)}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
+      content: `SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
     }
   ]);
 }
@@ -1018,6 +1024,39 @@ function completeTruncatedCss(changes, originalFiles) {
   });
 }
 
+// Buscar/reemplazar: una página de 40 KB no cabe en la respuesta del modelo (NUM_PREDICT), un fragmento sí.
+// Cada find se cuenta en el archivo ORIGINAL y debe aparecer una sola vez; los edits no pueden solaparse y se aplican
+// juntos sobre el original, así su orden no importa. Si alguno falla no se aplica ninguno: el error va a la reparación.
+// Ningún prompt pide ya el archivo completo: el aviso de "no cabe" va donde se llama al editor (handleChange), tras el corte.
+function applyEdits(file, original, edits) {
+  const cut = text => JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text);
+  const problems = [];
+  const spots = [];
+  for (const edit of edits) {
+    if (typeof edit?.find !== "string" || !edit.find || typeof edit.replace !== "string") {
+      problems.push("cada edit debe tener find (no vacío) y replace como texto");
+      continue;
+    }
+    const at = original.indexOf(edit.find);
+    if (at === -1) problems.push(`el find ${cut(edit.find)} no aparece; cópialo exacto del archivo actual`);
+    else if (original.indexOf(edit.find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
+    // Solo find/replace: un "at"/"end" que mande el modelo no puede mover el reemplazo.
+    else spots.push({ find: edit.find, replace: edit.replace, at, end: at + edit.find.length });
+  }
+  spots.sort((a, b) => a.at - b.at);
+  spots.forEach((spot, i) => {
+    if (i && spot.at < spots[i - 1].end) problems.push(`los find ${cut(spots[i - 1].find)} y ${cut(spot.find)} se solapan; únelos en un solo edit`);
+  });
+  if (problems.length) throw new Error(`En ${file}: ${problems.join("; ")}. No se aplicó ningún cambio de ese archivo.`);
+  let content = "";
+  let pos = 0;
+  for (const spot of spots) {
+    content += original.slice(pos, spot.at) + spot.replace;
+    pos = spot.end;
+  }
+  return content + original.slice(pos);
+}
+
 function validateChanges(plan, originalFiles) {
   if (!plan || !Array.isArray(plan.changes)) {
     throw new Error("El agente devolvió un plan inválido: falta changes.");
@@ -1031,8 +1070,11 @@ function validateChanges(plan, originalFiles) {
   const normalized = [];
 
   for (const change of plan.changes) {
-    if (!change || typeof change.file !== "string" || typeof change.content !== "string") {
-      throw new Error("Cada cambio debe incluir file y content como texto.");
+    // edits es el formato normal; content (archivo completo) se sigue aceptando durante la transición.
+    // Un edits vacío no descarta en silencio un content que venga al lado.
+    const edits = Array.isArray(change?.edits) && (change.edits.length || typeof change.content !== "string") ? change.edits : null;
+    if (!change || typeof change.file !== "string" || (!edits && typeof change.content !== "string")) {
+      throw new Error("Cada cambio debe incluir file y edits (o content).");
     }
 
     const file = change.file.replaceAll("\\", "/");
@@ -1047,13 +1089,16 @@ function validateChanges(plan, originalFiles) {
     if (seen.has(file)) {
       throw new Error(`El agente devolvió el archivo duplicado: ${file}`);
     }
-    if (change.content.length > MAX_FILE_CHARS) {
+    // Desde aquí todo (editOnlyIssues, respaldo, integridad, Playwright) recibe el archivo completo.
+    const content = edits ? applyEdits(file, originalFiles[file], edits) : change.content;
+    if (content.length > MAX_FILE_CHARS) {
       throw new Error(`El contenido propuesto para ${file} supera el límite permitido.`);
     }
 
     seen.add(file);
-    if (change.content !== originalFiles[file]) {
-      normalized.push({ file, content: change.content });
+    if (content !== originalFiles[file]) {
+      // Los edits se guardan para mandarle a la reparación la propuesta en el mismo formato.
+      normalized.push(edits ? { file, content, edits } : { file, content });
     }
   }
 
@@ -1300,7 +1345,13 @@ async function runChange(instruction, siteDir, uploadedImages) {
 
   let plan = await askOllama(
     buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
-  );
+  ).catch(error => {
+    // Ningún prompt pide ya el archivo completo, pero si el modelo lo devuelve igual con una página que no cabe
+    // en la respuesta (~NUM_PREDICT*3 caracteres) se dice cuál es en vez del genérico "se cortó dos veces".
+    const big = Object.keys(contextFiles).filter(file => contextFiles[file].length > NUM_PREDICT * 3);
+    if (!big.length || !/se cortó dos veces/.test(error.message)) throw error;
+    throw new Error(`El modelo se cortó dos veces: ${big.map(file => `${file} (${contextFiles[file].length} caracteres)`).join(", ")} no cabe completo en su respuesta (~${NUM_PREDICT * 3} caracteres). Debe devolver solo edits { find, replace }; prueba de nuevo con una solicitud más concreta.`);
+  });
 
   // gemma a veces devuelve un plan con forma rota: se repara como cualquier otro problema, no aborta.
   let changes = [];
@@ -1351,22 +1402,29 @@ if (!review && changes.length === 0) {
   review ??= await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
 
   if (review.approved !== true) {
-    try {
-      plan = await repairChanges(
-        instruction,
-        contextFiles,
-        ownChanges(changes),
-        review.issues || [],
-        clientContent
-      );
-      changes = prepareChanges(plan);
-    } catch (error) {
-      return {
-        success: false,
-        applied: false,
-        message: `La primera corrección devolvió un plan inválido: ${error.message}`,
-        review
-      };
+    // Un find mal copiado es el fallo típico de buscar/reemplazar: se reintenta una vez con el error, como en el bucle de abajo.
+    for (let issues = review.issues || [], tries = 0; ; tries++) {
+      try {
+        plan = await repairChanges(
+          instruction,
+          contextFiles,
+          ownChanges(changes),
+          issues,
+          clientContent
+        );
+        changes = prepareChanges(plan);
+        break;
+      } catch (error) {
+        if (tries) {
+          return {
+            success: false,
+            applied: false,
+            message: `La primera corrección devolvió un plan inválido: ${error.message}`,
+            review
+          };
+        }
+        issues = [...issues, error.message];
+      }
     }
 
     if (changes.length === 0) {
@@ -2217,6 +2275,7 @@ module.exports = {
   parseImage,
   parseImages,
   completeTruncatedCss,
+  validateChanges,
   imageSize,
   server
 };
