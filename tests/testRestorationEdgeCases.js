@@ -87,57 +87,58 @@ function restore(environment) {
 try {
   console.log("\n========== CASOS LÍMITE DE RESTAURACIÓN ==========\n");
 
-  // CASO 1: archivo oculto inesperado.
-  console.log("CASO 1: ARCHIVO OCULTO INESPERADO");
+  // CASO 1: un cambio que falla en un sitio con un enlace a una carpeta compartida y un .oculto.js.
+  console.log("CASO 1: ENLACE A CARPETA Y ARCHIVO OCULTO");
 
-  const hiddenEnvironment = createEnvironment("hidden");
+  const linkedEnvironment = createEnvironment("linked");
+  const sharedDir = path.join(tempRoot, "compartida");
+  const sharedFile = path.join(sharedDir, "comun.js");
+  const linkPath = path.join(linkedEnvironment.siteDir, "compartida");
+  const hiddenFile = path.join(linkedEnvironment.siteDir, ".oculto.js");
 
-  const hiddenFile = path.join(
-    hiddenEnvironment.siteDir,
-    ".inesperado.js"
+  fs.mkdirSync(sharedDir);
+  fs.writeFileSync(sharedFile, "console.log('compartido');");
+  fs.symlinkSync(sharedDir, linkPath);
+  fs.writeFileSync(hiddenFile, "console.log('oculto');");
+
+  // El cambio que falla: edita el HTML y deja un JS nuevo que la restauración debe quitar.
+  fs.writeFileSync(path.join(linkedEnvironment.siteDir, "index.html"), "<h1>Roto</h1>");
+  fs.writeFileSync(path.join(linkedEnvironment.siteDir, "nuevo.js"), "roto()");
+
+  const linkedResult = restore(linkedEnvironment);
+
+  assert.equal(linkedResult.success, true);
+  assert.equal(
+    fs.readFileSync(path.join(linkedEnvironment.siteDir, "index.html"), "utf8"),
+    originalFiles["index.html"]
   );
+  assert.equal(fs.existsSync(path.join(linkedEnvironment.siteDir, "nuevo.js")), false);
+  assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(linkPath), sharedDir);
+  assert.equal(fs.readFileSync(sharedFile, "utf8"), "console.log('compartido');");
+  assert.equal(fs.readFileSync(hiddenFile, "utf8"), "console.log('oculto');");
 
-  fs.writeFileSync(hiddenFile, "console.log('inesperado');");
+  console.log("La restauración terminó; el enlace, su destino y el archivo oculto siguen intactos.");
 
-  const hiddenResult = restore(hiddenEnvironment);
+  // CASO 2: un enlace en la ruta de un archivo original sigue siendo error (copiar escribiría fuera).
+  console.log("\nCASO 2: ENLACE EN LA RUTA DE UN ARCHIVO ORIGINAL");
 
-  assert.equal(hiddenResult.success, true);
-  assert.equal(fs.existsSync(hiddenFile), false);
+  const pathEnvironment = createEnvironment("link-in-path");
+  const outsideCss = path.join(tempRoot, "css-externo");
+  const cssDir = path.join(pathEnvironment.siteDir, "css");
 
-  console.log("Resultado: el archivo oculto fue eliminado correctamente.");
-  console.log("RIESGO CORREGIDO: archivo oculto inesperado eliminado.");
+  fs.mkdirSync(outsideCss);
+  fs.writeFileSync(path.join(outsideCss, "styles.css"), "AJENO");
+  fs.rmSync(cssDir, { recursive: true });
+  fs.symlinkSync(outsideCss, cssDir);
+  const leftover = path.join(pathEnvironment.siteDir, "nuevo.js");
+  fs.writeFileSync(leftover, "roto()");
 
-  // CASO 2: enlace simbólico inesperado.
-  console.log("\nCASO 2: ENLACE SIMBÓLICO INESPERADO");
+  assert.throws(() => restore(pathEnvironment), /enlace simbólico inesperado en la ruta de css\/styles\.css/);
+  assert.equal(fs.readFileSync(path.join(outsideCss, "styles.css"), "utf8"), "AJENO");
+  assert.equal(fs.existsSync(leftover), true, "el rechazo debe llegar antes de limpiar el sitio");
 
-  const symlinkEnvironment = createEnvironment("symlink");
-
-  const externalFile = path.join(
-    tempRoot,
-    "archivo-externo.js"
-  );
-
-  const symlinkFile = path.join(
-    symlinkEnvironment.siteDir,
-    "inesperado.js"
-  );
-
-  fs.writeFileSync(externalFile, "contenido externo");
-  fs.symlinkSync(externalFile, symlinkFile);
-
-  let symlinkRejected = false;
-
-  try {
-    restore(symlinkEnvironment);
-  } catch (error) {
-    symlinkRejected = true;
-    console.log("Restauración rechazada:", error.message);
-  }
-
-  assert.equal(symlinkRejected, true);
-  assert.equal(fs.existsSync(symlinkFile), true);
-
-  console.log("RIESGO REPRODUCIDO: el enlace impide la restauración.");
+  console.log("Restauración rechazada sin escribir en el destino del enlace.");
 
   // CASO 3: archivo temporal abandonado por el agente.
   console.log("\nCASO 3: ARCHIVO TEMPORAL ABANDONADO");

@@ -113,22 +113,16 @@ function mockOllama(req, res) {
           activeScenario === "restore-failure" &&
           mockCounts.verification === 7
         ) {
-          const externalFile = path.join(
+          // js/ pasa a ser un enlace a una carpeta externa: restaurar js/main.js escribiría fuera del sitio.
+          const externalDir = path.join(
             path.dirname(failureSiteDir),
-            "external-target.txt"
+            "external-js"
           );
 
-          const symlinkFile = path.join(
-            failureSiteDir,
-            "unexpected-link.js"
-          );
+          const symlinkFile = path.join(failureSiteDir, "js");
 
-          fs.writeFileSync(
-            externalFile,
-            "Archivo externo de prueba."
-          );
-
-          fs.symlinkSync(externalFile, symlinkFile);
+          fs.renameSync(symlinkFile, externalDir);
+          fs.symlinkSync(externalDir, symlinkFile);
 
           console.log(
             "ENLACE SIMBÓLICO DE PRUEBA CREADO:",
@@ -309,10 +303,7 @@ async function main() {
     failureSiteDir = siteDir;
     activeScenario = "restore-failure";
 
-    const unexpectedSymlink = path.join(
-      siteDir,
-      "unexpected-link.js"
-    );
+    const unexpectedSymlink = path.join(siteDir, "js");
 
     let restorationError = null;
 

@@ -118,14 +118,13 @@ function restoreOriginalFiles({
       withFileTypes: true
     })) {
 
+      // Igual que collectSiteFiles: los enlaces (p. ej. a una carpeta compartida) y lo oculto no son del agente.
+      if (entry.name.startsWith(".")) continue;
+
       const absolute = path.join(dir, entry.name);
       const stat = fs.lstatSync(absolute);
 
-      if (stat.isSymbolicLink()) {
-        throw new Error(
-          `Se encontró un enlace simbólico inesperado: ${absolute}`
-        );
-      }
+      if (stat.isSymbolicLink()) continue;
 
       if (stat.isDirectory()) {
         if (PRESERVED_DIRECTORIES.has(entry.name)) continue;
@@ -152,20 +151,33 @@ function restoreOriginalFiles({
     inspectDirectory(siteDir);
   }
 
+  // Antes de tocar el sitio: los enlaces se saltan al limpiar, pero copiar a través de uno escribiría fuera.
+  for (const file of Object.keys(originalFiles)) {
+    let current = path.resolve(siteDir);
+
+    for (const segment of path.relative(current, resolveInside(siteDir, file)).split(path.sep)) {
+      current = path.join(current, segment);
+
+      if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error(`Se encontró un enlace simbólico inesperado en la ruta de ${file}.`);
+      }
+    }
+  }
+
   // 3. Limpiar archivos gestionados que no pertenecen al original.
   function cleanDirectory(dir, prefix = "") {
     for (const entry of fs.readdirSync(dir, {
       withFileTypes: true
     })) {
 
+      // Nunca se borra ni se sigue: ni un .oculto.js que el agente no editó ni el destino de un enlace.
+      if (entry.name.startsWith(".")) continue;
+
       const absolute = path.join(dir, entry.name);
       const relative = path.posix.join(prefix, entry.name);
       const stat = fs.lstatSync(absolute);
 
-      // Protección adicional ante cambios posteriores a la inspección.
-      if (stat.isSymbolicLink()) {
-        throw new Error(`Apareció un enlace simbólico: ${relative}`);
-      }
+      if (stat.isSymbolicLink()) continue;
 
       if (stat.isDirectory()) {
         if (PRESERVED_DIRECTORIES.has(entry.name)) continue;

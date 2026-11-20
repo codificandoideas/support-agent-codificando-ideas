@@ -139,8 +139,8 @@ test("Eliminar HTML, CSS y JS inesperados", () => {
   assert.equal(fs.existsSync(path.join(context.siteDir, "js/extra.js")), false);
 });
 
-// 3. Eliminar archivos ocultos administrados.
-test("Eliminar HTML oculto inesperado", () => {
+// 3. Conservar archivos ocultos: el agente nunca los edita (collectSiteFiles los salta).
+test("Conservar HTML, CSS y JS ocultos", () => {
   const original = {
     "index.html": "<h1>Original</h1>"
   };
@@ -155,15 +155,15 @@ test("Eliminar HTML oculto inesperado", () => {
 
   assert.equal(
     fs.existsSync(path.join(context.siteDir, ".unexpected.html")),
-    false
+    true
   );
   assert.equal(
     fs.existsSync(path.join(context.siteDir, ".unexpected.css")),
-    false
+    true
   );
   assert.equal(
     fs.existsSync(path.join(context.siteDir, ".unexpected.js")),
-    false
+    true
   );
 });
 
@@ -208,8 +208,8 @@ test("Conservar assets y node_modules", () => {
   );
 });
 
-// 6. Rechazar enlaces simbólicos.
-test("Rechazar enlaces simbólicos sin modificar su destino", () => {
+// 6. Saltar enlaces simbólicos.
+test("Saltar enlaces simbólicos sin modificar su destino", () => {
   const original = {
     "index.html": "<h1>Original</h1>"
   };
@@ -224,11 +224,9 @@ test("Rechazar enlaces simbólicos sin modificar su destino", () => {
     path.join(context.siteDir, "unexpected.html")
   );
 
-  assert.throws(
-    () => restore(context, original),
-    /enlace simbólico/
-  );
+  restore(context, original);
 
+  assert.equal(fs.lstatSync(path.join(context.siteDir, "unexpected.html")).isSymbolicLink(), true);
   assert.equal(fs.readFileSync(outside, "utf8"), "SEGURIDAD");
   assert.equal(
     fs.readFileSync(path.join(context.siteDir, "index.html"), "utf8"),

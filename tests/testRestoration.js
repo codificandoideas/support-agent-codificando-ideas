@@ -254,7 +254,7 @@ const tests = [
   },
 
   {
-    name: "6. Rechazar enlaces simbólicos inesperados",
+    name: "6. Saltar enlaces simbólicos sin tocar su destino",
 
     run() {
       const f = fixture();
@@ -268,22 +268,16 @@ const tests = [
         path.join(f.siteDir, "enlace.txt")
       );
 
-      let rejected = false;
-
-      try {
-        f.restore();
-      } catch (error) {
-        rejected = error.message.includes("enlace simbólico");
-      }
-
-      assert(rejected, "Se aceptó un enlace simbólico inesperado.");
+      f.restore();
 
       assert(
-        fs.readFileSync(
-          path.join(f.siteDir, "index.html"),
-          "utf8"
-        ) === f.originalFiles["index.html"],
-        "Se modificó el sitio antes de rechazar el enlace."
+        fs.lstatSync(path.join(f.siteDir, "enlace.txt")).isSymbolicLink(),
+        "Se borró el enlace simbólico."
+      );
+
+      assert(
+        fs.readFileSync(externalFile, "utf8") === "EXTERNO",
+        "Se modificó el destino del enlace."
       );
     }
   }
