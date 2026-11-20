@@ -90,6 +90,37 @@ async function main() {
     inspection({ "index.html": page("Inicio", "img/nueva.png", [missing("img/nueva.png")]), "servicios.html": page("Servicios", "img/logo.png") }));
   assert.equal(result.approved, false);
   console.log("✓ Enlace roto previo no bloquea; sin failedRequests previo la regla sigue funcionando");
+
+  // 7. Un CDN externo que falla (red intermitente) no rechaza; un recurso propio que falla sí.
+  const cdn = { url: "https://cdn.example.com/lib.css", error: "net::ERR_NAME_NOT_RESOLVED" };
+  const font = { url: "https://fonts.example.com/a.woff2", status: 503 };
+  const afterCdn = inspection({ "index.html": page("Inicio nuevo", "img/logo.png", [cdn, font]), "servicios.html": page("Servicios", "img/logo.png") });
+  result = await verifyChange("Cambia el título", before, afterCdn);
+  assert.equal(result.approved, true, result.issues.join(" | "));
+  afterCdn.pages["index.html"].failedRequests.push(missing("css/nuevo.css"));
+  afterCdn.failedRequests.push({ ...missing("css/nuevo.css"), page: "index.html" });
+  result = await verifyChange("Cambia el título", before, afterCdn);
+  assert.equal(result.approved, false);
+  assert.equal(result.issues.length, 1, result.issues.join(" | "));
+  assert.ok(result.issues[0].includes(base + "css/nuevo.css"), result.issues[0]);
+  console.log("✓ Recurso externo que falla no rechaza; uno propio sí");
+
+  // 8. Una subpágina que cargaba y tras el cambio ya no: rechazo determinista.
+  const afterDown = inspection({ "index.html": page("Inicio nuevo", "img/logo.png"), "servicios.html": page("Servicios", "img/logo.png") });
+  afterDown.pages["servicios.html"] = { snapshot: null, browserErrors: ["No se pudo cargar la página: timeout"], failedRequests: [], shared: {} };
+  result = await verifyChange("Cambia el título", before, afterDown);
+  assert.equal(result.approved, false);
+  assert.ok(result.issues.includes("servicios.html dejó de cargar tras el cambio."), result.issues.join(" | "));
+  console.log("✓ Subpágina que deja de cargar: rechazada");
+
+  // 9. "solo" no apaga la revisión de header/nav/footer.
+  const withFooter = (title, footer) => ({ ...page(title, "img/logo.png"), shared: { footer } });
+  const beforeFooter = inspection({ "index.html": withFooter("Inicio", "Tel 1"), "servicios.html": withFooter("Servicios", "Tel 1") });
+  result = await verifyChange("Cambia solo el color del footer", beforeFooter,
+    inspection({ "index.html": withFooter("Inicio", "Tel 2"), "servicios.html": withFooter("Servicios", "Tel 1") }));
+  assert.equal(result.approved, false);
+  assert.ok(result.issues.some(issue => issue.startsWith("El <footer> cambió en index.html")), result.issues.join(" | "));
+  console.log("✓ 'cambia solo el color' sigue revisando el footer de las demás páginas");
 }
 
 main()

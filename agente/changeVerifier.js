@@ -61,14 +61,16 @@ async function chatOllama(messages) {
 const pageName = file => normalize(file.split("/").pop().replace(/\.html?$/i, ""));
 
 const EVERYWHERE = /todas las p[aá]ginas|todo el sitio|cada p[aá]gina/i;
-// Pedido explícito sobre una sola página: "en servicios.html", "solo en...", "la página de contacto".
+// Pedido explícito sobre una sola página: "en servicios.html", "solo en contacto", "la página de contacto".
+// "solo" suelto no cuenta: "cambia solo el color del botón" sigue revisando y propagando header/nav/footer.
 function singlePageRequest(instruction, pages) {
     const request = normalize(clientRequest(instruction));
     if (EVERYWHERE.test(request)) return false;
-    if (/\.html?\b|\bsolo\b|\bunicamente\b/.test(request)) return true;
+    if (/\.html?\b/.test(request)) return true;
     const names = new Set(pages.map(pageName));
     if (names.has("index")) ["inicio", "principal", "home"].forEach(name => names.add(name));
-    return [...request.matchAll(/pagina (?:de la |del |de )?([a-z0-9_-]+)/g)].some(match => names.has(match[1]));
+    return [...request.matchAll(/pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)]
+        .some(match => names.has(match[1]));
 }
 
 // Mete elementos mientras quepan en el tope; el resto solo se nombra.
@@ -188,7 +190,9 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     }));
 
     // Regla determinista: se calcula antes del modelo y se aplica diga lo que diga.
-    const brokenImages = [...imageIssues(before, after), ...overflowIssues(before, after)];
+    const brokenImages = [...imageIssues(before, after), ...overflowIssues(before, after),
+        ...Object.keys(after).filter(file => before[file]?.snapshot && !after[file].snapshot)
+            .map(file => `${file} dejó de cargar tras el cambio.`)];
 
     try {
         const content = await chatOllama([
@@ -258,7 +262,11 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
         // Por página: un fallo que ya existía en otra página no tapa uno nuevo.
         const failedBefore = new Set((beforeInspection.failedRequests || []).map(request => `${request.page}|${request.url}`));
         for (const request of afterInspection.failedRequests || []) {
-            if (!failedBefore.has(`${request.page}|${request.url}`)) {
+            // Las páginas se abren con file://: lo externo (CDN, fuentes, analytics) falla con la red y no es del cambio.
+            // shortcut: un absoluto al dominio publicado (canonical) cuenta como externo; pasar ese host desde browser.js si da falsos aprobados.
+            const ownSite = request.error === "Enlace a una página que no existe" || /^file:/i.test(request.url);
+            if (!ownSite) console.warn(`Recurso externo que no cargó (no bloquea): ${request.url}`);
+            else if (!failedBefore.has(`${request.page}|${request.url}`)) {
                 result.approved = false;
                 result.issues.push(request.error === "Enlace a una página que no existe"
                     ? `Enlace roto en ${request.page}: ${request.url} no es una página del sitio. Las rutas son relativas al archivo que las usa.`

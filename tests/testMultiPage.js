@@ -313,6 +313,12 @@ const edit = (file, from, to) => {
       "la pista de imagen subida no convierte el pedido en uno de una sola página");
     assert.equal(singlePageRequest("Cambia el footer de la página de contacto", PAGES), true);
     assert.equal(singlePageRequest("Cambia el teléfono en todas las páginas", PAGES), false);
+    // "solo" suelto ya no apaga la propagación; junto a una página sí.
+    assert.equal(singlePageRequest("Cambia solo el color del botón", PAGES), false);
+    assert.equal(singlePageRequest("Cambia únicamente el teléfono", PAGES), false);
+    assert.equal(singlePageRequest("Cambia el footer solo en contacto", PAGES), true);
+    assert.equal(singlePageRequest("Cambia el teléfono solo en el footer de contacto", PAGES), true);
+    assert.equal(singlePageRequest("Cambia solo en el botón del color", PAGES), false);
     console.log("✓ La pista de imagen no cuenta como pedido; 'la página de contacto' sí.");
 
     console.log("\nRESULTADO: PRUEBA SUPERADA.");
