@@ -13,6 +13,7 @@ const tests = [
   "tests/testRepairDifferentFile.js",
   "tests/testSearchReplace.js",
   "tests/testBranchPreview.js",
+  "tests/testApproval.js",
   "tests/testChatPage.js",
   "tests/testFailedRequests.js",
   "tests/testDirectMode.js",

@@ -210,11 +210,12 @@ async function main() {
   console.log("✓ Rechazar borra la rama sin tocar main.");
 
   const third = await requestChange("Tercero");
-  fs.writeFileSync(path.join(siteDir, "css/styles.css"), "h1 { color: red; }");
+  // main avanzó en el mismo archivo que toca el cambio (otro en otro archivo se rebasa: testApproval.js).
+  fs.writeFileSync(path.join(siteDir, "index.html"), html("Primero") + "\n");
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "main avanzó");
   const stale = await call("POST", `/api/change/${third.json.id}/approve`);
   assert.equal(stale.status, 409, stale.text);
-  assert.equal(mainHTML(), html("Primero"));
+  assert.equal(mainHTML(), html("Primero") + "\n");
   assert.equal((await call("POST", `/api/change/${third.json.id}/reject`)).status, 200);
   console.log("✓ Una rama desactualizada no se fusiona.");
 

@@ -1815,6 +1815,10 @@ async function changeInBranch(instruction, images, id = newChangeId()) {
     }
 
     git(worktree, "add", "-A");
+    // Un .gitignore del sitio que ignore uploads/ o *.png dejaría fuera la imagen nueva: la vista previa se vería bien y el sitio publicado, roto.
+    // El worktree es nuevo: lo ignorado en assets/uploads es solo lo que subió este cambio.
+    const ignoredUploads = git(worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "--", "assets/uploads").split("\n").filter(Boolean);
+    if (ignoredUploads.length) git(worktree, "add", "-f", "--", ...ignoredUploads);
     git(
       worktree,
       "-c", "user.name=Agente",
@@ -1860,6 +1864,48 @@ function failInterruptedChanges() {
   return running;
 }
 
+const SITE_CHANGED = "El sitio cambió desde que se creó esta rama. Recházala y vuelve a pedir el cambio.";
+
+// merge-base --is-ancestor: 0 sí, 1 no; otro código es un error real de git.
+function isAncestor(older, newer) {
+  try {
+    git(SITE_DIR, "merge-base", "--is-ancestor", older, newer);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
+// ff-only; si main avanzó (otro cambio aprobado), la rama se rebasa sobre main en su worktree y se reintenta.
+// El cliente aprobó lo que vio: si main tocó un archivo que el cambio también toca, no se publica algo distinto.
+function publishBranch(id, branch) {
+  try {
+    git(SITE_DIR, "merge", "--ff-only", branch);
+    return;
+  } catch (error) {
+    if (isAncestor("HEAD", branch)) throw error;
+  }
+  const head = git(SITE_DIR, "rev-parse", "HEAD");
+  const base = git(SITE_DIR, "merge-base", head, branch);
+  const touched = range => git(SITE_DIR, "diff", "--name-only", "--no-renames", range).split("\n").filter(Boolean);
+  const ours = new Set(touched(`${base}..${branch}`));
+  if (touched(`${base}..${head}`).some(file => ours.has(file))) throw httpError(409, SITE_CHANGED);
+
+  const worktree = path.join(PREVIEW_DIR, id);
+  try {
+    git(worktree, "-c", "user.name=Agente", "-c", "user.email=agente@localhost", "rebase", head);
+  } catch (error) {
+    // Solo un conflicto es "el sitio cambió"; un hook, un lock o el worktree borrado son errores reales (500 en decideChange).
+    let conflict = false;
+    try { conflict = git(worktree, "diff", "--name-only", "--diff-filter=U") !== ""; } catch {}
+    try { git(worktree, "rebase", "--abort"); } catch {}
+    if (conflict) throw httpError(409, SITE_CHANGED);
+    throw error;
+  }
+  git(SITE_DIR, "merge", "--ff-only", branch);
+}
+
 function decideChange(id, action, reason = "") {
   const entry = loadState()[id];
 
@@ -1874,9 +1920,11 @@ function decideChange(id, action, reason = "") {
   if (action === "approve") {
     assertSiteCommitted();
     try {
-      git(SITE_DIR, "merge", "--ff-only", entry.branch);
-    } catch {
-      throw httpError(409, "El sitio cambió desde que se creó esta rama. Recházala y vuelve a pedir el cambio.");
+      publishBranch(id, entry.branch);
+    } catch (error) {
+      console.error(`No se pudo aprobar ${id}:`, error.stderr?.toString().trim() || error.message);
+      if (error.status === 409) throw error;
+      throw httpError(500, `No se pudo publicar el cambio: ${error.stderr?.toString().trim() || error.message}`);
     }
   }
 
