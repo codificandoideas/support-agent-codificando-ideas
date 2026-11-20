@@ -691,5 +691,75 @@ console.log("✓ Se lee el CSS de assets/ sin subidas, librerías ni .min.");
   console.log("✓ Se rechaza ../ que sale del sitio; el CSS cortado se completa con el original o dice qué reglas faltan.");
 }
 
+// Atributo repetido: el navegador usa el primero y el layout del segundo se pierde.
+{
+  const caja = page('<main><p style="text-align:center;display:flex">Hola</p><p class="a" class="b">Viejo</p></main>');
+  const dup = issues(caja, "index.html", '<p style="text-align:center;display:flex">', '<p style="color:red" style="text-align:center;display:flex">');
+  assert.ok(dup.some(issue => /repite el atributo style/.test(issue)), dup.join("; "));
+  fail(caja, "index.html", '<p style="text-align:center;display:flex">', '<p style="text-align:center;display:flex" style="color:red">');
+  fail(caja, "index.html", '<p style="text-align:center;display:flex">', '<p style="text-align:center;display:flex" STYLE="color:red">');
+  pass(caja, "index.html", "Viejo", "Nuevo"); // una etiqueta que ya venía repetida no bloquea editar textos
+  // ...ni sus atributos editables (src, alt, href), pero el repetido se compara completo.
+  const plantilla = page('<main><img src="img/a.png" class="a" alt="A" class="b"><img src="img/b.png" alt="B"><a href="a.html" class="btn" class="lg">Ir</a><a href="b.html">B</a></main>');
+  pass(plantilla, "index.html", 'src="img/a.png"', 'src="img/b.png"');
+  pass(plantilla, "index.html", 'alt="A"', 'alt="Nuevo"');
+  pass(plantilla, "index.html", 'href="a.html"', 'href="b.html"');
+  fail(plantilla, "index.html", 'class="b"', 'class="c"');
+  // Copiar un repetido que ya existía a otra etiqueta sigue siendo nuevo.
+  const dos = page('<main><p style="color:red" style="display:flex">A</p><p style="display:flex">B</p></main>');
+  fail(dos, "index.html", '<p style="display:flex">B', '<p style="color:red" style="display:flex">B');
+  // NBSP: el navegador no lo usa como separador, así que title=x\u00a0style="..." esconde el style (o un onclick).
+  const nbsp = page('<main><p title="a" style="display:flex">Hola</p></main>');
+  fail(nbsp, "index.html", 'title="a" style', "title=x\u00a0style");
+  fail(nbsp, "index.html", 'title="a"', 'title=\u00a0"x onclick=alert(1) "');
+  pass(nbsp, "index.html", 'title="a"', 'title="Saludo\u00a0cordial"');
+  pass(caja, "index.html", '<p style="text-align:center;display:flex">', '<p style="text-align:center;display:flex;color:red">');
+  console.log("✓ Un atributo repetido se rechaza con un aviso claro; el que ya existía no bloquea.");
+}
+
+// Tarjeta de testimonio de Bootstrap: <footer> dentro de la tarjeta se puede repetir y quitar; <form>, <script> o un <footer> raíz no.
+{
+  const testimonio = n => `<div class="card"><blockquote class="blockquote"><p>Texto ${n}</p><footer class="blockquote-footer">Cliente ${n}</footer></blockquote></div>`;
+  const lista = page(`<main><section class="row">${testimonio(1)}${testimonio(2)}</section></main>`);
+  pass(lista, "index.html", "</section>", testimonio(3) + "</section>");
+  pass(lista, "index.html", testimonio(2), "");
+  for (const extra of ['<form action="enviar.php"><button>Enviar</button></form>', "<script>alert(1)</script>", '<nav><a href="#">x</a></nav>',
+    '<div class="mb-3"><input form="pago" name="monto"></div>', "<label>Nota <textarea name=\"m\"></textarea></label>", '<div><select name="s"><option>a</option></select></div>']) {
+    const conExtra = n => testimonio(n).replace("</blockquote>", `</blockquote>${extra}`);
+    const otra = page(`<main><section class="row">${conExtra(1)}${conExtra(2)}</section></main>`);
+    fail(otra, "index.html", "</section>", conExtra(3) + "</section>");
+    fail(otra, "index.html", conExtra(2), "");
+  }
+  const pies = page('<main><p>x</p></main><footer class="f"><p>A</p></footer>');
+  fail(pies, "index.html", '<footer class="f"><p>A</p></footer>', '<footer class="f"><p>A</p></footer><footer class="f"><p>A</p></footer>');
+  // h1 y campos sueltos como raíz del bloque: no se repiten ni se quitan.
+  for (const root of ["<h1>T</h1>", '<input name="q">', '<meta name="x" content="y">']) {
+    fail(page(`<main><section>${root}</section></main>`), "index.html", "</section>", `${root}</section>`);
+    fail(page(`<main><section>${root}${root}</section></main>`), "index.html", root, "");
+  }
+  console.log("✓ Testimonios con <footer> se repiten y quitan; con <form>/<script> o un <footer> raíz no.");
+}
+
+// SVG animado que cambia el enlace o un evento, y javascript: partido con tab o salto de línea.
+for (const bad of [
+  '<svg xmlns="http://www.w3.org/2000/svg"><a><set attributeName="href" to="https://evil.example/"/><path d="M0"/></a></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><a><animate attributeName="xlink:href" values="https://evil.example/"/><path d="M0"/></a></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"><set attributeName="onmouseover" to="alert(1)"/></rect></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><animateMotion dur="1s" attributeName=\'href\'/></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><image href="#"><set attributeName="x:href" to="https://evil.example/"/></image></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><a><set attributeName = "href" to="https://evil.example/"/><path d="M0"/></a></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><a><set to="a>b" attributeName="href"/><path d="M0"/></a></svg>',
+  // Otro encoding: el filtro lee UTF-8 y el navegador ISO-2022-JP (ESC ( B no se ve): o\x1b(Bnload es onload.
+  '<?xml version="1.0" encoding="ISO-2022-JP"?><svg xmlns="http://www.w3.org/2000/svg" o\x1b(Bnload="alert(1)"><rect/></svg>',
+  '<?xml version="1.0" encoding="ISO-2022-JP"?><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',
+  ...["&#x09;", "&#x0A;", "&#x0D;", "&#9;", "&Tab;", "&NewLine;", "\t"].map(cut =>
+    `<svg xmlns="http://www.w3.org/2000/svg"><a><animate attributeName="x" values="java${cut}script:alert(1)"/><path d="M0"/></a></svg>`)
+]) {
+  assert.throws(() => parseImage(svg(bad)), error => error.status === 400, bad);
+}
+assert.equal(parseImage(svg('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4"><animate attributeName="opacity" values="0;1" dur="1s" repeatCount="indefinite"/><set attributeName="fill" to="#f00"/></circle>\n<text>Animación</text></svg>')).ext, "svg");
+assert.equal(parseImage(svg('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>')).ext, "svg");
+console.log("✓ SVG con <set>/<animate> sobre href, xlink:href u on* y javascript: partido se rechazan; uno animado normal pasa.");
+
 console.log("\nRESULTADO: TODAS LAS PRUEBAS SUPERADAS.");
 })().catch(error => { console.error(error); process.exit(1); });

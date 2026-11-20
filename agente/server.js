@@ -347,9 +347,10 @@ REGLAS OBLIGATORIAS:
 // Etiquetas, comentarios y bloques <script>/<style> completos: todo lo que no es texto.
 // Como en el navegador: "<!-->" y "--!>" también cierran un comentario; un ">" solo queda protegido entre comillas
 // que abren justo después de "=" (a=b" es un valor sin comillas, no abre nada); "<12 años" es texto.
-const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1\s*>|<[a-z/!?](?:[^>=]|=(?!\s*["'])|=\s*(?:"[^"]*"|'[^']*'))*>/gi;
+const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1\s*>|<[a-z/!?](?:[^>=]|=(?![\t\n\f\r ]*["'])|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'))*>/gi;
 // Atributos como los lee el navegador: nombre exacto y valor; un atributo escondido dentro del valor de otro no cuenta.
-const TAG_ATTR = /[\s/]*([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/y;
+// Separadores del navegador ([\t\n\f\r ]), no \s: un NBSP dentro de title=x\u00a0style="..." es parte del valor y esconde el style.
+const TAG_ATTR = /[\t\n\f\r /]*([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/y;
 
 // Entidades con nombre que el navegador decodifica en atributos: las básicas y las de textos en español
 // (sitios de Dreamweaver o exportados: alt="Caf&eacute;"). Las demás ("&colon;") dejan la etiqueta sin interpretar.
@@ -473,7 +474,14 @@ const UTILITY_COLOR = new RegExp(`(?<![\\w-])((?:[\\w-]+:)*(?:bg|text|border|rin
 const SIZE_STEP = "(?:\\d+\\/\\d+|n?\\d+(?:\\.5)?|px|auto|full|screen|min|max|fit|tight|snug|normal|relaxed|loose|tighter|wide|wider|widest|\\[[\\d.]+(?:px|r?em|%|vh|vw)?\\])";
 const UTILITY_SIZE = new RegExp(`(?<![\\w-])((?:[\\w-]+:)*-?(?:[mp][trblxyse]?|g[xy]?|gap(?:-[xy])?|space-[xy]|(?:min-|max-)?[wh]|size|leading|tracking|indent|border(?:-[trblxyse])?)-(?:(?:sm|md|lg|xl|xxl)-)?)${SIZE_STEP}(?![\\w-])|` +
   `(?<![\\w-])((?:[\\w-]+:)*(?:text|max-w|btn)-)(?:xs|sm|md|base|lg|[2-9]?xl|prose|\\[[\\d.]+(?:px|r?em)\\])(?![\\w-])|(?<![\\w-])((?:[\\w-]+:)*(?:rounded(?:-[trblse]{1,2})?|font|fw|fs|display|lh)-)(?:none|sm|md|lg|xl|[23]xl|full|pill|circle|[0-6]|thin|light|normal|medium|semibold|bold|bolder|extrabold|black|lighter|1|base)(?![\\w-])`, "g");
-const UNIQUE_TAG = /^<(?:script|style|link|meta|title|base|head|body|html|main|header|footer|nav|form|input|select|textarea|iframe|object|embed|h1)\b/im;
+// Bloques que no se repiten ni se quitan. Código, formularios e incrustados bloquean el bloque estén donde estén;
+// header/footer/meta/link/h1 solo si son la etiqueta raíz (una tarjeta de testimonio con <footer class="blockquote-footer"> sí se repite).
+// input/select/textarea también en todo el bloque: casi siempre van envueltos (.mb-3, <label>) y un campo repetido se envía con el formulario.
+const UNIQUE_ANYWHERE = /^<(?:script|style|form|iframe|object|embed|base|title|head|body|html|main|nav|input|select|textarea)\b/im;
+const UNIQUE_ROOT = /^<(?:header|footer|meta|link|h1)\b/i;
+const uniqueBlock = block => UNIQUE_ANYWHERE.test(block) || UNIQUE_ROOT.test(block);
+// El navegador se queda con el PRIMER atributo repetido: <p style="color:red" style="display:flex"> pierde el layout original.
+const duplicateAttr = tag => tag && tag.attrs.find(([attr], i) => tag.attrs.findIndex(([other]) => other === attr) !== i)?.[0];
 
 // image-set("a.png" 1x) → image-set(url("a.png") 1x): así esas rutas cuentan como url().
 const imageSetUrls = css => css.replace(/((?:-webkit-)?image-set\()([^;{}]*)/gi,
@@ -529,6 +537,11 @@ function editableRemoved(tag) {
   const icon = iconLink(parsed);
   const attrs = [];
   for (const [attr, value] of parsed.attrs) {
+    // Un atributo repetido se compara completo: el navegador solo usa el primero, así que ni un style de solo colores se puede sumar.
+    if (parsed.attrs.filter(([other]) => other === attr).length > 1) {
+      attrs.push(` ${attr}=${JSON.stringify(value)}`);
+      continue;
+    }
     // Opcionales e inofensivos: se pueden poner o quitar. alt también (al repetir una tarjeta cuya <img> no tenía,
     // la copia lo lleva); quitarlo lo detecta noAlt. El href de <a> se valida aparte (linkTargets): un botón sin enlace puede recibirlo.
     if (TEXT_ATTRS.has(attr) || attr === "alt" || (name === "a" && attr === "href") ||
@@ -661,7 +674,7 @@ function collapseRepeats(lines) {
 
   const serialize = node => {
     const children = node.children.map(serialize);
-    return [node.line, ...children.filter((child, i) => child !== children[i - 1] || UNIQUE_TAG.test(child)), node.close ?? ""].join("\n");
+    return [node.line, ...children.filter((child, i) => child !== children[i - 1] || uniqueBlock(child)), node.close ?? ""].join("\n");
   };
   return serialize(root);
 }
@@ -868,6 +881,9 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
   for (const { file, content } of changes) {
     const ext = path.extname(file).toLowerCase();
     const original = originalFiles[file];
+    // Un repetido que el original ya tenía en esa etiqueta no cuenta (el esqueleto lo compara completo).
+    const repeated = ext === ".html" && tagsOf(content).find(tag => duplicateAttr(tag) &&
+      !tagsOf(original).some(old => old.name === tag.name && duplicateAttr(old) === duplicateAttr(tag)));
     if (ext === ".css") {
       if (cssSkeleton(content) !== cssSkeleton(original)) {
         // gemma suele cortar el CSS después de la regla que edita: decirle qué falta para que la reparación lo corrija.
@@ -886,6 +902,8 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
     } else if (ext !== ".html") {
       issues.push(`${file}: no se puede editar este tipo de archivo.`);
       continue;
+    } else if (repeated) {
+      issues.push(`${file}: una etiqueta <${repeated.name}> repite el atributo ${duplicateAttr(repeated)}; el navegador usa solo el primero. Cambia el valor del atributo que ya existe en vez de agregar otro.`);
     } else if (htmlSkeleton(content) !== htmlSkeleton(original) && withoutAddedImages(content, original) !== htmlSkeleton(original)) {
       // La primera etiqueta distinta orienta la reparación (atributo cambiado, bloque que no es idéntico...).
       const now = htmlSkeleton(content).split("\n");
@@ -1974,7 +1992,7 @@ function rootToPrefix(text, prefix) {
 // En CSS, image-set("...") carga sin url() y "\75 rl(" es url( escapado: se rechazan.
 // Un DOCTYPE con [...] se reconoce como SVG para avisar que es inseguro, no que no es una imagen.
 const SVG_START = /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE[^>\[]*(?:\[[\s\S]*?\])?\s*>\s*)*<svg\b/i;
-const UNSAFE_SVG = /<(?:[^\s<>/:]+:)?(?:script|foreignObject|iframe|embed|object|handler|listener)\b|xhtml|<!DOCTYPE[^>]*\[|javascript:|\son[a-z]+\s*=|@import|(?:xlink:)?href\s*=\s*(?!["']?(?:#|data:image\/(?:png|jpe?g|gif|webp);))|url\(\s*(?!["']?#)|image-set\(|\\/i;
+const UNSAFE_SVG = /<(?:[^\s<>/:]+:)?(?:script|foreignObject|iframe|embed|object|handler|listener)\b|xhtml|<!DOCTYPE[^>]*\[|javascript:|\son[a-z]+\s*=|@import|(?:xlink:)?href\s*=\s*(?!["']?(?:#|data:image\/(?:png|jpe?g|gif|webp);))|url\(\s*(?!["']?#)|image-set\(|\\|<(?:[^\s<>/:]+:)?(?:set|animate\w*)\b(?:[^>"']|"[^"]*"|'[^']*')*\sattributeName\s*=\s*["']?\s*(?:[^\s"'>:]+:)?(?:href|on)/i;
 // Entidades numéricas ("Dise&#xF1;o" de Illustrator) decodificadas: "&#106;avascript:" queda como javascript: y se detecta.
 const decodeNumeric = text => text.replace(/&#x([0-9a-f]+);?|&#(\d+);?/gi, (_, hex, dec) => {
   const code = hex ? parseInt(hex, 16) : Number(dec);
@@ -2056,7 +2074,11 @@ function parseImage(image) {
     null;
 
   if (!ext && SVG_START.test(buffer.toString("utf8"))) {
-    if (UNSAFE_SVG.test(decodeNumeric(buffer.toString("utf8")))) {
+    const svgText = decodeNumeric(buffer.toString("utf8"));
+    // Se revisa como UTF-8: otro encoding declarado (ISO-2022-JP cambia de juego con ESC) o bytes de control harían que el navegador lea otra cosa.
+    const otherEncoding = /<\?xml[^>]*\bencoding\s*=\s*["']?(?!["'])(?!(?:utf-?8|us-ascii)["'\s?])/i.test(svgText) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(svgText);
+    // El navegador ignora tabs y saltos dentro de una URL: "java&#x09;script:" sigue siendo javascript:.
+    if (otherEncoding || UNSAFE_SVG.test(svgText) || /javascript:/i.test(svgText.replace(/&(?:tab|newline);|[\t\n\r]/gi, ""))) {
       throw httpError(400, "El SVG trae scripts, eventos o enlaces externos; expórtalo como dibujo simple o súbelo como PNG.");
     }
     ext = "svg";
