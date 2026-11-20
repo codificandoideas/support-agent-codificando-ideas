@@ -94,14 +94,18 @@
       // Solo si quedó aplicado: en un resultado restaurado, modifiedFiles son archivos que ya se revirtieron.
       const pages = result.applied && result.modifiedFiles?.length ? `Páginas cambiadas: ${result.modifiedFiles.join(", ")}` : "";
       const expires = result.expiresAt
-        ? `La vista previa caduca a las ${new Date(result.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (1 hora).`
+        ? `La vista previa caduca el ${new Date(result.expiresAt).toLocaleString("es", { dateStyle: "long", timeStyle: "short" })}.`
         : "";
       // Fuera de alcance (sección nueva, botones, rediseño): no es un error, lo atiende el equipo.
       const limits = !result.applied && result.limitations?.length
         ? `El agente solo cambia textos, imágenes, enlaces y colores. Esto lo revisará el equipo:\n• ${result.limitations.join("\n• ")}`
         : "";
       const direct = result.applied && result.direct ? "Cambio publicado directamente, sin aprobación." : "";
-      const text = [direct, limits || result.message || result.error, result.explanation, pages, expires].filter(Boolean).join("\n");
+      // JSON crudo o un stack (p. ej. "Ollama respondió 500: {...}") no se muestran: el detalle queda en la consola.
+      const raw = result.message || result.error;
+      if (raw && /\{\s*"|\n\s*at /.test(raw)) console.error(raw);
+      const error = raw && /\{\s*"|\n\s*at /.test(raw) ? "Ocurrió un error interno del agente. Intenta de nuevo; si sigue pasando, revisa el registro del servidor." : raw;
+      const text = [direct, limits || error, result.explanation, pages, expires].filter(Boolean).join("\n");
       const kind = result.success ? "agente" : limits ? "aviso" : "error";
       say(kind, text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
       if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }
@@ -178,7 +182,8 @@
             body: JSON.stringify(body)
           });
         } catch (error) {
-          return say("error", `No se pudo enviar: ${error.message}`);
+          // fetch lanza TypeError sin red; prepare() lanza mensajes propios ("sigue pesando más de 2 MB").
+          return say("error", error instanceof TypeError ? "No se pudo conectar con el agente. Revisa que siga encendido e intenta de nuevo." : `No se pudo enviar: ${error.message}`);
         }
         const data = await response.json().catch(() => ({ success: false, error: `Error ${response.status}.` }));
         // 202: empezó; cualquier otro código es un error inmediato (409 en curso, 400, 413...).

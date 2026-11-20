@@ -12,6 +12,8 @@
     /* Misma paleta que el portal de soporte: verde pino, acento naranja, fondo crema. */
     :root { --pino: #0e3b3d; --naranja: #f97316; --naranja-hover: #ea580c; --crema: #faf6f2; --gris: #6b7280; --borde: #e5e7eb; }
     * { box-sizing: border-box; }
+    /* display: flex en .acciones/.vista/.grupo pisaba el atributo hidden. */
+    [hidden] { display: none !important; }
     body { margin: 0; font-family: "Manrope", ui-sans-serif, system-ui, sans-serif; background: var(--crema); color: #111827; display: flex; flex-direction: column; min-height: 100vh; }
     .barra { display: flex; align-items: center; gap: .6rem; padding: .6rem 1rem; background: var(--pino); color: #fff; font-weight: 700; }
     .barra img { width: 32px; height: 32px; border-radius: 6px; }
@@ -46,6 +48,7 @@
     #modo-aviso.original { color: var(--naranja-hover); font-weight: 600; }
     details { font-size: .8rem; }
     summary { cursor: pointer; color: var(--gris); }
+    #archivos { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; color: var(--gris); }
     #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f9fafb; border: 1px solid var(--borde); border-radius: 6px; white-space: pre; }
     dialog { border: 0; border-radius: 12px; max-width: 28rem; width: calc(100% - 2rem); padding: 1.25rem; box-shadow: 0 10px 30px rgb(0 0 0 / .2); }
     dialog::backdrop { background: rgb(14 59 61 / .45); }
@@ -74,6 +77,8 @@
       <section class="card" id="resumen" hidden>
         <h2>Lo que hicimos</h2>
         <p id="explanation"></p>
+        <!-- Un cambio solo de CSS o JS no tiene página que mostrar: al menos se ve qué archivos tocó. -->
+        <ul id="archivos" aria-label="Archivos cambiados"></ul>
       </section>
       <section class="acciones" id="acciones">
         <button id="approve" class="principal" type="button" disabled>Aceptar y publicar</button>
@@ -136,6 +141,18 @@
       rejected: "Cambio rechazado. El equipo revisará tu comentario.",
       expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo desde tu ticket."
     };
+    // 7 días si la API no manda expiresAt (dato viejo): mismo plazo que el servidor.
+    const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
+    const GENERIC_ERROR = "Algo falló de nuestro lado. Intenta de nuevo en unos minutos; si sigue pasando, avísale al equipo.";
+    const OFFLINE = "No pudimos conectar con el servidor. Revisa tu conexión a internet e intenta de nuevo.";
+    // Los 4xx traen mensajes pensados para el cliente; un 5xx, JSON crudo o un stack no se le muestran.
+    // Los de git ("sin commit", "esta rama") son tarea del equipo: el cliente no puede hacer nada con ellos.
+    const friendly = (status, data) => {
+      const error = typeof data?.error === "string" ? data.error : "";
+      if (/se creó esta rama/.test(error)) return "Tu sitio cambió mientras revisabas. Rechaza este cambio y pídelo de nuevo.";
+      if (/commit|repo/.test(error)) return "No pudimos publicar por un problema técnico en tu sitio. Avísale al equipo para que lo revise.";
+      return status < 500 && error && !/\{\s*"|\n\s*at |Error:/.test(error) ? error : GENERIC_ERROR;
+    };
     let current = null;
     let timer = null;
     const view = { page: "", mode: "preview" };
@@ -159,13 +176,16 @@
       group.querySelectorAll("button").forEach(other => other.setAttribute("aria-pressed", String(other === button)));
     }
 
+    const expiresAt = change => change.expiresAt
+      ? Date.parse(change.expiresAt)
+      : Date.parse(change.createdAt) + EXPIRY_MS;
+
     function tick() {
-      const left = Date.parse(current.expiresAt) - Date.now();
+      const expires = expiresAt(current);
+      const left = expires - Date.now();
       if (left <= 0) return show({ ...current, status: "expired", diff: null });
-      const min = Math.floor(left / 60000);
-      const sec = String(Math.floor(left / 1000) % 60).padStart(2, "0");
-      $("#timer").textContent = `Tienes ${min}:${sec} para decidir.`;
-      $("#timer").classList.toggle("poco", left < 5 * 60000);
+      $("#timer").textContent = `Caduca el ${new Date(expires).toLocaleString("es", { dateStyle: "long", timeStyle: "short" })}.`;
+      $("#timer").classList.toggle("poco", left < 24 * 60 * 60000);
     }
 
     function setButtons(enabled) {
@@ -178,14 +198,20 @@
       const pending = change.status === "pending";
       $("#instruction").textContent = change.instruction;
       $("#explanation").textContent = change.explanation || "";
-      $("#resumen").hidden = !change.explanation;
+      const files = change.modifiedFiles || [];
+      $("#archivos").replaceChildren(...files.map(file => {
+        const item = document.createElement("li");
+        item.textContent = file;
+        return item;
+      }));
+      $("#resumen").hidden = !change.explanation && !files.length;
       $("#status").textContent = LABELS[change.status] || change.status;
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
       setButtons(pending);
       $("#acciones").hidden = !pending;
 
       clearInterval(timer);
-      $("#timer").hidden = !pending || !change.expiresAt;
+      $("#timer").hidden = !pending || Number.isNaN(expiresAt(change));
       if (!$("#timer").hidden) { tick(); timer = setInterval(tick, 1000); }
       $("#code").hidden = !change.diff;
       if (change.diff) $("#diff").textContent = change.diff;
@@ -209,25 +235,44 @@
       load();
     }
 
-    async function decide(action, reason) {
+    // attempt: reintentos tras un 409 "en curso" (el agente está aplicando otro cambio); hasta 4, cada 15 s.
+    async function decide(action, reason, attempt = 0) {
       setButtons(false);
-      $("#status").textContent = "Procesando…";
+      if (!attempt) $("#status").textContent = "Procesando…";
 
+      let response;
       try {
-        const response = await fetch(`/api/change/${id}/${action}`, {
+        response = await fetch(`/api/change/${id}/${action}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(reason ? { reason } : {})
         });
-        const data = await response.json();
-        // Caducó mientras se decidía: se muestra como caducado.
-        if (response.status === 409 && /caduc/.test(data.error)) return show({ ...current, status: "expired", diff: null });
-        if (!response.ok) throw new Error(data.error);
-        show({ ...current, status: data.status, reason: data.reason, diff: null });
-      } catch (error) {
-        $("#status").textContent = error.message || "No se pudo completar la acción.";
-        setButtons(true);
+      } catch {
+        $("#status").textContent = OFFLINE;
+        return setButtons(true);
       }
+      // Un túnel caído responde HTML, no JSON.
+      const data = await response.json().catch(() => ({}));
+      // Caducó mientras se decidía: se muestra como caducado.
+      if (response.status === 409 && /caduc/.test(data.error)) return show({ ...current, status: "expired", diff: null });
+      // Ya decidido (otra pestaña o la respuesta se perdió): se muestra el estado final, sin botones.
+      const decided = /ya fue (aprobado|rechazado|descartado)/.exec(data.error)?.[1];
+      if (response.status === 409 && decided) {
+        return show({ ...current, status: { aprobado: "approved", rechazado: "rejected", descartado: "expired" }[decided], diff: null });
+      }
+      if (response.status === 409 && /en curso/.test(data.error)) {
+        if (attempt < 4) {
+          $("#status").textContent = "El agente está ocupado, reintenta en un minuto. Lo intentaremos de nuevo solos.";
+          return setTimeout(() => decide(action, reason, attempt + 1), 15000);
+        }
+        $("#status").textContent = "El agente sigue ocupado. Intenta de nuevo en unos minutos.";
+        return setButtons(true);
+      }
+      if (!response.ok) {
+        $("#status").textContent = friendly(response.status, data);
+        return setButtons(true);
+      }
+      show({ ...current, status: data.status, reason: data.reason, diff: null });
     }
 
     document.querySelectorAll("[data-modo]").forEach(button => button.addEventListener("click", () => {
@@ -255,10 +300,10 @@
       .then(async response => {
         if (response.ok) return show(await response.json());
         if (response.status === 404) throw new Error("No encontramos este cambio. Revisa el enlace de tu ticket.");
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.error || `Error ${response.status} al cargar el cambio.`);
-      })
-      .catch(error => { $("#status").textContent = error.message; $("#acciones").hidden = true; });
+        throw new Error(friendly(response.status, await response.json().catch(() => ({}))));
+      }, () => { throw new Error(OFFLINE); })
+      // Un JSON roto en la respuesta 200 cae aquí con un SyntaxError: tampoco se le muestra.
+      .catch(error => { $("#status").textContent = error.name === "Error" ? error.message : GENERIC_ERROR; $("#acciones").hidden = true; });
   </script>
 </body>
 </html>

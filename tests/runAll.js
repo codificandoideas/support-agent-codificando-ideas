@@ -15,6 +15,7 @@ const tests = [
   "tests/testBranchPreview.js",
   "tests/testApproval.js",
   "tests/testChatPage.js",
+  "tests/testReviewPage.js",
   "tests/testFailedRequests.js",
   "tests/testDirectMode.js",
   "tests/testEditOnly.js",
