@@ -86,6 +86,78 @@
       throw new Error(`${file.name} sigue pesando más de 2 MB después de reducirla.`);
     }
 
+    // El cambio corre en segundo plano (un túnel corta a los 60-100 s): el id queda guardado para retomarlo al recargar.
+    const PENDING_KEY = "agente-cambio-en-curso";
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function show(result) {
+      // Solo si quedó aplicado: en un resultado restaurado, modifiedFiles son archivos que ya se revirtieron.
+      const pages = result.applied && result.modifiedFiles?.length ? `Páginas cambiadas: ${result.modifiedFiles.join(", ")}` : "";
+      const expires = result.expiresAt
+        ? `La vista previa caduca a las ${new Date(result.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (1 hora).`
+        : "";
+      // Fuera de alcance (sección nueva, botones, rediseño): no es un error, lo atiende el equipo.
+      const limits = !result.applied && result.limitations?.length
+        ? `El agente solo cambia textos, imágenes, enlaces y colores. Esto lo revisará el equipo:\n• ${result.limitations.join("\n• ")}`
+        : "";
+      const direct = result.applied && result.direct ? "Cambio publicado directamente, sin aprobación." : "";
+      const text = [direct, limits || result.message || result.error, result.explanation, pages, expires].filter(Boolean).join("\n");
+      const kind = result.success ? "agente" : limits ? "aviso" : "error";
+      say(kind, text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
+      if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }
+    }
+
+    // Consulta cada 3 s hasta que deja de estar "running". Un corte de red o un 5xx momentáneo no lo detiene.
+    async function waitFor(id) {
+      for (;;) {
+        await sleep(3000);
+        let response;
+        try {
+          response = await fetch(`/api/change/${id}`, { cache: "no-store" });
+        } catch {
+          continue;
+        }
+        // 502/503/524 del túnel son momentáneos: el cambio sigue corriendo, se vuelve a consultar.
+        if (response.status >= 500) continue;
+        const entry = await response.json().catch(() => ({}));
+        if (response.status === 404) return { success: false, error: "No se encontró el cambio (se reinició o ya se limpió)." };
+        if (!response.ok) return { success: false, error: entry.error || `Error ${response.status} al consultar el cambio.` };
+        if (entry.status !== "running") return entry.result || { success: false, error: "El cambio terminó sin resultado." };
+      }
+    }
+
+    // Deshabilita el formulario con contador mientras corre task(); el modelo local puede tardar minutos.
+    async function busy(task) {
+      $("#send").disabled = true;
+      const started = Date.now();
+      const working = () => {
+        const s = Math.floor((Date.now() - started) / 1000);
+        $("#send").textContent = `Trabajando… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      };
+      working();
+      const timer = setInterval(working, 1000);
+      try {
+        await task();
+      } finally {
+        clearInterval(timer);
+        $("#send").disabled = false;
+        $("#send").textContent = "Enviar";
+      }
+    }
+
+    async function follow(id) {
+      localStorage.setItem(PENDING_KEY, id);
+      const result = await waitFor(id);
+      localStorage.removeItem(PENDING_KEY);
+      show(result);
+    }
+
+    const resumeId = localStorage.getItem(PENDING_KEY);
+    if (resumeId) {
+      say("aviso", "Retomando el cambio que estaba en curso…");
+      busy(() => follow(resumeId));
+    }
+
     $("#form").addEventListener("submit", async event => {
       event.preventDefault();
       const instruction = $("#instruction").value.trim();
@@ -94,47 +166,25 @@
       if (files.length > 6) return say("error", "Puedes adjuntar hasta 6 imágenes por cambio.");
 
       say("yo", instruction + files.map(file => `\n📎 ${file.name}`).join(""));
-      $("#send").disabled = true;
-      // El modelo local puede tardar minutos: el contador deja ver que sigue trabajando.
-      const started = Date.now();
-      const working = () => {
-        const s = Math.floor((Date.now() - started) / 1000);
-        $("#send").textContent = `Trabajando… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-      };
-      working();
-      const timer = setInterval(working, 1000);
-
-      try {
-        const body = { instruction };
-        body.images = await Promise.all(files.map(async file =>
-          ({ name: file.name, base64: await toBase64(await prepare(file)) })));
-        const response = await fetch("/api/change", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
-        });
-        const result = await response.json();
-        // Solo si quedó aplicado: en un resultado restaurado, modifiedFiles son archivos que ya se revirtieron.
-        const pages = result.applied && result.modifiedFiles?.length ? `Páginas cambiadas: ${result.modifiedFiles.join(", ")}` : "";
-        const expires = result.expiresAt
-          ? `La vista previa caduca a las ${new Date(result.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (1 hora).`
-          : "";
-        // Fuera de alcance (sección nueva, botones, rediseño): no es un error, lo atiende el equipo.
-        const limits = !result.applied && result.limitations?.length
-          ? `El agente solo cambia textos, imágenes, enlaces y colores. Esto lo revisará el equipo:\n• ${result.limitations.join("\n• ")}`
-          : "";
-        const direct = result.applied && result.direct ? "Cambio publicado directamente, sin aprobación." : "";
-        const text = [direct, limits || result.message || result.error, result.explanation, pages, expires].filter(Boolean).join("\n");
-        const kind = result.success ? "agente" : limits ? "aviso" : "error";
-        say(kind, text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
-        if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }
-      } catch (error) {
-        say("error", `No se pudo enviar: ${error.message}`);
-      } finally {
-        clearInterval(timer);
-        $("#send").disabled = false;
-        $("#send").textContent = "Enviar";
-      }
+      await busy(async () => {
+        let response;
+        try {
+          const body = { instruction };
+          body.images = await Promise.all(files.map(async file =>
+            ({ name: file.name, base64: await toBase64(await prepare(file)) })));
+          response = await fetch("/api/change", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+          });
+        } catch (error) {
+          return say("error", `No se pudo enviar: ${error.message}`);
+        }
+        const data = await response.json().catch(() => ({ success: false, error: `Error ${response.status}.` }));
+        // 202: empezó; cualquier otro código es un error inmediato (409 en curso, 400, 413...).
+        if (response.status === 202) await follow(data.id);
+        else show(data);
+      });
     });
   </script>
 </body>

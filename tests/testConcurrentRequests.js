@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const assert = require("node:assert/strict");
+const { waitChange } = require("./changeResult");
 
 const tempRoot = fs.mkdtempSync(
   path.join(os.tmpdir(), "concurrency-test-")
@@ -72,7 +73,9 @@ function mockResponse(data) {
   };
 }
 
-global.fetch = async (_url, options) => {
+global.fetch = async (url, options) => {
+  // Las consultas de estado (GET /api/change/<id>) van al servidor de verdad, no al mock de Ollama.
+  if (!String(url).startsWith(process.env.OLLAMA_URL)) return originalFetch(url, options);
   ollamaCalls++;
 
   if (pauseNextRequest) {
@@ -240,10 +243,13 @@ async function main() {
 
     prepareGate();
 
-    const firstHttp = postChange(
+    // La primera responde 202 al instante; su flujo queda en segundo plano, detenido en la primera llamada a Ollama.
+    const firstHttp = await postChange(
       port,
       "Cambia el encabezado principal."
     );
+
+    assert.equal(firstHttp.status, 202);
 
     await startedPromise;
 
@@ -270,7 +276,8 @@ async function main() {
 
     releaseRequest();
 
-    const firstHttpResult = await firstHttp;
+    // Esperar a que termine el flujo en segundo plano antes de restaurar fetch y cerrar el servidor.
+    const firstHttpResult = await waitChange(`http://127.0.0.1:${port}`, firstHttp.body.id);
 
     assert.equal(firstHttpResult.status, 200);
     assert.equal(firstHttpResult.body.success, true);
@@ -287,10 +294,14 @@ async function main() {
       originalHTML
     );
 
-    const nextResult = await postChange(
+    const nextAccepted = await postChange(
       port,
       "Realiza un nuevo cambio después del anterior."
     );
+
+    assert.equal(nextAccepted.status, 202);
+
+    const nextResult = await waitChange(`http://127.0.0.1:${port}`, nextAccepted.body.id);
 
     assert.equal(nextResult.status, 200);
     assert.equal(nextResult.body.success, true);

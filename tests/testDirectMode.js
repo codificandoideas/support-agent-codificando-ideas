@@ -43,18 +43,15 @@ global.fetch = async (url, options) => {
 };
 
 const { server } = require("../agente/server");
+const { postChange } = require("./changeResult");
 const readHTML = () => fs.readFileSync(path.join(siteDir, "index.html"), "utf8");
 
 (async () => {
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const post = async () => {
-      const response = await originalFetch(`http://127.0.0.1:${server.address().port}/api/change`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction: "Cambia el h1 a Nuevo" })
-      });
-      return { status: response.status, json: await response.json() };
+      const { status, body } = await postChange(`http://127.0.0.1:${server.address().port}`, { instruction: "Cambia el h1 a Nuevo" });
+      return { status, json: body };
     };
 
     const refused = await post();

@@ -58,7 +58,8 @@ rejected(edit('alt="Logo"', 'alt="Logo" srcset="img/equipo.jpg 1x, https://evil.
 ok(edit('alt="Logo"', 'alt="Logo" srcset="img/equipo.jpg 1x, img/logo.png 2x"'));
 rejected(edit('<img src="img/logo.png" alt="Logo">', '<img src="assets/uploads/otra.png" alt="Logo">'), ["assets/uploads/abc.png"]);
 rejected(edit('<img src="img/logo.png" alt="Logo">', '<img src="img/logo.png" alt="Logo" onerror="alert(1)">'));
-rejected([{ file: "css/styles.css", content: "h1 { color: navy; margin: 0; }" }]);
+rejected([{ file: "css/styles.css", content: "h1 { color: navy; margin: 0; }" }]); // un margen solo cambia de valor: no se agrega
+rejected([{ file: "css/styles.css", content: "h1 { color: navy; display: none; }" }]);
 rejected(edit("tel:+5210000000", "javascript:alert(1)"));
 rejected(edit("tel:+5210000000", "&#106;avascript:alert(1)"));
 rejected(edit("tel:+5210000000", "data:text/html,<script>alert(1)</script>"));
@@ -97,7 +98,7 @@ blockOk(blockEdit(card, card + "\n  " + card.replace("Desarrollo", "Hosting").re
 blockOk(blockEdit('  <li class="card"><h3>Diseño</h3><img src="img/a.png" alt="A"></li>\n', ""));
 console.log("✓ Se permiten colores y fondos, mapas/videos y repetir o quitar bloques iguales.");
 
-blockRejected(blockEdit("padding: 2rem", "padding: 0", "css/styles.css"));
+blockRejected(blockEdit("padding: 2rem", "padding: 2rem; position: absolute", "css/styles.css"));
 blockRejected(blockEdit(".hero {", ".hero, body {", "css/styles.css"));
 blockRejected(blockEdit("--marca: #123456", "--marca: 50px"));
 blockRejected(blockEdit("color: #333", "color: url(https://evil.example/x.png)"));
@@ -153,6 +154,7 @@ siteOk(siteEdit("index.html", // <source media> es otra foto (versión móvil): 
 siteRejected(siteEdit("index.html", ['src="img/logo.png"', `src="${UP}"`])); // srcset 2x sigue con el logo viejo
 siteOk(siteEdit("css/styles.css", ["color: navy", "color: red"])); // los colores ya son editables
 siteRejected(siteEdit("css/styles.css", ["color: navy", "color: navy; margin: 0"]));
+siteRejected(siteEdit("css/styles.css", ["color: navy", "color: navy; float: left"]));
 siteRejected(siteEdit("css/styles.css", ['"../img/fondo.jpg"', `"${UP}"`])); // ruta relativa mal: css/assets/...
 siteRejected(siteEdit("css/styles.css", ['"../img/fondo.jpg"', '"https://evil.example/x.png"']));
 siteRejected(siteEdit("index.html", ["url(img/banner.jpg)", "url(img/banner.jpg) ; position: fixed"]));
@@ -186,7 +188,8 @@ const css = { "css/s.css": ".a{color:red}\n.btn { border: 1px solid #e63946; box
 pass(css, "css/s.css", ".a{color:red}\n", ".a {\n    color: blue;\n}\n");
 pass(css, "css/s.css", "#e63946", "#1d4ed8");
 pass(css, "css/s.css", "rgba(0,0,0,.5)", "rgb(29, 78, 216)");
-fail(css, "css/s.css", "padding: 1rem", "padding: 0");
+pass(css, "css/s.css", "padding: 1rem", "padding: 0");
+fail(css, "css/s.css", "padding: 1rem", "padding: 1rem; display: grid");
 fail(css, "css/s.css", ".a{color:red}\n", ".a{color:rgb(0,0,0}\n"); // paréntesis sin cerrar se traga la regla siguiente
 fail(css, "css/s.css", ".a{color:red}", ".a .b{color:red}");
 const fuentes = { "css/s.css": "@import url(base.css); @font-face { font-family: x; src: url(f.woff2); } .h{background:url(\"../img/mi foto.jpg\")}" };
@@ -361,12 +364,14 @@ fail(heredado, "css/s.css", "underline}", "underline;color:url(https://evil.exam
 fail(heredado, "css/s.css", ":root{--gap:2rem}", ":root{}"); // quitar una variable de maquetación
 pass(heredado, "css/s.css", "var(--p)", "#e63946");
 pass(heredado, "css/s.css", "solid var(--p)", "solid red");
-fail(heredado, "css/s.css", "margin:var(--gap)", "margin:0");
+pass(heredado, "css/s.css", "margin:var(--gap)", "margin:0"); // un margen es editable
+fail(heredado, "css/s.css", "margin:var(--gap)", "margin:var(--gap);display:none");
 pass(heredado, "index.html", "<p>", '<p style="color:#e63946">');
 fail(heredado, "index.html", "<p>", '<p style="color:#e63946;display:none">');
 pass(heredado, "index.html", "bg-blue-500 hover:bg-blue-600", "bg-red-500 hover:bg-red-600");
 pass(heredado, "index.html", "btn-primary", "btn-danger");
-fail(heredado, "index.html", "p-4", "p-8");
+pass(heredado, "index.html", "p-4", "p-8"); // espaciado de Tailwind
+fail(heredado, "index.html", "p-4", "p-4 hidden");
 fail(heredado, "index.html", "btn-primary", "btn-primary d-none");
 
 // JSON-LD: listas de textos y números; action de formularios.
@@ -468,11 +473,12 @@ pass(moderno, "css/s.css", "oklch(0.6 0.2 25)}", "#e63946}");
 pass(moderno, "css/s.css", "solid oklch(0.6 0.2 25)", "solid oklch(0.5 0.2 140)");
 pass(moderno, "css/s.css", "#333 /*", "#e63946 /*");
 pass(moderno, "css/s.css", "color:#333;", "color:#e63946;");
-fail(moderno, "css/s.css", "margin:0", "margin:9px"); // un "/*" dentro de un string no esconde lo que sigue
+fail(moderno, "css/s.css", "margin:0", "margin:0;display:none"); // un "/*" dentro de un string no esconde lo que sigue
 const bs53 = page('<div class="bg-primary-subtle p-3"><p class="text-primary-emphasis">x</p></div>');
 pass(bs53, "index.html", "bg-primary-subtle", "bg-danger-subtle");
 pass(bs53, "index.html", "text-primary-emphasis", "text-danger-emphasis");
-fail(bs53, "index.html", "p-3", "p-5");
+pass(bs53, "index.html", "p-3", "p-5"); // espaciado de Bootstrap
+fail(bs53, "index.html", "p-3", "p-3 d-none");
 
 // JS: rutas dentro de "url(...)" y la coma final al quitar la última foto.
 const slider = { "index.html": "<p>x</p>", "js/app.js": 'el.style.backgroundImage = "url(img/a.jpg)";\nconst fotos = [\n  "img/1.jpg",\n  "img/2.jpg"\n];' };
@@ -519,8 +525,8 @@ pass(contador, "index.html", "2025/12/24", "2026/01/06");
 pass(contador, "index.html", 'style="width: 80%" aria-valuenow="80"', 'style="width:95%" aria-valuenow="95"');
 fail(contador, "index.html", "232", "232\" onclick=\"alert(1)");
 fail(contador, "index.html", '"150"', '"x"');
-fail(contador, "index.html", "width: 80%", "width: 80px");
-fail(contador, "index.html", "width: 50%", "width: 60%"); // una columna no es una barra
+pass(contador, "index.html", "width: 50%", "width: 60%"); // anchos editables; si desborda lo detecta overflowIssues
+fail(contador, "index.html", "width: 80%", "width: 80%; position: fixed");
 const datos = page('<span class="typed" data-typed-items="Designer, Developer"></span><a href="img/a.jpg" data-lightbox="g" data-title="Boda"><img src="img/a.jpg" alt="B"></a><a href="#" data-bs-toggle="tooltip" data-bs-title="Llámanos">T</a>');
 pass(datos, "index.html", "Designer, Developer", "Fotógrafo, Videógrafo");
 pass(datos, "index.html", 'data-title="Boda"', 'data-title="Boda en Zapopan"');

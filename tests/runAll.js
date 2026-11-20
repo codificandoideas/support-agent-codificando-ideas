@@ -20,10 +20,14 @@ const tests = [
   "tests/testMultiPage.js",
   "tests/testLargeSite.js",
   "tests/testServerRobustness.js",
+  "tests/testPublicAccess.js",
   "tests/testClientContent.js",
   "tests/testImageChecks.js",
+  "tests/testRootPaths.js",
+  "tests/testSizes.js",
   "tests/testBrowserRobustness.js",
-  "tests/testOllamaTimeout.js"
+  "tests/testOllamaTimeout.js",
+  "tests/testAsyncChange.js"
 ];
 
 let passed = 0;

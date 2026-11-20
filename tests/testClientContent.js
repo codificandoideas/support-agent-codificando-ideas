@@ -55,17 +55,14 @@ global.fetch = async (url, options) => {
 };
 
 const { server, selectContext } = require("../agente/server");
+const { postChange } = require("./changeResult");
 let base;
 
 async function requestChange() {
   fs.writeFileSync(path.join(siteDir, "index.html"), html("Original"));
   prompts = [];
-  const response = await originalFetch(`${base}/api/change`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ instruction: "Cambia el h1 a Nuevo" })
-  });
-  return { status: response.status, json: await response.json() };
+  const { status, body } = await postChange(base, { instruction: "Cambia el h1 a Nuevo" });
+  return { status, json: body };
 }
 
 const text = (role, list = prompts) => list.filter(p => p.role === role).map(p => JSON.stringify(p.messages)).join("\n");

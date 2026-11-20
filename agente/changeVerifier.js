@@ -30,7 +30,8 @@ async function chatOllama(messages) {
             const response = await fetch(OLLAMA_URL, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ model: MODEL, stream: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
+                // think: false: gemma4 "piensa" en inglés cientos de tokens antes del JSON (minutos en CPU) y no se usa.
+                body: JSON.stringify({ model: MODEL, stream: false, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
                 signal: controller.signal
             });
 
@@ -149,6 +150,13 @@ function imageIssues(before, after) {
     return issues;
 }
 
+// Márgenes y tamaños: la página que no tenía scroll horizontal y ahora sí quedó rota (en ese ancho).
+function overflowIssues(before, after) {
+    return Object.entries(after).flatMap(([file, page]) => [["desktop", "computadora"], ["mobile", "celular"]]
+        .filter(([key]) => page.snapshot?.overflow?.[key] && before[file]?.snapshot?.overflow?.[key] === false)
+        .map(([, label]) => `En ${file} la página ahora se desborda a lo ancho en ${label} (aparece scroll horizontal): un margen, padding o ancho quedó demasiado grande; usa una medida menor, % o max-width.`));
+}
+
 async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "") {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
@@ -180,7 +188,7 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     }));
 
     // Regla determinista: se calcula antes del modelo y se aplica diga lo que diga.
-    const brokenImages = imageIssues(before, after);
+    const brokenImages = [...imageIssues(before, after), ...overflowIssues(before, after)];
 
     try {
         const content = await chatOllama([
@@ -202,6 +210,7 @@ REGLAS:
 - Si faltan datos para comprobar una parte importante, indícalo como problema.
 - No inventes resultados visuales que no puedas observar.
 - Los colores de la inspección vienen en #rrggbb (o rgba() si son transparentes): #0055CC y rgb(0, 85, 204) son el mismo color.
+- Los tamaños (fontSize, margin, padding, width) vienen ya calculados en px: 2rem es 32px; "más grande" o "más espacio" se comprueba comparando ANTES y DESPUÉS.
 - Una captura de pantalla no demuestra por sí sola que todos los detalles visuales sean correctos.
 
 Devuelve exclusivamente JSON con esta estructura:
@@ -377,6 +386,7 @@ Devuelve exclusivamente JSON:
 
 module.exports = {
     verifyChange,
+    overflowIssues,
     verifyCurrentState,
     singlePageRequest,
     pageName,

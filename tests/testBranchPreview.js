@@ -73,6 +73,7 @@ global.fetch = async (url, options) => {
 };
 
 const { server, cleanOrphanPreviews } = require("../agente/server");
+const { waitChange } = require("./changeResult");
 let base;
 
 async function call(method, urlPath, body, headers = {}) {
@@ -85,6 +86,11 @@ async function call(method, urlPath, body, headers = {}) {
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
+  // POST /api/change responde 202 y sigue en segundo plano: se espera al resultado final.
+  if (method === "POST" && urlPath === "/api/change" && response.status === 202) {
+    const result = await waitChange(base, json.id);
+    return { status: result.status, text: JSON.stringify(result.body), json: result.body };
+  }
   return {
     status: response.status,
     type: response.headers.get("content-type"),
@@ -147,6 +153,14 @@ async function main() {
   assert.equal(css.status, 200);
   assert.match(css.type, /text\/css/);
   assert.equal((await call("GET", `/preview/${id}`)).status, 301);
+  // Antes/después: /original/<id>/ sirve el sitio publicado (sin el cambio) con el mismo sandbox.
+  const original = await call("GET", `/original/${id}/`);
+  assert.equal(original.status, 200);
+  assert.match(original.text, /Original/);
+  assert.doesNotMatch(original.text, /Primero/);
+  assert.match(original.csp, /sandbox/);
+  assert.equal((await call("GET", `/original/${id}/.git/config`)).status, 404);
+  assert.equal((await call("GET", "/original/no-existe/")).status, 404);
 
   assert.match(page.csp, /^sandbox /, "la vista previa debe ir en sandbox");
   for (const origin of ["null", "http://evil.example"]) {
@@ -178,7 +192,13 @@ async function main() {
   assert.equal(fs.existsSync(path.join(previewDir, id)), false);
   assert.equal((await call("GET", `/preview/${id}/`)).status, 404);
   assert.equal((await call("POST", `/api/change/${id}/approve`)).status, 409);
-  console.log("✓ Aprobar fusiona en main y limpia la rama.");
+  assert.equal((await call("GET", `/original/${id}/`)).status, 404, "el original solo se ve mientras está pendiente");
+  const history = fs.readFileSync(path.join(previewDir, "historial.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(history.at(-1).id, id);
+  assert.equal(history.at(-1).status, "approved");
+  assert.equal(history.at(-1).explanation, "Cambio de prueba.");
+  assert.equal(history.at(-1).commit, git("rev-parse", "HEAD"), "el historial apunta al commit publicado");
+  console.log("✓ Aprobar fusiona en main, limpia la rama y queda en el historial del equipo.");
 
   const second = await requestChange("Segundo");
   assert.equal(second.status, 200, second.text);
@@ -227,10 +247,11 @@ async function main() {
   assert.equal(review.status, 200);
   assert.match(review.type, /text\/html/);
   assert.equal(review.frame, "DENY");
-  assert.match(review.text, /Aceptar cambio/);
+  assert.match(review.text, /Aceptar y publicar/);
   const info = await call("GET", `/api/change/${imageId}`);
   assert.equal(info.json.status, "pending");
   assert.equal(info.json.instruction, "Cambia el logo por esta imagen");
+  assert.equal(info.json.explanation, "Cambio de prueba.", "el cliente ve lo que hizo el agente");
   assert.match(info.json.diff, /^\+.*Con imagen/m, "la página de revisión debe mostrar el código que cambia");
   assert.deepEqual(info.json.modifiedFiles, ["index.html"], "la revisión debe saber qué páginas cambiaron");
   assert.equal((await call("GET", `/preview/${imageId}/css`)).status, 301, "una subcarpeta sin barra redirige a carpeta/");
@@ -292,7 +313,7 @@ async function main() {
   fs.mkdirSync(path.join(previewDir, "carpeta-suelta"));
   assert.deepEqual(cleanOrphanPreviews().sort(), ["carpeta-suelta", "huerfano-1", "solo-rama"]);
   assert.equal(branches(), `cambio/${pending.json.id}`, "el cambio pendiente debe sobrevivir");
-  assert.deepEqual(fs.readdirSync(previewDir).sort(), [pending.json.id, "estado.json"].sort());
+  assert.deepEqual(fs.readdirSync(previewDir).sort(), [pending.json.id, "estado.json", "historial.jsonl"].sort());
   assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 200);
   console.log("✓ Al arrancar se borran ramas y carpetas huérfanas, no las pendientes.");
 

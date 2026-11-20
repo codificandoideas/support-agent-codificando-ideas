@@ -89,27 +89,45 @@ async function main() {
   const base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  // Reloj falso: la consulta del estado cada 3 s se adelanta en vez de esperarla.
+  await page.clock.install();
   await page.goto(base + "/");
+  // Adelanta el reloj de la página hasta que aparezca el locator (cada vuelta, una consulta del estado).
+  const until = async (locator, timeout = 30000) => {
+    const deadline = Date.now() + timeout;
+    while (!(await locator.count())) {
+      if (Date.now() > deadline) throw new Error(`No apareció ${locator} en ${timeout} ms.`);
+      await page.clock.fastForward(3000);
+      await page.waitForTimeout(100);
+    }
+  };
 
   console.log("\n--- Envío con imagen ---");
   await page.fill("#instruction", "Cambia el h1 y pon este logo");
   await page.setInputFiles("#image", { name: "logo.png", mimeType: "image/png", buffer: png });
-  const sent = page.waitForRequest(request => request.url().endsWith("/api/change"));
+  const sent = page.waitForResponse(response => response.url().endsWith("/api/change"));
   await page.click("#send");
-  const images = JSON.parse((await sent).postData()).images;
+  const accepted = await sent;
+  assert.equal(accepted.status(), 202, "el POST responde enseguida");
+  const acceptedId = (await accepted.json()).id;
+  assert.equal(await page.evaluate(() => localStorage.getItem("agente-cambio-en-curso")), acceptedId, "el id queda para retomarlo");
+  assert.match(await page.textContent("#send"), /^Trabajando…/);
+  const images = JSON.parse(accepted.request().postData()).images;
   assert.equal(images.length, 1);
   assert.equal(images[0].name, "logo.png");
   assert.ok(Buffer.from(images[0].base64, "base64").equals(png), "la imagen viaja tal cual");
 
   // La primera respuesta, sea éxito o error: si falla, se ve el mensaje en vez de esperar al timeout.
   const first = page.locator(".msg.agente, .msg.error, .msg.aviso").first();
-  await first.waitFor({ timeout: 30000 });
+  await until(first);
   assert.equal(await first.getAttribute("class"), "msg agente", await first.textContent());
   const link = page.locator("a.revisar");
   await link.waitFor({ timeout: 5000 });
   const href = await link.getAttribute("href");
   const id = /^\/review\/([^/]+)$/.exec(href)?.[1];
   assert.ok(id, `enlace inesperado: ${href}`);
+  assert.equal(id, acceptedId);
+  assert.equal(await page.evaluate(() => localStorage.getItem("agente-cambio-en-curso")), null, "al terminar se olvida el id");
   const state = JSON.parse(fs.readFileSync(path.join(previewDir, "estado.json"), "utf8"));
   assert.equal(state[id]?.status, "pending");
   console.log("✓ Aparece el enlace a /review/<id> y el id está pendiente en estado.json.");
@@ -144,7 +162,31 @@ async function main() {
   );
   assert.equal(await page.locator("a.revisar").count(), 1, "el error no trae enlace de revisión");
   assert.equal(await page.isEnabled("#send"), true, "el botón vuelve a habilitarse");
+  assert.equal(await page.evaluate(() => localStorage.getItem("agente-cambio-en-curso")), null, "un error inmediato no deja id");
   console.log("✓ El error del servidor (409) se muestra en la página.");
+
+  console.log("\n--- Recarga con un cambio en curso ---");
+  const statePath = path.join(previewDir, "estado.json");
+  const writeEntry = entry => {
+    const all = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    all["retomar-1"] = { instruction: "Cambio largo", updatedAt: new Date().toISOString(), ...entry };
+    fs.writeFileSync(statePath, JSON.stringify(all));
+  };
+  writeEntry({ status: "running" });
+  await page.evaluate(() => localStorage.setItem("agente-cambio-en-curso", "retomar-1"));
+  await page.reload();
+  await page.locator(".msg.aviso", { hasText: "Retomando" }).waitFor({ timeout: 5000 });
+  await page.clock.fastForward(3000);
+  await page.waitForTimeout(300);
+  assert.match(await page.textContent("#send"), /^Trabajando…/, "sigue consultando mientras está en curso");
+  assert.equal(await page.isEnabled("#send"), false);
+  writeEntry({ status: "finished", result: { success: true, applied: true, direct: true, explanation: "Hecho tras recargar.", modifiedFiles: ["index.html"], httpStatus: 200 } });
+  const resumed = page.locator(".msg.agente");
+  await until(resumed);
+  assert.match(await resumed.textContent(), /Hecho tras recargar\./);
+  assert.equal(await page.evaluate(() => localStorage.getItem("agente-cambio-en-curso")), null);
+  assert.equal(await page.isEnabled("#send"), true);
+  console.log("✓ Al recargar retoma el id guardado, muestra \"Trabajando…\" y luego el resultado.");
 }
 
 main()

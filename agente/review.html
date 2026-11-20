@@ -3,78 +3,168 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Revisar cambio</title>
+  <title>Revisar cambio · Codificando Ideas</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
-    header { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: center; padding: .75rem 1rem; border-bottom: 1px solid #d0d7de; }
-    header div { flex: 1; min-width: 14rem; }
-    h1 { font-size: 1rem; margin: 0 0 .25rem; }
-    p { margin: 0; }
-    #status { font-weight: 600; }
-    button { padding: .6rem 1.2rem; border: 0; border-radius: 6px; font-size: 1rem; cursor: pointer; color: #fff; }
-    button:focus-visible { outline: 3px solid #0969da; outline-offset: 2px; }
+    /* Misma paleta que el portal de soporte: verde pino, acento naranja, fondo crema. */
+    :root { --pino: #0e3b3d; --naranja: #f97316; --naranja-hover: #ea580c; --crema: #faf6f2; --gris: #6b7280; --borde: #e5e7eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Manrope", ui-sans-serif, system-ui, sans-serif; background: var(--crema); color: #111827; display: flex; flex-direction: column; min-height: 100vh; }
+    .barra { display: flex; align-items: center; gap: .6rem; padding: .6rem 1rem; background: var(--pino); color: #fff; font-weight: 700; }
+    .barra img { width: 32px; height: 32px; border-radius: 6px; }
+    main { flex: 1; display: grid; grid-template-columns: minmax(16rem, 22rem) 1fr; gap: 1rem; padding: 1rem; }
+    .card { background: #fff; border: 1px solid #f1f0ee; border-radius: 12px; padding: 1rem; box-shadow: 0 1px 2px rgb(0 0 0 / .05); }
+    aside { display: flex; flex-direction: column; gap: 1rem; align-self: start; }
+    h1 { font-size: 1.25rem; font-weight: 800; margin: 0 0 .25rem; }
+    h2 { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--gris); margin: 0 0 .35rem; }
+    p { margin: 0; line-height: 1.5; font-size: .95rem; }
+    #status { font-weight: 700; }
+    #timer { font-size: .85rem; color: var(--gris); margin-top: .35rem; }
+    #timer.poco { color: #dc2626; font-weight: 700; }
+    .acciones { display: flex; flex-direction: column; gap: .5rem; }
+    button { font: inherit; font-weight: 600; font-size: .95rem; padding: .65rem 1rem; border-radius: 8px; border: 0; cursor: pointer; }
+    button:focus-visible { outline: 3px solid var(--naranja); outline-offset: 2px; }
     button:disabled { opacity: .5; cursor: default; }
-    #approve { background: #1a7f37; }
-    #reject { background: #cf222e; }
-    iframe { flex: 1; width: 100%; border: 0; }
-    details { margin-top: .5rem; }
-    #pages button { margin: .25rem .25rem 0 0; padding: .2rem .6rem; font-size: .85rem; background: #0969da; }
-    #timer { font-size: .9rem; color: #57606a; }
-    #timer.poco { color: #cf222e; font-weight: 600; }
-    dialog { border: 1px solid #d0d7de; border-radius: 8px; max-width: 28rem; width: calc(100% - 2rem); }
-    dialog textarea { width: 100%; box-sizing: border-box; min-height: 5rem; font: inherit; padding: .5rem; margin: .5rem 0; }
+    .principal { background: var(--naranja); color: #fff; }
+    .principal:hover:not(:disabled) { background: var(--naranja-hover); }
+    .secundario { background: #fff; color: #374151; border: 1px solid #d1d5db; }
+    .secundario:hover:not(:disabled) { background: #f9fafb; }
+    .peligro { background: #dc2626; color: #fff; }
+    /* Controles de la vista previa: página, antes/después y tamaño de pantalla. */
+    .vista { display: flex; flex-direction: column; gap: .75rem; min-height: 70vh; }
+    .controles { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
+    .grupo { display: inline-flex; background: #f3f4f6; border-radius: 8px; padding: 3px; }
+    .grupo button { background: transparent; color: #374151; padding: .35rem .8rem; font-size: .85rem; border-radius: 6px; }
+    .grupo button[aria-pressed="true"] { background: #fff; color: var(--pino); box-shadow: 0 1px 2px rgb(0 0 0 / .1); }
+    .marco { flex: 1; display: flex; justify-content: center; background: #f3f4f6; border-radius: 10px; padding: .5rem; overflow: auto; }
+    iframe { width: 100%; height: 100%; min-height: 60vh; border: 0; border-radius: 6px; background: #fff; transition: width .2s; }
+    .celular iframe { width: 390px; flex: none; }
+    #modo-aviso { font-size: .85rem; color: var(--gris); }
+    #modo-aviso.original { color: var(--naranja-hover); font-weight: 600; }
+    details { font-size: .8rem; }
+    summary { cursor: pointer; color: var(--gris); }
+    #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f9fafb; border: 1px solid var(--borde); border-radius: 6px; white-space: pre; }
+    dialog { border: 0; border-radius: 12px; max-width: 28rem; width: calc(100% - 2rem); padding: 1.25rem; box-shadow: 0 10px 30px rgb(0 0 0 / .2); }
+    dialog::backdrop { background: rgb(14 59 61 / .45); }
+    dialog textarea { width: 100%; min-height: 5rem; font: inherit; padding: .5rem; margin: .5rem 0 .75rem; border: 1px solid #d1d5db; border-radius: 8px; }
+    dialog textarea:focus { outline: 2px solid var(--naranja); border-color: transparent; }
     dialog menu { display: flex; justify-content: flex-end; gap: .5rem; margin: 0; padding: 0; }
-    #cancel { background: #6e7781; }
-    #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; font-size: .8rem; white-space: pre; }
+    @media (max-width: 760px) {
+      main { grid-template-columns: 1fr; padding: .75rem; }
+      .celular iframe { width: 100%; }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div>
-      <h1>Tu solicitud</h1>
-      <p id="instruction">Cargando…</p>
-      <p id="status" role="status" aria-live="polite"></p>
-      <p id="timer" hidden></p>
-      <p id="pages" hidden></p>
-      <details id="code" hidden>
-        <summary>Ver el código que cambia</summary>
+  <div class="barra"><img src="/logo.png" alt=""> Codificando Ideas</div>
+  <main>
+    <aside>
+      <section class="card">
+        <h1>Revisa tu cambio</h1>
+        <p id="status" role="status" aria-live="polite">Cargando…</p>
+        <p id="timer" hidden></p>
+      </section>
+      <section class="card">
+        <h2>Lo que pediste</h2>
+        <p id="instruction"></p>
+      </section>
+      <section class="card" id="resumen" hidden>
+        <h2>Lo que hicimos</h2>
+        <p id="explanation"></p>
+      </section>
+      <section class="acciones" id="acciones">
+        <button id="approve" class="principal" type="button" disabled>Aceptar y publicar</button>
+        <button id="reject" class="secundario" type="button" disabled>No me gusta, rechazar</button>
+      </section>
+      <!-- Solo llega con la contraseña del equipo: el cliente nunca ve el código. -->
+      <details id="code" class="card" hidden>
+        <summary>Detalle técnico (equipo)</summary>
         <pre id="diff"></pre>
       </details>
-    </div>
-    <button id="approve" type="button" disabled>Aceptar cambio</button>
-    <button id="reject" type="button" disabled>Rechazar</button>
-  </header>
+    </aside>
+
+    <section class="card vista" id="vista" hidden>
+      <div class="controles">
+        <div class="grupo" id="paginas" role="group" aria-label="Página"></div>
+        <div class="grupo" role="group" aria-label="Versión">
+          <button type="button" data-modo="preview" aria-pressed="true">Con el cambio</button>
+          <button type="button" data-modo="original" aria-pressed="false">Como está ahora</button>
+        </div>
+        <div class="grupo" role="group" aria-label="Pantalla">
+          <button type="button" data-pantalla="escritorio" aria-pressed="true">Computadora</button>
+          <button type="button" data-pantalla="celular" aria-pressed="false">Celular</button>
+        </div>
+      </div>
+      <p id="modo-aviso">Estás viendo tu página con el cambio.</p>
+      <div class="marco" id="marco">
+        <iframe id="preview" title="Vista previa del cambio" sandbox="allow-scripts allow-forms"></iframe>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog">
+      <h1>¿Publicar el cambio?</h1>
+      <p>Se verá en tu sitio en cuanto lo aceptes.</p>
+      <menu style="margin-top: 1rem">
+        <button type="button" class="secundario" data-cerrar>Seguir revisando</button>
+        <button id="confirm-approve" type="submit" class="principal">Sí, publicar</button>
+      </menu>
+    </form>
+  </dialog>
+
   <dialog id="reason-dialog">
     <form id="reason-form" method="dialog">
       <label for="reason"><strong>¿Qué no te gustó o qué quieres distinto?</strong></label>
       <textarea id="reason" maxlength="1000" required placeholder="Ej.: el título debe decir “Ofertas de invierno”"></textarea>
       <menu>
-        <button id="cancel" type="button">Cancelar</button>
-        <button id="confirm-reject" type="submit" style="background:#cf222e">Rechazar cambio</button>
+        <button type="button" class="secundario" data-cerrar>Cancelar</button>
+        <button id="confirm-reject" type="submit" class="peligro">Rechazar cambio</button>
       </menu>
     </form>
   </dialog>
-  <iframe id="preview" title="Vista previa del cambio" sandbox="allow-scripts allow-forms"></iframe>
 
   <script>
     const id = location.pathname.split("/")[2];
     const $ = selector => document.querySelector(selector);
     const LABELS = {
-      pending: "Revisa la vista previa y decide.",
-      approved: "Cambio aceptado y publicado.",
+      pending: "Mira cómo queda y decide si lo publicamos.",
+      approved: "¡Listo! El cambio ya está publicado en tu sitio.",
       rejected: "Cambio rechazado. El equipo revisará tu comentario.",
-      expired: "Este cambio caducó sin decidirse y se descartó."
+      expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo desde tu ticket."
     };
     let current = null;
     let timer = null;
+    const view = { page: "", mode: "preview" };
 
-    // Cuenta regresiva hasta que caduca la vista previa; al llegar a cero se muestra como caducada.
+    // "index.html" → "Inicio", "blog/post.html" → "Blog / post": el cliente no piensa en archivos.
+    const pageLabel = file => file === "index.html" ? "Inicio"
+      : file.replace(/\.html$/, "").replace(/\/index$/, "").split("/")
+          .map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(" / ");
+
+    function load() {
+      $("#preview").src = `/${view.mode}/${id}/${encodeURI(view.page)}`;
+      $("#preview").title = view.mode === "original" ? "Tu página como está ahora" : "Vista previa del cambio";
+      $("#modo-aviso").textContent = view.mode === "original"
+        ? "Estás viendo tu página como está publicada ahora (sin el cambio)."
+        : "Estás viendo tu página con el cambio.";
+      $("#modo-aviso").classList.toggle("original", view.mode === "original");
+    }
+
+    // Botones de un grupo con aria-pressed: uno activo a la vez.
+    function press(group, button) {
+      group.querySelectorAll("button").forEach(other => other.setAttribute("aria-pressed", String(other === button)));
+    }
+
     function tick() {
       const left = Date.parse(current.expiresAt) - Date.now();
       if (left <= 0) return show({ ...current, status: "expired", diff: null });
       const min = Math.floor(left / 60000);
       const sec = String(Math.floor(left / 1000) % 60).padStart(2, "0");
-      $("#timer").textContent = `La vista previa caduca en ${min}:${sec}`;
+      $("#timer").textContent = `Tienes ${min}:${sec} para decidir.`;
       $("#timer").classList.toggle("poco", left < 5 * 60000);
     }
 
@@ -85,35 +175,38 @@
 
     function show(change) {
       current = change;
+      const pending = change.status === "pending";
       $("#instruction").textContent = change.instruction;
+      $("#explanation").textContent = change.explanation || "";
+      $("#resumen").hidden = !change.explanation;
       $("#status").textContent = LABELS[change.status] || change.status;
-      if (change.status === "rejected" && change.reason) $("#status").textContent += ` Motivo: ${change.reason}`;
-      setButtons(change.status === "pending");
+      if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
+      setButtons(pending);
+      $("#acciones").hidden = !pending;
 
       clearInterval(timer);
-      $("#timer").hidden = change.status !== "pending" || !change.expiresAt;
+      $("#timer").hidden = !pending || !change.expiresAt;
       if (!$("#timer").hidden) { tick(); timer = setInterval(tick, 1000); }
       $("#code").hidden = !change.diff;
       if (change.diff) $("#diff").textContent = change.diff;
 
-      // Un botón por página cambiada: el cambio puede no estar en index.html.
-      const files = change.modifiedFiles || [];
-      const pages = files.filter(file => file.endsWith(".html"));
-      $("#pages").hidden = change.status !== "pending" || !files.length;
-      $("#pages").replaceChildren("Archivos cambiados: ", ...files.map(file => {
-        if (!file.endsWith(".html")) return `${file} `;
+      if (!pending) return $("#vista")?.remove();
+      $("#vista").hidden = false;
+      if ($("#preview").getAttribute("src")) return;
+
+      // Una pestaña por página cambiada: el cambio puede no estar en la portada.
+      const pages = (change.modifiedFiles || []).filter(file => file.endsWith(".html"));
+      view.page = pages[0] || "";
+      $("#paginas").hidden = pages.length < 2;
+      $("#paginas").replaceChildren(...pages.map((file, index) => {
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = file;
-        button.addEventListener("click", () => { $("#preview").src = `/preview/${id}/${encodeURI(file)}`; });
+        button.textContent = pageLabel(file);
+        button.setAttribute("aria-pressed", String(index === 0));
+        button.addEventListener("click", () => { press($("#paginas"), button); view.page = file; load(); });
         return button;
       }));
-
-      if (change.status === "pending") {
-        if (!$("#preview").getAttribute("src")) $("#preview").src = `/preview/${id}/${encodeURI(pages[0] || "")}`;
-      } else {
-        $("#preview")?.remove();
-      }
+      load();
     }
 
     async function decide(action, reason) {
@@ -127,7 +220,7 @@
           body: JSON.stringify(reason ? { reason } : {})
         });
         const data = await response.json();
-        // Caducó mientras se decidía: se recarga el estado real.
+        // Caducó mientras se decidía: se muestra como caducado.
         if (response.status === 409 && /caduc/.test(data.error)) return show({ ...current, status: "expired", diff: null });
         if (!response.ok) throw new Error(data.error);
         show({ ...current, status: data.status, reason: data.reason, diff: null });
@@ -137,9 +230,21 @@
       }
     }
 
-    $("#approve").addEventListener("click", () => decide("approve"));
+    document.querySelectorAll("[data-modo]").forEach(button => button.addEventListener("click", () => {
+      press(button.parentElement, button);
+      view.mode = button.dataset.modo;
+      load();
+    }));
+    document.querySelectorAll("[data-pantalla]").forEach(button => button.addEventListener("click", () => {
+      press(button.parentElement, button);
+      $("#marco").classList.toggle("celular", button.dataset.pantalla === "celular");
+    }));
+    document.querySelectorAll("[data-cerrar]").forEach(button =>
+      button.addEventListener("click", () => button.closest("dialog").close()));
+
+    $("#approve").addEventListener("click", () => $("#confirm-dialog").showModal());
+    $("#confirm-approve").addEventListener("click", () => decide("approve"));
     $("#reject").addEventListener("click", () => $("#reason-dialog").showModal());
-    $("#cancel").addEventListener("click", () => $("#reason-dialog").close());
     $("#reason-form").addEventListener("submit", event => {
       const reason = $("#reason").value.trim();
       if (!reason) { event.preventDefault(); return $("#reason").focus(); }
@@ -149,11 +254,11 @@
     fetch(`/api/change/${id}`)
       .then(async response => {
         if (response.ok) return show(await response.json());
-        if (response.status === 404) throw new Error("Cambio no encontrado.");
+        if (response.status === 404) throw new Error("No encontramos este cambio. Revisa el enlace de tu ticket.");
         const data = await response.json().catch(() => ({}));
         throw new Error(data.error || `Error ${response.status} al cargar el cambio.`);
       })
-      .catch(error => { $("#instruction").textContent = error.message; });
+      .catch(error => { $("#status").textContent = error.message; $("#acciones").hidden = true; });
   </script>
 </body>
 </html>

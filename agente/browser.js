@@ -161,7 +161,8 @@ async function inspectSite(stage = "before", options = {}) {
                     .slice(0, 250);
             }
 
-            function describeElements(selector, limit = 50) {
+            // box: medidas para verificar "más grande" o "más espacio" (no en enlaces: son muchos y el tope de contexto es chico).
+            function describeElements(selector, limit = 50, box = false) {
                 return Array.from(document.querySelectorAll(selector))
                     .slice(0, limit)
                     .map(element => {
@@ -179,7 +180,8 @@ async function inspectSite(stage = "before", options = {}) {
                             color: hex(style.color),
                             // Lo que Solo editar permite cambiar y no se ve en el texto: destino del enlace e imagen de fondo.
                             href: element.getAttribute("href") ?? undefined,
-                            backgroundImage: style.backgroundImage === "none" ? undefined : relative(style.backgroundImage)
+                            backgroundImage: style.backgroundImage === "none" ? undefined : relative(style.backgroundImage),
+                            ...(box && { fontSize: style.fontSize, margin: style.margin, padding: style.padding, width: Math.round(element.getBoundingClientRect().width) })
                         };
                     });
             }
@@ -189,7 +191,9 @@ async function inspectSite(stage = "before", options = {}) {
             ).map(element => ({
                 tag: element.tagName.toLowerCase(),
                 text: getText(element),
-                color: hex(getComputedStyle(element).color)
+                color: hex(getComputedStyle(element).color),
+                fontSize: getComputedStyle(element).fontSize,
+                margin: getComputedStyle(element).margin
             }));
 
             const images = Array.from(
@@ -236,13 +240,13 @@ async function inspectSite(stage = "before", options = {}) {
                 headings,
 
                 buttons: describeElements(
-                    "button, [role='button']"
+                    "button, [role='button']", 50, true
                 ),
 
                 links: describeElements("a"),
 
                 sections: describeElements(
-                    "main, section, header, footer, nav"
+                    "main, section, header, footer, nav", 50, true
                 ),
 
                 images,
@@ -334,6 +338,18 @@ async function inspectSite(stage = "before", options = {}) {
                         .filter(attr => node.hasAttribute(attr)).map(attr => absolute(node.getAttribute(attr)))]
                     .filter(value => value && value !== "none").join(" ")).filter(Boolean)].join("|")];
         })));
+
+        // Un margen o ancho de más se nota primero como scroll horizontal; en celular (375 px) es donde más se rompe.
+        const overflows = () => page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
+        const overflow = { desktop: await overflows() };
+        // Sin <meta name=viewport> el celular dibuja la página a 980 px: medirla a 375 daría falsos desbordes.
+        if (await page.evaluate(() => !!document.querySelector('meta[name="viewport"]'))) {
+            // Lo que cargue o falle al pasar a celular (fondos de @media, handlers de resize) compite con page.close: no se registra.
+            page.removeAllListeners();
+            await page.setViewportSize({ width: 375, height: 800 });
+            overflow.mobile = await overflows();
+        }
+        snapshot.overflow = overflow;
 
         await page.close();
         return { snapshot, browserErrors, failedRequests, shared };

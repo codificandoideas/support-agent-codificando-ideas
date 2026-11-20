@@ -59,8 +59,9 @@ async function inProcessChecks() {
   // Vista previa pendiente escrita a mano (sin git): servePreview solo mira estado.json y la carpeta.
   const id = "abc-123";
   fs.mkdirSync(path.join(previewDir, id), { recursive: true });
-  const target = path.join(previewDir, id, "index.html");
-  fs.writeFileSync(target, html("Vista previa"));
+  // .png: el HTML y el CSS se leen enteros (reescriben rutas "/"); el resto va por stream.
+  const target = path.join(previewDir, id, "foto.png");
+  fs.writeFileSync(target, "png");
   fs.writeFileSync(path.join(previewDir, "estado.json"),
     JSON.stringify({ [id]: { status: "pending", updatedAt: new Date().toISOString() } }));
 
@@ -69,14 +70,14 @@ async function inProcessChecks() {
   const originalCreateReadStream = fs.createReadStream;
   let streamOpened = false;
   fs.createReadStream = (file, ...args) => {
-    if (file === fs.realpathSync(path.dirname(target)) + "/index.html") {
+    if (file === fs.realpathSync(path.dirname(target)) + "/foto.png") {
       fs.rmSync(file);
       streamOpened = true;
     }
     return originalCreateReadStream(file, ...args);
   };
   try {
-    const broken = await request(port, "GET", `/preview/${id}/`);
+    const broken = await request(port, "GET", `/preview/${id}/foto.png`);
     assert.ok(streamOpened, "la prueba debe pasar por createReadStream");
     assert.equal(broken.status, 500);
   } finally {
