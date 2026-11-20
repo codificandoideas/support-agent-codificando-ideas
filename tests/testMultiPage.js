@@ -283,11 +283,11 @@ const edit = (file, from, to) => {
     scenario = { plan: [{ file: "pages/relleno-3.html", content: "<p>inventado</p>" }] };
     const repairsBefore = prompts.repair.length;
     result = await handleChange("En la página de contacto cambia el horario");
-    // Un plan inválido no aborta: se pide una reparación con el error y, si sigue mal, se responde sin tocar el sitio.
+    // Un plan inválido no aborta: se pide una reparación con el error (y un reintento) y, si sigue mal, se responde sin tocar el sitio.
     assert.equal(result.applied, false);
     assert.match(result.message, /Ruta no permitida.*relleno-3\.html/);
     assert.match(prompts.repair.at(-1), /Ruta no permitida/);
-    assert.equal(prompts.repair.length, repairsBefore + 1);
+    assert.equal(prompts.repair.length, repairsBefore + 2);
     assert.deepEqual(readAll(siteDir), before);
     console.log("✓ Un archivo que no se mandó al modelo se repara o se rechaza sin tocar el sitio.");
 
