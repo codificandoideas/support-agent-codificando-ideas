@@ -11,7 +11,8 @@ const NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT) || 4096;
 const OLLAMA_TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS) || 5 * 60 * 1000;
 const TIMEOUT_MINUTES = OLLAMA_TIMEOUT_MS / 60000;
 const SHARED_SECTIONS = ["header", "nav", "footer"];
-// Tope de caracteres para lo que se manda de la inspección (num_ctx recorta en silencio lo que sobra).
+// Tope único del mensaje al verificador (instrucción + contenido + inspección): num_ctx recorta en silencio lo que sobra
+// y 60000 caracteres (~15-20k tokens) caben en NUM_CTX junto al system y NUM_PREDICT.
 const MAX_INSPECTION_CHARS = 60000;
 // performChange agrega esta pista a la instrucción; no es parte del pedido del cliente.
 const IMAGE_HINT = "\n\nImagen nueva subida por el cliente";
@@ -63,13 +64,14 @@ const pageName = file => normalize(file.split("/").pop().replace(/\.html?$/i, ""
 const EVERYWHERE = /todas las p[aá]ginas|todo el sitio|cada p[aá]gina/i;
 // Pedido explícito sobre una sola página: "en servicios.html", "solo en contacto", "la página de contacto".
 // "solo" suelto no cuenta: "cambia solo el color del botón" sigue revisando y propagando header/nav/footer.
+// Un archivo o página como destino de enlace ("lleva a contacto.html", "apunta a la página de contacto") tampoco.
 function singlePageRequest(instruction, pages) {
     const request = normalize(clientRequest(instruction));
     if (EVERYWHERE.test(request)) return false;
-    if (/\.html?\b/.test(request)) return true;
+    if (/(?:^|[\s(])en (?:la pagina |el archivo )?["']?\/?[\w./-]+\.html?\b/.test(request)) return true;
     const names = new Set(pages.map(pageName));
     if (names.has("index")) ["inicio", "principal", "home"].forEach(name => names.add(name));
-    return [...request.matchAll(/pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)]
+    return [...request.matchAll(/(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)]
         .some(match => names.has(match[1]));
 }
 
@@ -79,12 +81,34 @@ function fitList(items, budget) {
     let size = 0;
     for (const item of items) {
         const length = JSON.stringify(item).length;
-        if (kept.length && size + length > budget) break;
+        if (size + length > budget) break;
         kept.push(item);
         size += length;
     }
     return kept;
 }
+
+// Recorta una página para que su JSON quepa en chars: listas cada vez más cortas y bodyText con lo que sobre.
+function shrink(page, chars) {
+    if (!page?.snapshot) return page;
+    for (let n = 50; n > 0; n = Math.floor(n / 2)) {
+        // Los textos sueltos de las listas (errores de consola, jsonLd) también se acortan: uno enorme no debe dejar solo el título.
+        const cut = value => Array.isArray(value) ? value.slice(0, n).map(item => typeof item === "string" ? item.slice(0, 500) : item) : value;
+        const snapshot = Object.fromEntries(Object.entries(page.snapshot).map(([key, value]) => [key, key === "bodyText" ? "" : cut(value)]));
+        const small = { ...page, browserErrors: cut(page.browserErrors), failedRequests: cut(page.failedRequests), snapshot };
+        let over = JSON.stringify(small).length - chars;
+        if (over > 0) continue;
+        snapshot.bodyText = String(page.snapshot.bodyText || "").slice(0, -over);
+        // Comillas y saltos de línea ocupan 2 caracteres en el JSON: se recorta hasta que quepa.
+        while ((over = JSON.stringify(small).length - chars) > 0) snapshot.bodyText = snapshot.bodyText.slice(0, -over);
+        return small;
+    }
+    return { snapshot: { title: page.snapshot.title } };
+}
+
+// Lo propio del sitio (file://) que no carga; lo externo (CDN, fuentes, analytics) falla con la red y no es del sitio.
+// shortcut: un absoluto al dominio publicado (canonical) cuenta como externo; pasar ese host desde browser.js si da falsos aprobados.
+const ownFailure = request => request.error !== "Enlace a una página que no existe" && /^file:/i.test(request.url);
 
 // Inspecciones de una sola página (sin "pages") se tratan como index.html.
 const pagesOf = inspection => inspection.pages || {
@@ -176,18 +200,30 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
         browserErrors: after[file].browserErrors,
         failedRequests: after[file].failedRequests
     }));
-    // Completas solo las que caben; el resto de las cambiadas va resumido (cada página va ANTES y DESPUÉS: mitad del tope).
-    const full = new Set(fitList(detailed.map(file => [after[file], before[file]]), MAX_INSPECTION_CHARS / 2)
-        .map((_, i) => detailed[i]));
-    const summary = page => page?.snapshot
-        ? { title: page.snapshot.title, headings: page.snapshot.headings, sections: page.snapshot.sections, browserErrors: page.browserErrors }
-        : page;
-    const pick = pages => Object.fromEntries(detailed.map(file => {
-        const { shared, ...page } = pages[file] || {};
+    const forModel = page => {
+        const { shared, ...rest } = page || {};
         // Los campos de medida de <img> son para imageIssues; al modelo solo le van alt/src/current/visible.
-        if (page.snapshot?.images) page.snapshot = { ...page.snapshot, images: page.snapshot.images.map(({ alt, src, current, visible }) => ({ alt, src, current, visible })) };
-        return [file, full.has(file) ? page : summary(page)];
-    }));
+        if (rest.snapshot?.images) rest.snapshot = { ...rest.snapshot, images: rest.snapshot.images.map(({ alt, src, current, visible }) => ({ alt, src, current, visible })) };
+        return rest;
+    };
+    const summary = page => page?.snapshot
+        ? { title: page.snapshot.title, headings: page.snapshot.headings, sections: (page.snapshot.sections || []).map(({ tag, text }) => ({ tag, text })), browserErrors: page.browserErrors }
+        : page;
+    // Todo va bajo un solo tope, por prioridad: cambiadas completas (ANTES y DESPUÉS) -> cambiadas resumidas -> otras páginas.
+    // Las que no caben solo se nombran (ya van en PÁGINAS MODIFICADAS); si ni la primera cabe completa, va recortada.
+    // La lista de PÁGINAS MODIFICADAS (con tope) y la segunda clave de cada página (va en ANTES y en DESPUÉS) también cuentan.
+    const listed = fitList(changedPages, MAX_INSPECTION_CHARS / 12);
+    const modifiedList = listed.join(", ") + (listed.length < changedPages.length ? ` y ${changedPages.length - listed.length} más` : "");
+    let budget = MAX_INSPECTION_CHARS - instruction.length - clientContent.length - modifiedList.length -
+        detailed.reduce((total, file) => total + file.length + 4, 0);
+    const pairs = detailed.map(file => [file, forModel(before[file]), forModel(after[file])]);
+    const full = fitList(pairs, budget);
+    if (!full.length) full.push([detailed[0], ...pairs[0].slice(1).map(page => shrink(page, (budget - detailed[0].length) / 2 - 10))]);
+    budget -= JSON.stringify(full).length;
+    const summarized = fitList(pairs.slice(full.length).map(([file, ...pages]) => [file, ...pages.map(summary)]), budget);
+    budget -= JSON.stringify(summarized).length;
+    const shown = [...full, ...summarized];
+    const pick = side => Object.fromEntries(shown.map(([file, ...pages]) => [file, pages[side]]));
 
     // Regla determinista: se calcula antes del modelo y se aplica diga lo que diga.
     const brokenImages = [...imageIssues(before, after), ...overflowIssues(before, after),
@@ -235,10 +271,10 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
                     `SOLICITUD ORIGINAL:\n${instruction}\n\n` +
                     (clientContent && `${clientContent}Marca como problema cualquier texto nuevo que contradiga el CONTENIDO OFICIAL DEL CLIENTE.\n\n`) +
                     // Solo se verifica tras aplicar cambios: si el DOM medido no cambió, el cambio está en algo que la inspección no mide.
-                    `PÁGINAS MODIFICADAS: ${changedPages.join(", ") || "ninguna visible en la inspección (los archivos sí cambiaron; no lo cuentes como problema solo por eso)"}\n\n` +
-                    `INSPECCIÓN ANTES:\n${JSON.stringify(pick(before))}\n\n` +
-                    `INSPECCIÓN DESPUÉS:\n${JSON.stringify(pick(after))}` +
-                    (unchanged.length ? `\n\nOTRAS PÁGINAS:\n${JSON.stringify(fitList(unchanged, MAX_INSPECTION_CHARS / 4))}` : "")
+                    `PÁGINAS MODIFICADAS: ${modifiedList || "ninguna visible en la inspección (los archivos sí cambiaron; no lo cuentes como problema solo por eso)"}\n\n` +
+                    `INSPECCIÓN ANTES:\n${JSON.stringify(pick(0))}\n\n` +
+                    `INSPECCIÓN DESPUÉS:\n${JSON.stringify(pick(1))}` +
+                    (unchanged.length ? `\n\nOTRAS PÁGINAS:\n${JSON.stringify(fitList(unchanged, budget))}` : "")
             }
         ]);
 
@@ -262,9 +298,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
         // Por página: un fallo que ya existía en otra página no tapa uno nuevo.
         const failedBefore = new Set((beforeInspection.failedRequests || []).map(request => `${request.page}|${request.url}`));
         for (const request of afterInspection.failedRequests || []) {
-            // Las páginas se abren con file://: lo externo (CDN, fuentes, analytics) falla con la red y no es del cambio.
-            // shortcut: un absoluto al dominio publicado (canonical) cuenta como externo; pasar ese host desde browser.js si da falsos aprobados.
-            const ownSite = request.error === "Enlace a una página que no existe" || /^file:/i.test(request.url);
+            const ownSite = request.error === "Enlace a una página que no existe" || ownFailure(request);
             if (!ownSite) console.warn(`Recurso externo que no cargó (no bloquea): ${request.url}`);
             else if (!failedBefore.has(`${request.page}|${request.url}`)) {
                 result.approved = false;
@@ -306,13 +340,19 @@ async function verifyCurrentState(instruction, inspection, clientContent = "") {
     const pages = pagesOf(inspection);
     const named = Object.keys(pages).filter(file => clientRequest(instruction).toLowerCase().includes(file.toLowerCase()));
     const relevant = named.length ? named : Object.keys(pages).slice(0, 1);
-    // Las relevantes completas; las demás resumidas mientras quepan en el tope.
+    // Un solo tope para todo el mensaje (ver MAX_INSPECTION_CHARS): relevantes completas -> las demás resumidas mientras quepan.
+    let budget = MAX_INSPECTION_CHARS - instruction.length - clientContent.length;
     const entries = Object.entries(pages).map(([file, { shared, ...page }]) => [file, relevant.includes(file) || !page.snapshot
         ? page
         : { title: page.snapshot.title, headings: page.snapshot.headings, bodyText: page.snapshot.bodyText.slice(0, 1500) }]);
+    const relevantEntries = entries.filter(([file]) => relevant.includes(file));
+    let shownRelevant = fitList(relevantEntries, budget);
+    // Si no caben todas completas, cada relevante va recortada a su parte del tope.
+    if (shownRelevant.length < relevantEntries.length) shownRelevant = relevantEntries.map(([file, page]) => [file, shrink(page, budget / relevantEntries.length - file.length - 10)]);
+    budget -= JSON.stringify(shownRelevant).length;
     const state = Object.fromEntries([
-        ...entries.filter(([file]) => relevant.includes(file)),
-        ...fitList(entries.filter(([file]) => !relevant.includes(file)), MAX_INSPECTION_CHARS / 2)
+        ...shownRelevant,
+        ...fitList(entries.filter(([file]) => !relevant.includes(file)), budget)
     ]);
 
     try {
@@ -330,7 +370,7 @@ REGLAS:
 - Si el resultado solicitado ya existe y está correctamente aplicado, aprueba.
 - Si falta algún requisito importante, rechaza.
 - No confundas una explicación con una modificación real.
-- Si hay errores del navegador o falló la inspección, no apruebes.
+- Si la inspección falló o la parte del sitio que pide la solicitud da error en el navegador, no apruebes.
 - No inventes información.
 
 Devuelve exclusivamente JSON:
@@ -368,17 +408,18 @@ Devuelve exclusivamente JSON:
             throw new Error("La respuesta del verificador es inválida.");
         }
 
-        // Los errores reales del navegador tienen prioridad, pero solo los de las páginas de la solicitud.
-        if (
-            inspection.success !== true ||
-            // Un enlace roto que ya existía es contenido del sitio, no un fallo del navegador.
-            relevant.some(file => pages[file].browserErrors?.length > 0 ||
-                pages[file].failedRequests?.some(request => request.error !== "Enlace a una página que no existe"))
-        ) {
+        // Mismo criterio que verifyChange: bloquea la inspección fallida (o una página de la solicitud que no cargó) y un recurso
+        // propio que no carga; un enlace roto que ya existía es contenido del sitio. Lo externo y la consola solo los ve el modelo.
+        const failed = relevant.flatMap(file => pages[file].failedRequests || []);
+        failed.filter(request => request.error !== "Enlace a una página que no existe" && !ownFailure(request))
+            .forEach(request => console.warn(`Recurso externo que no cargó (no bloquea): ${request.url}`));
+        if (inspection.success !== true || relevant.some(file => !pages[file].snapshot)) {
             result.approved = false;
-            result.issues.push(
-                "La inspección detectó errores del navegador o solicitudes fallidas."
-            );
+            result.issues.push("La inspección del sitio falló.");
+        }
+        for (const request of failed.filter(ownFailure)) {
+            result.approved = false;
+            result.issues.push(`No carga en el navegador: ${request.url}. Revisa la ruta (es relativa al archivo que la usa).`);
         }
 
         return result;
@@ -402,6 +443,7 @@ module.exports = {
     chatOllama,
     TIMEOUT_MINUTES,
     NUM_PREDICT,
-    IMAGE_HINT
+    IMAGE_HINT,
+    MAX_INSPECTION_CHARS
 };
 
