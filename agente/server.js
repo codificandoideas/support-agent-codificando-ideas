@@ -964,7 +964,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
         issues.push(`${file}: la ruta "${ref}" empieza con "/"; usa una ruta relativa al archivo (assets/uploads/x.png, o ../assets/uploads/x.png desde una subcarpeta).`);
       } else if (!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(ref) &&
         path.posix.normalize(path.posix.join(path.posix.dirname(refBase(file)), ref.split(/[?#]/)[0])).startsWith("../")) {
-        // new URL recorta el ".." sobrante en la raíz, pero el navegador (file://) sale del sitio.
+        // new URL recorta el ".." sobrante en la raíz, pero publicado en una subcarpeta el navegador sale del sitio.
         issues.push(`${file}: la ruta "${ref}" sale de la carpeta del sitio; desde ${refBase(file)} escribe la ruta relativa a ese archivo (p. ej. assets/uploads/x.png en una página de la raíz).`);
       } else if (!isKnown(resolveImage(refBase(file), ref))) {
         issues.push(`${file}: la imagen "${resolveImage(refBase(file), ref)}" no es del sitio ni la subió el cliente (las rutas son relativas al archivo). No inventes rutas: si repites un bloque sin imagen nueva, deja la del bloque copiado.`);

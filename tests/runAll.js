@@ -31,7 +31,8 @@ const tests = [
   "tests/testBrowserRobustness.js",
   "tests/testOllamaTimeout.js",
   "tests/testAsyncChange.js",
-  "tests/testVerifierBudget.js"
+  "tests/testVerifierBudget.js",
+  "tests/testHttpInspection.js"
 ];
 
 let passed = 0;

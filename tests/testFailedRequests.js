@@ -19,7 +19,8 @@ global.fetch = async (url, options) => {
 
 const { verifyChange } = require("../agente/changeVerifier");
 
-const base = "file:///sitio/";
+const { SITE_ORIGIN } = require("../agente/browser");
+const base = SITE_ORIGIN + "/";
 const snapshot = (title, img) => ({ title, headings: [{ tag: "h1", text: title }], sections: [], bodyText: title, images: [img] });
 const page = (title, img, failedRequests = []) => ({ snapshot: snapshot(title, img), browserErrors: [], failedRequests, shared: {} });
 // Misma forma que inspectSite en browser.js: pages + snapshot de la primera + failedRequests con page.
@@ -30,7 +31,7 @@ const inspection = pages => ({
   browserErrors: [],
   failedRequests: Object.entries(pages).flatMap(([file, p]) => p.failedRequests.map(request => ({ ...request, page: file })))
 });
-const missing = file => ({ url: base + file, error: "net::ERR_FILE_NOT_FOUND" });
+const missing = file => ({ url: base + file, status: 404 });
 
 async function main() {
   // 1. Recurso nuevo que no carga.

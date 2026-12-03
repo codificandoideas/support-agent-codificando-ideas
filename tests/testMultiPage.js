@@ -102,7 +102,7 @@ const edit = (file, from, to) => {
     assert.equal(result.applied, true, JSON.stringify(result.verification));
     assert.deepEqual(result.modifiedFiles, ["blog/post.html"]);
     assert.match(prompts.verify[0], /PÁGINAS MODIFICADAS: blog\/post\.html\n/);
-    assert.doesNotMatch(prompts.verify[0], /no existe|ERR_FILE_NOT_FOUND/, "../css y los enlaces ../ del blog deben resolver");
+    assert.doesNotMatch(prompts.verify[0], /no existe|ERR_FILE_NOT_FOUND|"status":404|Failed to load resource/, "../css y los enlaces ../ del blog deben resolver");
     console.log("✓ blog/post.html (rutas ../) se inspecciona sin falsos errores.");
 
     console.log("\n--- Cambio en todas las páginas (footer repetido) ---");

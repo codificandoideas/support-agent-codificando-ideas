@@ -16,6 +16,7 @@ global.fetch = async (url, options) => {
 };
 
 const { verifyChange, verifyCurrentState, singlePageRequest, MAX_INSPECTION_CHARS } = require("../agente/changeVerifier");
+const { SITE_ORIGIN } = require("../agente/browser");
 const LIMIT = MAX_INSPECTION_CHARS + 2000; // + texto fijo del mensaje
 
 const element = (tag, text) => ({ tag, id: null, className: "x", text, visible: true, background: "#ffffff", color: "#000000", fontSize: "16px", margin: "0px", padding: "0px", width: 1200 });
@@ -100,7 +101,7 @@ async function main() {
   let result = await verifyCurrentState("Revisa el título en index.html",
     inspection({ "index.html": page("Inicio", "Contacto", 100, [external], ["Uncaught ReferenceError: gtag is not defined"]) }));
   assert.equal(result.approved, true, result.issues.join(" | "));
-  const own = { url: "file:///sitio/img/logo.png", error: "net::ERR_FILE_NOT_FOUND" };
+  const own = { url: SITE_ORIGIN + "/img/logo.png", status: 404 };
   result = await verifyCurrentState("Revisa el título en index.html", inspection({ "index.html": page("Inicio", "Contacto", 100, [own]) }));
   assert.equal(result.approved, false);
   assert.ok(result.issues.some(issue => issue.includes(own.url)), result.issues.join(" | "));

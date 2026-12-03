@@ -1,4 +1,4 @@
-// Rutas que empiezan con "/": inspección (file://), vista previa y validador.
+// Rutas que empiezan con "/": inspección (https interceptado), vista previa y validador.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");

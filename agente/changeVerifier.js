@@ -1,3 +1,4 @@
+const { SITE_ORIGIN } = require("./browser");
 
 const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
 const OLLAMA_URL =
@@ -106,9 +107,9 @@ function shrink(page, chars) {
     return { snapshot: { title: page.snapshot.title } };
 }
 
-// Lo propio del sitio (file://) que no carga; lo externo (CDN, fuentes, analytics) falla con la red y no es del sitio.
+// Lo propio del sitio que no carga; lo externo (CDN, fuentes, analytics) falla con la red y no es del sitio.
 // shortcut: un absoluto al dominio publicado (canonical) cuenta como externo; pasar ese host desde browser.js si da falsos aprobados.
-const ownFailure = request => request.error !== "Enlace a una página que no existe" && /^file:/i.test(request.url);
+const ownFailure = request => request.error !== "Enlace a una página que no existe" && String(request.url || "").startsWith(SITE_ORIGIN + "/");
 
 // Inspecciones de una sola página (sin "pages") se tratan como index.html.
 const pagesOf = inspection => inspection.pages || {

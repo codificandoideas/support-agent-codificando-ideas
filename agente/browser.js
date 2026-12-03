@@ -2,9 +2,14 @@
 const { chromium } = require("playwright");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pathToFileURL, fileURLToPath } = require("node:url");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
+// Origen fijo e inexistente (.invalid nunca resuelve): fetch/XHR del sitio funcionan (file:// los bloquea) y las URLs
+// absolutas son iguales en "before" y en cada intento, así que la firma de header/nav/footer se puede comparar.
+// https y no http: con http no hay contexto seguro (crypto.randomUUID, crypto.subtle...) y el sitio publicado sí lo tiene.
+const SITE_ORIGIN = "https://sitio.invalid";
+// shortcut: route.fulfill no transmite por partes; los archivos más grandes (videos) se sirven vacíos. Un servidor local real si hay que inspeccionarlos.
+const MAX_FULFILL_BYTES = 20 * 1024 * 1024;
 
 const SITE_DIR = path.resolve(
     process.env.AGENT_SITE_DIR || path.join(ROOT_DIR, "sitio")
@@ -99,22 +104,30 @@ async function inspectSite(stage = "before", options = {}) {
             }
         }));
 
-        // Bajo file:// "/css/x.css" apunta a la raíz del disco: se sirve desde la raíz del sitio, como en el hosting.
-        await page.route(url => url.protocol === "file:", async route => {
+        // Todo SITE_ORIGIN se sirve desde siteDir, como en el hosting; lo externo (CDN, fuentes) sigue a la red.
+        // Nunca route.continue(): sitio.invalid no resuelve. El pathname llega codificado ("/..%2f..%2fetc/passwd"):
+        // se decodifica antes de comprobar que no sale de siteDir.
+        await page.route(url => url.origin === SITE_ORIGIN, async route => {
             try {
-                // "%E0%A4%A" (mal codificada) hace lanzar a decodeURIComponent: cae al catch y sigue como petición normal.
-                const target = path.join(siteDir, decodeURIComponent(new URL(route.request().url()).pathname));
-                const asked = fileURLToPath(route.request().url());
-                return await (!asked.startsWith(siteDir + path.sep) && target.startsWith(siteDir + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()
-                    ? route.fulfill({ path: target })
-                    : route.continue());
+                // "%E0%A4%A" (mal codificada) hace lanzar a decodeURIComponent: cae al catch y da 404.
+                let target = path.join(siteDir, decodeURIComponent(new URL(route.request().url()).pathname));
+                // Una carpeta ("blog/") sirve su index.html, como en el hosting.
+                if (fs.existsSync(target) && fs.statSync(target).isDirectory()) target = path.join(target, "index.html");
+                // realpath: un enlace simbólico dentro del sitio no puede servir archivos de fuera (fetch los leería).
+                const real = fs.existsSync(target) ? fs.realpathSync(target) : "";
+                const stat = real.startsWith(fs.realpathSync(siteDir) + path.sep) && fs.statSync(real);
+                if (!stat || !stat.isFile()) return await route.fulfill({ status: 404 });
+                if (stat.size > MAX_FULFILL_BYTES) return await route.fulfill({ status: 200, body: "" });
+                // Sin charset en la respuesta Chromium lee el HTML como windows-1252; file:// lo detectaba como UTF-8.
+                const html = /\.html?$/i.test(real) && !/<meta[^>]+charset/i.test(fs.readFileSync(real, "latin1").slice(0, 2048));
+                return await route.fulfill({ path: real, ...(html && { contentType: "text/html; charset=utf-8" }) });
             } catch {
-                // Si tampoco se puede continuar (página ya cerrada), no queda nada que hacer con esa petición.
-                await route.continue().catch(() => {});
+                // Si tampoco se puede responder (página ya cerrada), no queda nada que hacer con esa petición.
+                await route.fulfill({ status: 404 }).catch(() => {});
             }
         });
 
-        const siteURL = pathToFileURL(path.join(siteDir, file)).href;
+        const siteURL = SITE_ORIGIN + "/" + file.split("/").map(encodeURIComponent).join("/");
 
         await page.goto(siteURL, {
             waitUntil: "load",
@@ -150,9 +163,9 @@ async function inspectSite(stage = "before", options = {}) {
                     : color;
             }
 
-            // Rutas de la página relativas a su carpeta: file:///home/.../sitio/img/a.png → img/a.png.
+            // Rutas de la página relativas a su carpeta: https://sitio.invalid/blog/img/a.png → img/a.png (otras propias quedan "/x").
             const base = location.href.replace(/[^/]*$/, "");
-            const relative = url => url && url.split(base).join("").split("file:///").join("/");
+            const relative = url => url && url.split(base).join("").split(location.origin).join("");
 
             function getText(element) {
                 return (element.innerText || element.textContent || "")
@@ -280,7 +293,7 @@ async function inspectSite(stage = "before", options = {}) {
         });
 
         // Playwright no sigue los <a>: un enlace a una página del sitio que no existe se detecta aquí.
-        // Relativos y desde la raíz (file:), y absolutos al dominio propio del sitio (canonical u og:url).
+        // Relativos y desde la raíz (SITE_ORIGIN), y absolutos al dominio propio del sitio (canonical u og:url).
         const { links: allLinks, own } = await page.evaluate(() => ({
             links: Array.from(document.querySelectorAll("a[href]"), link => link.href),
             own: [document.querySelector("link[rel~=canonical]")?.href, document.querySelector("meta[property='og:url']")?.content]
@@ -307,17 +320,16 @@ async function inspectSite(stage = "before", options = {}) {
                 const root = roots.find(root => root.host === host(href) && decoded.startsWith(root.base));
                 if (root) {
                     target = path.join(siteDir, decoded.slice(root.base.length) || "/");
-                } else if (/^https?:$/.test(url.protocol)) {
-                    continue;
+                } else if (url.origin === SITE_ORIGIN) {
+                    target = path.join(siteDir, decoded);
                 } else {
-                    // "//dominio/x" bajo file:// trae host y un % mal formado lanza: no son páginas del sitio.
-                    if (url.protocol !== "file:" || url.host) continue;
-                    target = fileURLToPath(href.replace(/[?#].*$/, ""));
+                    // Otro dominio, mailto:, tel:...: no son páginas del sitio. Un % mal formado lanza y se salta igual.
+                    continue;
                 }
             } catch {
                 continue;
             }
-            // "/contacto.html" bajo file:// apunta a la raíz del disco: se busca en la raíz del sitio.
+            // Un ".." de más (codificado como %2f) puede sacar la ruta de siteDir: se busca dentro del sitio.
             if (!target.startsWith(siteDir + path.sep)) target = path.join(siteDir, target);
             const isFile = file => fs.existsSync(file) && fs.statSync(file).isFile();
             // Una carpeta ("blog/") sirve su index.html (o blog.html con URLs limpias). "/contacto" sin extensión puede ser una ruta del servidor: no se revisa.
@@ -385,7 +397,7 @@ async function inspectSite(stage = "before", options = {}) {
     }
 }
 
-module.exports = { inspectSite };
+module.exports = { inspectSite, SITE_ORIGIN };
 
 if (require.main === module) {
     const stage = process.argv[2] || "before";
