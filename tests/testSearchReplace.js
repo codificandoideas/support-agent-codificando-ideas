@@ -46,6 +46,7 @@ global.fetch = async (_url, options) => {
   if (system.includes("Corrige una propuesta de cambios web")) {
     calls.repairSystem = system;
     calls.repairIssues = JSON.parse(/PROBLEMAS DETECTADOS:\n(.*)$/s.exec(user)[1]);
+    calls.repairProposal = JSON.parse(/PROPUESTA INCOMPLETA:\n(.*?)\n\nPROBLEMAS DETECTADOS/s.exec(user)[1]);
     calls.repairs = (calls.repairs || 0) + 1;
     return plan(Array.isArray(scenario.repair?.[0]) ? scenario.repair[calls.repairs - 1] : scenario.repair);
   }
@@ -144,6 +145,13 @@ const goodEdit = [{ file: "index.html", edits: [{ find: TITLE, replace: NEW_TITL
     assert.equal(readIndex(), smallHTML.replace(TITLE, NEW_TITLE));
     console.log("✓ (g) primera reparación con find malo → un reintento.");
 
+    // (h) un find falla pero el otro edit es bueno: la reparación recibe el plan crudo con el edit bueno, no [].
+    result = await run(smallHTML, [{ file: "index.html", edits: [{ find: TITLE, replace: NEW_TITLE }, { find: "<h1>no existe</h1>", replace: "x" }] }], goodEdit);
+    assert.equal(result.success, true, result.message);
+    assert.ok(calls.repairProposal.some(change => change.edits?.some(edit => edit.find === TITLE && edit.replace === NEW_TITLE)), JSON.stringify(calls.repairProposal));
+    assert.equal(readIndex(), smallHTML.replace(TITLE, NEW_TITLE));
+    console.log("✓ (h) find fallido → la reparación conserva el edit bueno.");
+
     // Detalles de applyEdits vía validateChanges: solapes, "$" literal, edits gana a content, nada se aplica si uno falla.
     const files = { "index.html": smallHTML };
     assert.throws(() => validateChanges({ changes: [{ file: "index.html", edits: [
@@ -163,6 +171,19 @@ const goodEdit = [{ file: "index.html", edits: [{ find: TITLE, replace: NEW_TITL
     // Las validaciones de ruta siguen antes de aplicar edits.
     assert.throws(() => validateChanges({ changes: [{ file: "../fuera.html", edits: [{ find: "a", replace: "b" }] }] }, files));
     assert.throws(() => validateChanges({ changes: [{ file: "nuevo.html", edits: [{ find: "a", replace: "b" }] }] }, files));
+    // CRLF: un find de varias líneas con \n calza y el reemplazo conserva \r\n.
+    const crlf = { "index.html": "<main>\r\n  <h1>A</h1>\r\n  <p>B</p>\r\n</main>\r\n" };
+    const [crlfOut] = validateChanges({ changes: [{ file: "index.html", edits: [{ find: "<h1>A</h1>\n  <p>B</p>", replace: "<h1>C</h1>\n  <p>D</p>" }] }] }, crlf);
+    assert.ok(crlfOut.content.includes("<h1>C</h1>\r\n  <p>D</p>") && !/[^\r]\n/.test(crlfOut.content), JSON.stringify(crlfOut.content));
+    assert.throws(() => validateChanges({ changes: [{ file: "index.html", edits: [{ find: "<p>B</p>\n", replace: "x" }] }] },
+      { "index.html": "<p>B</p>\r\n<p>B</p>\r\n" }), /más de una vez/);
+    // Mismo archivo en dos entradas con edits: se unen; si se repite el find falla; con content sigue siendo duplicado.
+    const footerEdit = { find: "<p>© 2026 Mi Empresa</p>", replace: "<p>© 2026 Mi Empresa S.A.</p>" };
+    const merged = validateChanges({ changes: [{ file: "index.html", edits: [{ find: TITLE, replace: NEW_TITLE }] }, { file: "index.html", edits: [footerEdit] }] }, files);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].content, smallHTML.replace(TITLE, NEW_TITLE).replace(footerEdit.find, footerEdit.replace));
+    assert.throws(() => validateChanges({ changes: [{ file: "index.html", edits: [{ find: TITLE, replace: "A" }] }, { file: "index.html", edits: [{ find: TITLE, replace: "B" }] }] }, files), /se solapan|más de una vez/);
+    assert.throws(() => validateChanges({ changes: [{ file: "index.html", content: smallHTML }, { file: "index.html", edits: [{ find: TITLE, replace: NEW_TITLE }] }] }, files), /archivo duplicado/);
     console.log("✓ applyEdits: solapes, find vacío, \"$\" literal, edits sobre content y rutas inválidas.");
 
     console.log("\nRESULTADO: PRUEBA SUPERADA.");

@@ -474,12 +474,12 @@ const UTILITY_COLOR = new RegExp(`(?<![\\w-])((?:[\\w-]+:)*(?:bg|text|border|rin
 const SIZE_STEP = "(?:\\d+\\/\\d+|n?\\d+(?:\\.5)?|px|auto|full|screen|min|max|fit|tight|snug|normal|relaxed|loose|tighter|wide|wider|widest|\\[[\\d.]+(?:px|r?em|%|vh|vw)?\\])";
 const UTILITY_SIZE = new RegExp(`(?<![\\w-])((?:[\\w-]+:)*-?(?:[mp][trblxyse]?|g[xy]?|gap(?:-[xy])?|space-[xy]|(?:min-|max-)?[wh]|size|leading|tracking|indent|border(?:-[trblxyse])?)-(?:(?:sm|md|lg|xl|xxl)-)?)${SIZE_STEP}(?![\\w-])|` +
   `(?<![\\w-])((?:[\\w-]+:)*(?:text|max-w|btn)-)(?:xs|sm|md|base|lg|[2-9]?xl|prose|\\[[\\d.]+(?:px|r?em)\\])(?![\\w-])|(?<![\\w-])((?:[\\w-]+:)*(?:rounded(?:-[trblse]{1,2})?|font|fw|fs|display|lh)-)(?:none|sm|md|lg|xl|[23]xl|full|pill|circle|[0-6]|thin|light|normal|medium|semibold|bold|bolder|extrabold|black|lighter|1|base)(?![\\w-])`, "g");
-// Bloques que no se repiten ni se quitan. Código, formularios e incrustados bloquean el bloque estén donde estén;
-// header/footer/meta/link/h1 solo si son la etiqueta raíz (una tarjeta de testimonio con <footer class="blockquote-footer"> sí se repite).
+// Bloques que no se repiten ni se quitan (collapseRepeats). Código, formularios e incrustados bloquean el bloque estén donde estén;
+// h1/meta/link también, aunque vayan envueltos; header/footer solo si son la raíz o no están dentro de article/aside/nav/section/blockquote
+// (ese footer es de la tarjeta: un testimonio con <footer class="blockquote-footer"> sí se repite).
 // input/select/textarea también en todo el bloque: casi siempre van envueltos (.mb-3, <label>) y un campo repetido se envía con el formulario.
 const UNIQUE_ANYWHERE = /^<(?:script|style|form|iframe|object|embed|base|title|head|body|html|main|nav|input|select|textarea)\b/im;
-const UNIQUE_ROOT = /^<(?:header|footer|meta|link|h1)\b/i;
-const uniqueBlock = block => UNIQUE_ANYWHERE.test(block) || UNIQUE_ROOT.test(block);
+const SECTIONING = /^(?:article|aside|nav|section|blockquote)$/;
 // El navegador se queda con el PRIMER atributo repetido: <p style="color:red" style="display:flex"> pierde el layout original.
 const duplicateAttr = tag => tag && tag.attrs.find(([attr], i) => tag.attrs.findIndex(([other]) => other === attr) !== i)?.[0];
 
@@ -672,9 +672,13 @@ function collapseRepeats(lines) {
   closeImplicit(null);
   if (stack.length !== 1) return lines.join("\n");
 
-  const serialize = node => {
-    const children = node.children.map(serialize);
-    return [node.line, ...children.filter((child, i) => child !== children[i - 1] || uniqueBlock(child)), node.close ?? ""].join("\n");
+  const serialize = (node, sectioned = false) => {
+    const children = node.children.map(child => serialize(child, sectioned || SECTIONING.test(node.name)));
+    const text = [node.line, ...children.filter((child, i) => child !== children[i - 1] || node.children[i].unique ||
+      /^<(?:header|footer)\b/i.test(node.children[i].line)), node.close ?? ""].join("\n");
+    node.unique = UNIQUE_ANYWHERE.test(text) || /^<(?:h1|meta|link)\b/i.test(node.line) ||
+      (!sectioned && /^<(?:header|footer)\b/i.test(node.line)) || node.children.some(child => child.unique);
+    return text;
   };
   return serialize(root);
 }
@@ -1089,15 +1093,21 @@ function applyEdits(file, original, edits) {
       problems.push("cada edit debe tener find (no vacío) y replace como texto");
       continue;
     }
-    const at = original.indexOf(edit.find);
+    let { find, replace } = edit;
+    let at = original.indexOf(find);
+    // Sitio con CRLF: el modelo escribe \n; se pasa el fragmento a \r\n para que calce y el archivo no mezcle finales de línea.
+    if (at === -1 && original.includes("\r\n") && original.includes(find.replace(/\r?\n/g, "\r\n"))) {
+      [find, replace] = [find, replace].map(text => text.replace(/\r?\n/g, "\r\n"));
+      at = original.indexOf(find);
+    }
     if (at === -1) problems.push(`el find ${cut(edit.find)} no aparece; cópialo exacto del archivo actual`);
-    else if (original.indexOf(edit.find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
+    else if (original.indexOf(find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
     // Solo find/replace: un "at"/"end" que mande el modelo no puede mover el reemplazo.
-    else spots.push({ find: edit.find, replace: edit.replace, at, end: at + edit.find.length });
+    else spots.push({ shown: edit.find, replace, at, end: at + find.length });
   }
   spots.sort((a, b) => a.at - b.at);
   spots.forEach((spot, i) => {
-    if (i && spot.at < spots[i - 1].end) problems.push(`los find ${cut(spots[i - 1].find)} y ${cut(spot.find)} se solapan; únelos en un solo edit`);
+    if (i && spot.at < spots[i - 1].end) problems.push(`los find ${cut(spots[i - 1].shown)} y ${cut(spot.shown)} se solapan; únelos en un solo edit`);
   });
   if (problems.length) throw new Error(`En ${file}: ${problems.join("; ")}. No se aplicó ningún cambio de ese archivo.`);
   let content = "";
@@ -1120,11 +1130,25 @@ function validateChanges(plan, originalFiles) {
   const allowed = new Set(Object.keys(originalFiles));
   const seen = new Set();
   const normalized = [];
-
+  // edits es el formato normal; content (archivo completo) se sigue aceptando durante la transición.
+  // Un edits vacío no descarta en silencio un content que venga al lado.
+  const hasEdits = change => Array.isArray(change?.edits) && (change.edits.length || typeof change.content !== "string");
+  // gemma edita dos zonas del mismo archivo en dos entradas: se unen sus edits y applyEdits revisa repetidos y solapes.
+  // Si alguna trae solo content sigue siendo "archivo duplicado".
+  const changes = [];
+  const firstOf = new Map();
   for (const change of plan.changes) {
-    // edits es el formato normal; content (archivo completo) se sigue aceptando durante la transición.
-    // Un edits vacío no descarta en silencio un content que venga al lado.
-    const edits = Array.isArray(change?.edits) && (change.edits.length || typeof change.content !== "string") ? change.edits : null;
+    const file = typeof change?.file === "string" ? change.file.replaceAll("\\", "/") : null;
+    const i = firstOf.get(file);
+    if (i !== undefined && hasEdits(changes[i]) && hasEdits(change)) changes[i] = { ...changes[i], edits: [...changes[i].edits, ...change.edits] };
+    else {
+      if (file !== null && i === undefined) firstOf.set(file, changes.length);
+      changes.push(change);
+    }
+  }
+
+  for (const change of changes) {
+    const edits = hasEdits(change) ? change.edits : null;
     if (!change || typeof change.file !== "string" || (!edits && typeof change.content !== "string")) {
       throw new Error("Cada cambio debe incluir file y edits (o content).");
     }
@@ -1394,6 +1418,8 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const prepareChanges = proposal => propagateShared(completeTruncatedCss(validateChanges(proposal, contextFiles), originalFiles), originalFiles, instruction);
   // Lo propagado se vuelve a copiar después de cada reparación: no hace falta mandárselo al modelo.
   const ownChanges = list => list.filter(change => !change.propagated);
+  // Si el plan no pasó prepareChanges, la reparación recibe sus entradas crudas (nunca se aplican) para no perder los edits buenos.
+  const rawChanges = proposal => (Array.isArray(proposal?.changes) ? proposal.changes : []).filter(change => change && typeof change === "object" && typeof change.file === "string");
 
   let plan = await askOllama(
     buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
@@ -1460,7 +1486,7 @@ if (!review && changes.length === 0) {
         plan = await repairChanges(
           instruction,
           contextFiles,
-          ownChanges(changes),
+          ownChanges(changes).length ? ownChanges(changes) : rawChanges(plan),
           issues,
           clientContent
         );

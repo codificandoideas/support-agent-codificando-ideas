@@ -737,7 +737,17 @@ console.log("✓ Se lee el CSS de assets/ sin subidas, librerías ni .min.");
     fail(page(`<main><section>${root}</section></main>`), "index.html", "</section>", `${root}</section>`);
     fail(page(`<main><section>${root}${root}</section></main>`), "index.html", root, "");
   }
-  console.log("✓ Testimonios con <footer> se repiten y quitan; con <form>/<script> o un <footer> raíz no.");
+  // Envueltos: un footer de página o un h1 dentro de un div tampoco se repiten ni se quitan.
+  const pieEnvuelto = '<div class="container"><footer class="f"><p>A</p></footer></div>';
+  fail(page(`<main><p>x</p></main>${pieEnvuelto}`), "index.html", "</footer></div>", `</footer></div>${pieEnvuelto}`);
+  fail(page(`<main><p>x</p></main>${pieEnvuelto}${pieEnvuelto}`), "index.html", pieEnvuelto, "");
+  const hero = '<div class="hero"><h1>T</h1></div>';
+  fail(page(`<main>${hero}</main>`), "index.html", "</main>", `${hero}</main>`);
+  fail(page(`<main>${hero}${hero}</main>`), "index.html", hero, "");
+  // El footer de un article es de la tarjeta: se repite.
+  const tarjeta = "<article class=\"card\"><h3>X</h3><footer>pie</footer></article>";
+  pass(page(`<main><section>${tarjeta}</section></main>`), "index.html", "</section>", `${tarjeta}</section>`);
+  console.log("✓ Testimonios con <footer> se repiten y quitan; con <form>/<script>, un <footer> de página o un <h1> envuelto no.");
 }
 
 // SVG animado que cambia el enlace o un evento, y javascript: partido con tab o salto de línea.
