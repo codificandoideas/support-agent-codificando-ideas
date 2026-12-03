@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "maintenance-test-"));
 const backupDir = path.join(tempRoot, "backups");
@@ -25,18 +25,59 @@ try {
   assert.deepEqual(fs.readdirSync(backupDir).sort(), [...stamps.slice(5), "site-legacy-bak"].sort());
   console.log("✓ Se conservan los 20 respaldos más nuevos y las copias manuales.");
 
-  // Otro agente vivo (el proceso padre) usando el mismo sitio: no se arranca.
   const pidFile = path.join(previewDir, "agente.pid");
   fs.mkdirSync(previewDir, { recursive: true });
-  fs.writeFileSync(pidFile, String(process.ppid));
-  assert.throws(() => claimPidFile(), /Ya hay otro agente/);
+  const hasProc = fs.existsSync("/proc/self/cmdline");
+
+  if (hasProc) {
+    // Otro agente vivo (un hijo cuyo cmdline es "node ... agente/server.js") sobre el mismo sitio: no se arranca.
+    const fakeAgent = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", "agente/server.js"],
+      { cwd: path.join(__dirname, ".."), stdio: "ignore" });
+    try {
+      fs.writeFileSync(pidFile, String(fakeAgent.pid));
+      assert.throws(() => claimPidFile(), /Ya hay otro agente/);
+    } finally {
+      fakeAgent.kill("SIGKILL");
+    }
+
+    // pid reutilizado por el agente de otro cliente (mismo código, otro AGENT_PREVIEW_DIR): se reclama.
+    const otherClient = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", "agente/server.js"],
+      { cwd: path.join(__dirname, ".."), stdio: "ignore", env: { ...process.env, AGENT_PREVIEW_DIR: path.join(tempRoot, "otro") } });
+    try {
+      fs.writeFileSync(pidFile, String(otherClient.pid));
+      claimPidFile();
+      assert.equal(fs.readFileSync(pidFile, "utf8"), String(process.pid));
+    } finally {
+      otherClient.kill("SIGKILL");
+    }
+
+    // Agente lanzado desde otra copia del código pero con nuestro AGENT_PREVIEW_DIR: no se arranca.
+    const otherCheckout = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", "otra-copia/agente/server.js"],
+      { cwd: tempRoot, stdio: "ignore" });
+    try {
+      fs.writeFileSync(pidFile, String(otherCheckout.pid));
+      assert.throws(() => claimPidFile(), /Ya hay otro agente/);
+    } finally {
+      otherCheckout.kill("SIGKILL");
+    }
+
+    // pid reutilizado por un proceso vivo que no es agente (node tests/runAll.js): se reclama.
+    fs.writeFileSync(pidFile, String(process.ppid));
+    claimPidFile();
+    assert.equal(fs.readFileSync(pidFile, "utf8"), String(process.pid));
+
+    // pid 1 (de root): EPERM como usuario normal o cmdline ajeno como root; se reclama.
+    fs.writeFileSync(pidFile, "1");
+    claimPidFile();
+    assert.equal(fs.readFileSync(pidFile, "utf8"), String(process.pid));
+  }
 
   // pid de un proceso que ya terminó: se reclama.
   const deadPid = spawnSync(process.execPath, ["-e", "0"]).pid;
   fs.writeFileSync(pidFile, String(deadPid));
   claimPidFile();
   assert.equal(fs.readFileSync(pidFile, "utf8"), String(process.pid));
-  console.log("✓ agente.pid impide dos agentes sobre el mismo sitio y se recupera si el anterior murió.");
+  console.log("✓ agente.pid impide dos agentes sobre el mismo sitio y se recupera si el anterior murió o su pid se reutilizó.");
 
   console.log("\nRESULTADO: TODAS LAS PRUEBAS SUPERADAS.");
 } catch (error) {

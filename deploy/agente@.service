@@ -1,5 +1,8 @@
 # Un agente por cliente: systemctl --user enable --now agente@<cliente>
 # Lee la configuración de ~/clientes/<cliente>/agente.env
+# Protege el token: chmod 600 ~/clientes/<cliente>/agente.env (contiene AGENT_TOKEN).
+# Para que arranque al encender sin iniciar sesión, una sola vez: sudo loginctl enable-linger USUARIO
+# (comprobar con: loginctl show-user USUARIO -p Linger -> Linger=yes).
 # node se busca en el PATH: el de systemd --user no carga nvm, así que pon en agente.env
 # PATH=/home/USUARIO/.nvm/versions/node/vXX/bin:/usr/local/bin:/usr/bin:/bin (o instala node en /usr/bin).
 [Unit]

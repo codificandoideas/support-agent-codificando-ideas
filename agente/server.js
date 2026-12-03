@@ -2401,18 +2401,38 @@ const server = http.createServer(async (req, res) => {
 });
 
 // El candado changeInProgress vive en memoria: dos servidores sobre el mismo sitio no se verían.
-// shortcut: si el sistema reutiliza el pid de un agente muerto, hay que borrar agente.pid a mano.
+// Tras SIGKILL o un corte de luz el pid del agente muerto puede tenerlo otro proceso: se mira si es un agente.
 function claimPidFile() {
   const pidFile = path.join(PREVIEW_DIR, "agente.pid");
   fs.mkdirSync(PREVIEW_DIR, { recursive: true });
 
   const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : NaN;
   if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+    let isAgent = true;
     try {
       process.kill(pid, 0); // solo comprueba si el proceso existe
-      throw new Error(`Ya hay otro agente (pid ${pid}) trabajando sobre ${SITE_DIR}. Si no es así, borra ${pidFile}.`);
     } catch (error) {
-      if (error.code !== "ESRCH") throw error;
+      // EPERM: el proceso es de otro usuario, y un agente nuestro corre con el nuestro.
+      if (error.code !== "ESRCH" && error.code !== "EPERM") throw error;
+      isAgent = false;
+    }
+    // Sin /proc (macOS) o sin permiso para leerlo se bloquea: peor dos agentes sobre el mismo sitio que no arrancar.
+    if (isAgent && fs.existsSync("/proc/self/cmdline")) {
+      try {
+        const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+        // Cualquier agente/server.js cuenta (otra copia o un enlace), pero solo si trabaja sobre nuestro PREVIEW_DIR.
+        const script = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+          .filter((arg) => arg !== "").map((arg) => path.resolve(cwd, arg))
+          .find((arg) => arg === __filename || arg.endsWith(`${path.sep}agente${path.sep}server.js`));
+        const envDir = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")
+          .find((entry) => entry.startsWith("AGENT_PREVIEW_DIR="))?.slice("AGENT_PREVIEW_DIR=".length);
+        isAgent = Boolean(script) && path.resolve(cwd, envDir || path.join(script, "..", "..", "previews")) === PREVIEW_DIR;
+      } catch (error) {
+        if (error.code === "ENOENT") isAgent = false; // murió entretanto
+      }
+    }
+    if (isAgent) {
+      throw new Error(`Ya hay otro agente (pid ${pid}) trabajando sobre ${SITE_DIR}. Si no es así, borra ${pidFile}.`);
     }
   }
 
