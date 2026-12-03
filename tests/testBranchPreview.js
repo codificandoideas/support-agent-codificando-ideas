@@ -160,6 +160,12 @@ async function main() {
   assert.doesNotMatch(original.text, /Primero/);
   assert.match(original.csp, /sandbox/);
   assert.equal((await call("GET", `/original/${id}/.git/config`)).status, 404);
+  // Archivos sin versionar del sitio vivo (notas, backups) no se sirven; lo versionado y sus carpetas sí.
+  fs.writeFileSync(path.join(siteDir, "notas.txt"), "privado");
+  assert.equal((await call("GET", `/original/${id}/notas.txt`)).status, 404);
+  assert.equal((await call("GET", `/original/${id}/`)).status, 200);
+  assert.equal((await call("GET", `/original/${id}/css`)).status, 301);
+  fs.unlinkSync(path.join(siteDir, "notas.txt"));
   assert.equal((await call("GET", "/original/no-existe/")).status, 404);
 
   assert.match(page.csp, /^sandbox /, "la vista previa debe ir en sandbox");

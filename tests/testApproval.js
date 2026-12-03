@@ -1,5 +1,6 @@
 // Aprobación con git: imágenes que el .gitignore del sitio ignora, cambios pendientes independientes
-// (se rebasan), cambios en el mismo archivo (409) y errores reales de git (500 con el mensaje).
+// (se rebasan y vuelven a revisión), cambios en el mismo archivo (409), errores reales de git (500 con el mensaje)
+// y estado que no se pudo guardar (la rama sobrevive).
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -101,6 +102,13 @@ async function main() {
   const title = await request({ title: "Título nuevo" });
   const color = await request({ color: "green" });
   assert.equal((await decide(title)).status, 200);
+  // El primer intento solo rebasa la vista previa: la combinación no se publica sin que el cliente la vea.
+  decision = await decide(color);
+  assert.equal(decision.status, 409, JSON.stringify(decision.json));
+  assert.match(decision.json.error, /revísala/);
+  assert.notEqual(mainFile("css/styles.css"), css("green"));
+  assert.equal((await (await originalFetch(`${base}/api/change/${color}`)).json()).status, "pending");
+  assert.match(fs.readFileSync(path.join(previewDir, color, "index.html"), "utf8"), /Título nuevo/);
   decision = await decide(color);
   assert.equal(decision.status, 200, JSON.stringify(decision.json));
   assert.match(mainFile("index.html"), /<h1>Título nuevo<\/h1>/);
@@ -108,7 +116,7 @@ async function main() {
   assert.equal(git("status", "--porcelain"), "");
   assert.equal(branches(), "");
   assert.match(git("log", "--format=%s", "-3"), /Cambio .*color[\s\S]*Cambio .*título/i, "historial lineal: el segundo encima del primero");
-  console.log("✓ Se aprueban los dos: el segundo se rebasa sobre main.");
+  console.log("✓ El segundo se rebasa, vuelve a revisión (409) y se publica al aprobarlo otra vez.");
 
   console.log("\n--- Dos cambios pendientes en el mismo archivo ---");
   const one = await request({ title: "Uno" });
@@ -169,9 +177,25 @@ async function main() {
   assert.equal(decision.status, 500, JSON.stringify(decision.json));
   assert.match(decision.json.error, /hook dice no/);
   assert.equal(git("-C", path.join(previewDir, second), "status", "--porcelain"), "");
+  assert.equal((await decide(second)).status, 409, "rebase limpio: vuelve a revisión");
   assert.equal((await decide(second)).status, 200);
   assert.equal(mainFile("css/styles.css"), css("purple"));
   console.log("✓ Un rebase que falla por un hook da 500 con su mensaje, no 'el sitio cambió'.");
+
+  console.log("\n--- Falla al guardar el estado tras publicar ---");
+  const unsaved = await request({ color: "teal" });
+  const tmp = path.join(previewDir, "estado.json.tmp");
+  fs.mkdirSync(tmp);
+  decision = await decide(unsaved);
+  assert.equal(decision.status, 500, JSON.stringify(decision.json));
+  assert.equal(branches(), `cambio/${unsaved}`, "la rama sobrevive si no se pudo guardar el estado");
+  fs.rmSync(tmp, { recursive: true });
+  decision = await decide(unsaved);
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal((await (await originalFetch(`${base}/api/change/${unsaved}`)).json()).status, "approved");
+  assert.equal(branches(), "");
+  assert.equal(mainFile("css/styles.css"), css("teal"));
+  console.log("✓ Si no se puede guardar el estado, la rama sigue y reaprobar termina bien.");
 }
 
 main()

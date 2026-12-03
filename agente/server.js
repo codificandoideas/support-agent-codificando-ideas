@@ -1865,6 +1865,7 @@ function failInterruptedChanges() {
 }
 
 const SITE_CHANGED = "El sitio cambió desde que se creó esta rama. Recházala y vuelve a pedir el cambio.";
+const SITE_REBASED = "Tu sitio cambió mientras revisabas. Actualizamos la vista previa con la versión actual: revísala y vuelve a aceptar.";
 
 // merge-base --is-ancestor: 0 sí, 1 no; otro código es un error real de git.
 function isAncestor(older, newer) {
@@ -1877,8 +1878,9 @@ function isAncestor(older, newer) {
   }
 }
 
-// ff-only; si main avanzó (otro cambio aprobado), la rama se rebasa sobre main en su worktree y se reintenta.
-// El cliente aprobó lo que vio: si main tocó un archivo que el cambio también toca, no se publica algo distinto.
+// ff-only; si main avanzó (otro cambio aprobado), la rama se rebasa sobre main en su worktree y NO se publica:
+// 409 para que el cliente revise la vista previa rebasada (main + cambio) y la próxima aprobación entre por ff-only.
+// Si main tocó un archivo que el cambio también toca, no se rebasa: hay que pedir el cambio de nuevo.
 function publishBranch(id, branch) {
   try {
     git(SITE_DIR, "merge", "--ff-only", branch);
@@ -1903,7 +1905,7 @@ function publishBranch(id, branch) {
     if (conflict) throw httpError(409, SITE_CHANGED);
     throw error;
   }
-  git(SITE_DIR, "merge", "--ff-only", branch);
+  throw httpError(409, SITE_REBASED);
 }
 
 function decideChange(id, action, reason = "") {
@@ -1929,13 +1931,14 @@ function decideChange(id, action, reason = "") {
   }
 
   const commit = action === "approve" ? git(SITE_DIR, "rev-parse", "HEAD") : null;
-  removePreview(id);
   const status = action === "approve" ? "approved" : "rejected";
   saveState(id, status === "rejected" ? { status, reason } : { status });
   fs.appendFileSync(HISTORY_FILE, JSON.stringify({
     date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
     modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
   }) + "\n");
+  // Después de guardar: si saveState falla, la rama sigue y reaprobar da ff-only "Already up to date".
+  removePreview(id);
 
   return { success: true, id, status, reason: status === "rejected" ? reason : undefined };
 }
@@ -1997,6 +2000,11 @@ function servePreview(req, res) {
     relative.split(path.sep).some(part => part.startsWith("."))
   ) {
     return send(res, 404, { error: "Archivo no encontrado." });
+  }
+  // El sitio vivo puede tener archivos sin versionar o ignorados (notas, backups, config): solo se sirve lo de git.
+  // /preview/ no: su worktree lleva subidas nuevas que aún no están en el índice.
+  if (kind === "original") {
+    try { git(root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", relative); } catch { return send(res, 404, { error: "Archivo no encontrado." }); }
   }
   // "/preview/<id>/blog" → "blog/": así sirve blog/index.html y sus rutas relativas resuelven bien.
   if (fs.statSync(file).isDirectory() && !pathname.endsWith("/")) {

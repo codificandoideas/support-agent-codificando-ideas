@@ -26,6 +26,8 @@ async function open(html, url, handler) {
   await page.route("**/*", async route => {
     const requestUrl = new URL(route.request().url());
     if (requestUrl.origin !== BASE) return route.abort();
+    // La vista previa es una página fija: con review.html dentro, el iframe se anidaría pidiendo /preview/abc/ sin fin.
+    if (/^\/(preview|original)\//.test(requestUrl.pathname)) return route.fulfill({ contentType: "text/html", body: "<p>vista</p>" });
     if (!requestUrl.pathname.startsWith("/api/")) {
       return requestUrl.pathname.endsWith(".png") ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "text/html", body: html });
     }
@@ -148,6 +150,20 @@ async function main() {
   assert.equal(await page.isHidden("#acciones"), true);
   assert.equal(await page.isHidden("#timer"), true);
   await page.context().close();
+  // Rebasado sobre el sitio actual: se recarga la vista previa y se puede volver a aceptar.
+  const REBASED = "Tu sitio cambió mientras revisabas. Actualizamos la vista previa con la versión actual: revísala y vuelve a aceptar.";
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) =>
+    method === "GET" ? json(route, 200, pending()) : json(route, 409, { success: false, error: REBASED })));
+  await page.locator("#approve:enabled").waitFor();
+  // Espera la primera carga del iframe: así solo la recarga tras el 409 cumple el waitForRequest.
+  while (!page.frames().some(frame => frame.url().endsWith("/preview/abc/"))) await page.waitForTimeout(50);
+  const reloaded = page.waitForRequest(request => new URL(request.url()).pathname === "/preview/abc/", { timeout: 5000 });
+  await approve(page);
+  await page.waitForFunction(text => document.querySelector("#status").textContent === text, REBASED);
+  assert.equal(await page.isEnabled("#approve"), true);
+  await reloaded; // se vuelve a pedir la vista previa
+  await page.context().close();
+  console.log("✓ Un rebase recarga la vista previa y deja volver a aceptar.");
   // Errores de git del servidor: mensaje para el cliente, no "haz commit".
   for (const [error, expected] of [
     ["El sitio tiene cambios sin commit. Haz commit en el repo del sitio antes de continuar.", "No pudimos publicar por un problema técnico en tu sitio. Avísale al equipo para que lo revise."],

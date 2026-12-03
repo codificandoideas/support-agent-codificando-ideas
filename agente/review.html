@@ -268,6 +268,12 @@
         $("#status").textContent = "El agente sigue ocupado. Intenta de nuevo en unos minutos.";
         return setButtons(true);
       }
+      // Rebasado sobre el sitio actual: se recarga la vista previa para que el cliente vea lo que se publicará.
+      if (response.status === 409 && /revísala/.test(data.error)) {
+        load();
+        $("#status").textContent = data.error;
+        return setButtons(true);
+      }
       if (!response.ok) {
         $("#status").textContent = friendly(response.status, data);
         return setButtons(true);
