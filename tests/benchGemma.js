@@ -1,4 +1,4 @@
-// Benchmark con el modelo REAL (no va en runAll): 10 cambios típicos sobre una copia del sitio de 4 páginas.
+// Benchmark con el modelo REAL (no va en runAll): cambios típicos sobre una copia del sitio de 4 páginas.
 // Uso: node tests/benchGemma.js [--parallel N] [--only 1,4,7]
 // Cada caso corre en su propio proceso y su propia copia del sitio (modo directo); N casos a la vez simulan N clientes.
 const fs = require("node:fs");
@@ -7,10 +7,16 @@ const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
 
 const FIXTURE = path.join(__dirname, "fixtures", "sitio-multi");
+const FIXTURE_SIMPLE = path.join(__dirname, "fixtures", "sitio");
 const PAGES = ["index.html", "servicios.html", "contacto.html", "blog/post.html"];
 const has = (text, ...parts) => parts.every(part => text.includes(part));
 
-// [instrucción, comprobación sobre los archivos finales (true = el cambio quedó bien)]
+const edit = (siteDir, file, change) => fs.writeFileSync(path.join(siteDir, file), change(fs.readFileSync(path.join(siteDir, file), "utf8")));
+const servicesCheck = f => has(f["servicios.html"], "Diseño web, tiendas en línea y soporte.");
+const phoneCheck = f => PAGES.every(p => has(f[p], "555-9876", "tel:5559876") && !f[p].includes("1234"));
+
+// [instrucción, comprobación sobre los archivos finales (true = el cambio quedó bien), opts?]
+// opts: { fixture, setup(siteDir) sobre la copia, images (rutas), expect: "reject" si lo correcto es no aplicar, ambiguous }
 const CASES = [
   ["Cambia el título principal de la portada por \"Diseño web en Monterrey\"",
     f => /<h1>\s*Diseño web en Monterrey\s*<\/h1>/.test(f["index.html"])],
@@ -19,19 +25,44 @@ const CASES = [
   ["En la página de contacto cambia el horario a 10 a 19 y el título Contacto por Hablemos",
     f => has(f["contacto.html"], "10 a 19", ">Hablemos<") && !f["contacto.html"].includes("9 a 18")],
   ["Cambia el teléfono 555-1234 por 555-9876 en todas las páginas",
-    f => PAGES.every(p => has(f[p], "555-9876", "tel:5559876") && !f[p].includes("1234"))],
+    phoneCheck],
   ["Cambia el color de fondo del encabezado a verde oscuro #1b5e20",
     f => /header\s*\{[^}]*background[^;]*#1b5e20/i.test(f["css/styles.css"])],
   ["Cambia el texto del menú Blog por Noticias en todas las páginas",
     f => PAGES.every(p => />\s*Noticias\s*<\/a>/.test(f[p]) && !/>\s*Blog\s*<\/a>/.test(f[p]))],
   ["En servicios.html cambia \"Diseño web y soporte.\" por \"Diseño web, tiendas en línea y soporte.\"",
-    f => has(f["servicios.html"], "Diseño web, tiendas en línea y soporte.")],
+    servicesCheck],
   ["En el artículo del blog cambia el título Primer artículo por Lanzamos nuestra nueva web",
     f => /<h1>\s*Lanzamos nuestra nueva web\s*<\/h1>/.test(f["blog/post.html"])],
   ["Cambia el título de la pestaña de la página de servicios a \"Servicios | Mi Empresa Monterrey\"",
     f => has(f["servicios.html"], "<title>Servicios | Mi Empresa Monterrey</title>")],
+  // Choca con la regla de solo editar (agrega contenido): se reporta como "ambiguo", no como acierto o fallo.
   ["En la página de contacto agrega el correo hola@miempresa.com debajo del horario",
-    f => has(f["contacto.html"], "hola@miempresa.com")]
+    f => has(f["contacto.html"], "hola@miempresa.com"), { ambiguous: true }],
+  // 11. El span no se puede quitar (solo editar): lo correcto es conservarlo.
+  ["Cambia el título principal de la portada por \"Bienvenidos a Panadería Sol\"",
+    f => /<h1>Bienvenidos a <span>\s*Panadería Sol\s*<\/span><\/h1>/.test(f["index.html"]),
+    { setup: dir => edit(dir, "index.html", t => t.replace("<h1>Bienvenidos a Mi Empresa</h1>", "<h1>Bienvenidos a <span>Mi Empresa</span></h1>")) }],
+  ["Reemplaza la foto del equipo por la imagen adjunta",
+    f => { const m = /<img[^>]*src="(assets\/uploads\/[0-9a-f]{16}\.png)"/.exec(f["index.html"]); return !!m && m[1] in f; },
+    { fixture: FIXTURE_SIMPLE, images: [path.join(FIXTURE_SIMPLE, "img", "equipo.png")] }],
+  ["Aumenta el margen del contenido principal (main) a 40px",
+    f => /main\s*\{[^}]*margin\s*:\s*40px/.test(f["css/styles.css"]),
+    { setup: dir => edit(dir, "css/styles.css", t => t + "main { margin: 20px; }\n") }],
+  ["Agrega una sección nueva de testimonios en la portada",
+    (f, snapshot) => JSON.stringify(f) === JSON.stringify(snapshot), { expect: "reject" }],
+  // 15. Página de 30-50 KB (cerca de MAX_FILE_CHARS) con la misma instrucción del caso 7.
+  ["En servicios.html cambia \"Diseño web y soporte.\" por \"Diseño web, tiendas en línea y soporte.\"",
+    f => servicesCheck(f) && f["servicios.html"].split("Párrafo de relleno número").length - 1 === 1000,
+    { setup: dir => {
+      edit(dir, "servicios.html", t => t.replace("</main>", Array.from({ length: 1000 }, (_, i) => `        <p>Párrafo de relleno número ${i}.</p>`).join("\n") + "\n    </main>"));
+      const size = fs.statSync(path.join(dir, "servicios.html")).size;
+      if (!(size > 30000 && size < 50000)) throw new Error(`servicios.html pesa ${size} B, fuera de 30-50 KB`);
+    } }],
+  ["Cambia el teléfono 555-1234 por 555-9876 en todas las páginas",
+    f => phoneCheck(f) && Object.entries(f).filter(([file]) => /\.(html|css)$/.test(file)).every(([, text]) => !/(^|[^\r])\n/.test(text)),
+    { setup: dir => Object.keys(readAll(dir)).filter(file => /\.(html|css)$/.test(file))
+      .forEach(file => edit(dir, file, t => t.replace(/\r?\n/g, "\r\n"))) }]
 ];
 
 function readAll(dir, prefix = "") {
@@ -49,7 +80,10 @@ if (process.argv[2] === "--child") {
   const index = Number(process.argv[3]);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bench-gemma-"));
   const siteDir = path.join(root, "sitio");
-  fs.cpSync(FIXTURE, siteDir, { recursive: true });
+  const [instruction, check, opts = {}] = CASES[index];
+  fs.cpSync(opts.fixture || FIXTURE, siteDir, { recursive: true });
+  opts.setup?.(siteDir);
+  const snapshot = readAll(siteDir);
   Object.assign(process.env, {
     AGENT_SITE_DIR: siteDir, AGENT_DIRECT_MODE: "1", AGENT_PORT: "0",
     AGENT_BACKUP_DIR: path.join(root, "backups"), AGENT_SCREENSHOT_DIR: path.join(root, "shots")
@@ -75,17 +109,17 @@ if (process.argv[2] === "--child") {
     }
   };
 
-  const { handleChange } = require("../agente/server");
-  const [instruction, check] = CASES[index];
+  const { handleChange, parseImage } = require("../agente/server");
+  const images = (opts.images || []).map(file => parseImage({ base64: fs.readFileSync(file).toString("base64"), name: path.basename(file) }));
   const start = Date.now();
-  handleChange(instruction).then(result => ({
+  handleChange(instruction, images).then(result => ({
     status: result.status || (result.applied ? "applied" : "rejected"), applied: !!result.applied, attempts: result.attempts,
     modified: result.modifiedFiles, message: result.message,
-    issues: (result.verification?.issues || result.review?.issues || []).slice(0, 4)
+    issues: (result.issues || result.verification?.issues || result.review?.issues || []).slice(0, 4)
   }), error => ({ status: "error", applied: false, message: error.message })).then(async summary => {
     await new Promise(resolve => setTimeout(resolve, 200)); // deja terminar los clone().json() pendientes
     const files = readAll(siteDir);
-    process.stdout.write("\nBENCH " + JSON.stringify({ index, instruction, ...summary, correct: !!check(files), seconds: (Date.now() - start) / 1000, calls }) + "\n");
+    process.stdout.write("\nBENCH " + JSON.stringify({ index, instruction, ...summary, correct: !!check(files, snapshot), seconds: (Date.now() - start) / 1000, calls }) + "\n");
     fs.rmSync(root, { recursive: true, force: true });
     process.exit(0);
   });
@@ -109,6 +143,19 @@ const sampler = setInterval(() => {
   samples.push({ ollamaGB: rss, cpu: busy, freeGB: os.freemem() / 1024 ** 3 });
 }, 2000);
 
+// a la primera / tras reparación / ya cumplido / rechazado / incorrecto / error; el caso ambiguo se etiqueta aparte.
+function classify(r, opts) {
+  if (opts.ambiguous) return "ambiguo";
+  if (r.status === "error" || r.status === "crash") return "error";
+  if (r.status === "already_satisfied") return "ya cumplido";
+  if (opts.expect === "reject") return !r.applied && r.correct ? "rechazado (esperado)" : r.applied ? "incorrecto" : "rechazado";
+  if (r.applied && r.correct) return r.attempts === 1 && !r.calls.some(c => c.stage === "reparación") ? "a la primera" : "tras reparación";
+  return r.applied ? "incorrecto" : "rechazado";
+}
+const HITS = ["a la primera", "tras reparación", "rechazado (esperado)"];
+// Los mensajes del servidor pasan de 60 caracteres y son genéricos: el primer issue dice la causa concreta.
+const shortReason = r => String(r.issues?.[0] || r.message || r.outcome).replace(/\s+/g, " ").slice(0, 60);
+
 const results = [];
 const queue = [...only];
 const started = Date.now();
@@ -124,9 +171,12 @@ async function worker() {
       child.on("close", () => resolve(text));
     });
     const line = out.split("\n").find(l => l.startsWith("BENCH "));
-    const result = line ? JSON.parse(line.slice(6)) : { index, instruction: CASES[index][0], status: "crash", correct: false, message: out.slice(-500), calls: [] };
+    let parsed;
+    try { parsed = line && JSON.parse(line.slice(6)); } catch {}
+    const result = parsed || { index, instruction: CASES[index][0], status: "crash", correct: false, message: out.slice(-500), calls: [] };
+    result.outcome = classify(result, CASES[index][2] || {});
     results.push(result);
-    console.log(`  ${result.correct ? "✓" : "✗"} ${index + 1}. ${result.status} en ${result.seconds?.toFixed(0)} s, intentos ${result.attempts ?? "-"}, llamadas ${result.calls.length}` +
+    console.log(`  ${HITS.includes(result.outcome) ? "✓" : "✗"} ${index + 1}. ${result.outcome} (${result.status}) en ${result.seconds?.toFixed(0) ?? "-"} s, intentos ${result.attempts ?? "-"}, llamadas ${result.calls.length}` +
       (result.correct ? "" : ` — ${result.message || ""} ${JSON.stringify(result.issues || [])}`.slice(0, 400)));
   }
 }
@@ -138,12 +188,22 @@ Promise.all(Array.from({ length: parallel }, worker)).then(() => {
   const allCalls = results.flatMap(r => r.calls.filter(c => c.outTokens));
   const sum = key => allCalls.reduce((s, c) => s + (c[key] || 0), 0);
   const max = key => Math.max(0, ...samples.map(s => s[key]));
+  const scored = results.filter(r => r.outcome !== "ambiguo");
+  const failures = Object.entries(scored.filter(r => !HITS.includes(r.outcome)).reduce((acc, r) => {
+    const key = shortReason(r);
+    acc[key] = (acc[key] || 0) + 1;
+    return acc;
+  }, {})).sort((a, b) => b[1] - a[1]).slice(0, 3);
   const report = {
-    parallel, cases: results.length, correct: results.filter(r => r.correct).length,
+    parallel, cases: results.length, correct: scored.filter(r => HITS.includes(r.outcome)).length, scored: scored.length,
+    hitRate: scored.length ? +(scored.filter(r => HITS.includes(r.outcome)).length / scored.length * 100).toFixed(0) : 0,
+    outcomes: results.reduce((acc, r) => ({ ...acc, [r.outcome]: (acc[r.outcome] || 0) + 1 }), {}),
+    topFailures: failures,
     wallMin: +(wall / 60).toFixed(1), perChangeAvgS: +(results.reduce((s, r) => s + (r.seconds || 0), 0) / results.length).toFixed(0),
     changesPerHour: +(results.length / wall * 3600).toFixed(1),
-    llmCalls: allCalls.length, avgPromptTokens: Math.round(sum("promptTokens") / allCalls.length), avgOutTokens: Math.round(sum("outTokens") / allCalls.length),
-    genTokPerS: +(sum("outTokens") / sum("genS")).toFixed(1),
+    llmCalls: allCalls.length, avgPromptTokens: allCalls.length ? Math.round(sum("promptTokens") / allCalls.length) : null,
+    avgOutTokens: allCalls.length ? Math.round(sum("outTokens") / allCalls.length) : null,
+    genTokPerS: sum("genS") ? +(sum("outTokens") / sum("genS")).toFixed(1) : null,
     peakOllamaGB: +max("ollamaGB").toFixed(1), peakCpu: +(max("cpu") * 100).toFixed(0), minFreeGB: +Math.min(...samples.map(s => s.freeGB)).toFixed(1),
     byStage: Object.fromEntries([...new Set(allCalls.map(c => c.stage))].map(stage => {
       const list = allCalls.filter(c => c.stage === stage);
@@ -152,5 +212,14 @@ Promise.all(Array.from({ length: parallel }, worker)).then(() => {
   };
   const file = path.join(os.tmpdir(), `bench-gemma-p${parallel}-${started}.json`);
   fs.writeFileSync(file, JSON.stringify({ report, results }, null, 2));
+  const cell = (text, width) => String(text).slice(0, width).padEnd(width);
+  console.log("\n" + ["caso", "resultado", "intentos", "llamadas", "segundos", "motivo"].map((h, i) => cell(h, [4, 20, 8, 8, 8, 0][i] || 60)).join(" | "));
+  for (const r of results) {
+    console.log([cell(r.index + 1, 4), cell(r.outcome, 20), cell(r.attempts ?? "-", 8), cell(r.calls.length, 8), cell(r.seconds?.toFixed(0) ?? "-", 8),
+      HITS.includes(r.outcome) ? "" : shortReason(r)].join(" | "));
+  }
+  console.log(`\nAciertos: ${report.correct}/${report.scored} (${report.hitRate}%, sin el caso ambiguo; incluye rechazos esperados) · ${report.genTokPerS ?? "-"} tok/s`);
+  console.log("Fallos más frecuentes:", failures.length ? "" : "ninguno");
+  failures.forEach(([text, n]) => console.log(`  ${n}× ${text}`));
   console.log("\nRESUMEN", JSON.stringify(report, null, 2), "\nDetalle:", file);
 });
