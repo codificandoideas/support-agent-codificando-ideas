@@ -79,7 +79,7 @@ const EDIT_ONLY_RULE = EDIT_ONLY
   · el href de enlaces <a> existentes, también ponerle href a un <a> que no lo tenía (http, https, mailto, tel, sms, rutas del sitio o el mismo esquema que ya usa otro enlace del sitio, como whatsapp://), y en esos enlaces target (_blank o _self) y rel (noopener, noreferrer, nofollow); el action de un <form>, pero solo hacia una ruta del sitio, un dominio que el sitio ya usa en sus enlaces o formularios, o un servicio de formularios (https://formspree.io/f/..., https://formsubmit.co/..., https://getform.io/f/...); un mailto: solo con correos de un dominio que el sitio ya usa; nunca a otro dominio, porque ahí se irían los datos de los visitantes; y, para Formspree, method="POST" en el <form> y name en los campos que no lo tengan (los name existentes no se cambian);
   · el content de <meta> description, keywords, author, application-name, theme-color, og:title, og:description, og:site_name, og:image:alt, twitter:title, twitter:description y twitter:image:alt; el content de etiquetas con itemprop telephone, price, priceCurrency, name, description, address, email u openingHours y el datetime de <time> (cámbialos junto con el texto visible); y los textos y números del JSON-LD (<script type="application/ld+json">), sin cambiar sus claves; una lista de textos (sameAs, openingHours) o de objetos con las mismas claves (openingHoursSpecification: un día más) puede crecer o achicarse (si cambias un teléfono, nombre, dirección o red social, cámbialo también ahí);
   · colores y fondos en CSS, atributos style y bloques <style>: el valor de color, background, background-color, background-image, border-color, outline-color, accent-color, caret-color, text-decoration-color, fill y stroke (también agregar esas declaraciones a una regla o style existente, o poner style="color:..." en una etiqueta); cualquier #hex, rgb(), hsl() u oklch() dentro de otras propiedades (y colores con nombre o var(--x) en border, outline y box-shadow); variables --nombre que ya tengan un color; fill/stroke de SVG; bgcolor y <font color> de sitios antiguos; y las clases de color de Tailwind (bg-blue-500 → bg-red-500) o Bootstrap (bg-primary, text-danger, btn-success, bg-primary-subtle);
-  · márgenes, espaciados y tamaños en CSS, atributos style y bloques <style>: el valor de margin, padding (y sus lados), font-size, font-weight, line-height, letter-spacing, width, height, min-/max-width/height, gap, border-radius y border-width (solo cambiar el valor de una declaración que ya está, con medidas como 24px, 1.5rem, 50%, auto o clamp(...); no agregues ni quites declaraciones, no uses 0 en font-size, width o height ni valores negativos salvo un margin chico); el grosor en border: 1px solid → 2px solid; width/height de un <svg> o <iframe>; variables --nombre que ya tengan una medida con unidad; y las clases de tamaño de Tailwind (mt-4 → mt-8, p-[20px], text-lg → text-xl, w-1/2, rounded-lg) o Bootstrap (mb-3 → mb-5, fs-4, fw-bold, rounded-pill), cambiando solo el número o tamaño de una clase que ya está;
+  · márgenes, espaciados y tamaños en CSS, atributos style y bloques <style>: el valor de margin, padding (y sus lados), font-size, font-weight, line-height, letter-spacing, width, height, min-/max-width/height, gap, border-radius y border-width (solo cambiar el valor de una declaración que ya está, con medidas como 24px, 1.5rem, 50%, auto o clamp(...); no agregues ni quites declaraciones, no uses 0 en font-size, width o height ni valores negativos salvo un margin chico); el grosor en border: 1px solid → 2px solid; width/height de un <svg> o <iframe>; variables --nombre que ya tengan una medida con unidad; y las clases de tamaño de Tailwind (mt-4 → mt-8, p-[20px], text-lg → text-xl, w-1/2, rounded-lg) o Bootstrap (mb-3 → mb-5, fs-4, fw-bold, rounded-pill), cambiando solo el número o tamaño de una clase que ya está; para márgenes, tamaños y colores de un elemento cambia el valor en la regla CSS existente que lo aplica; no agregues atributos style;
   · el src (o data-src) de <iframe> existentes por un mapa o video incrustable: https://www.google.com/maps/embed?pb=... (copiado de Google Maps; nunca inventes un pb) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed (la dirección con %20 en vez de espacios), https://www.openstreetmap.org/export/embed.html?bbox=... (mover un mapa de OpenStreetMap que ya estaba), https://www.youtube.com/embed/ID (convierte youtu.be/ID, watch?v=ID o shorts/ID a ese formato) o https://player.vimeo.com/video/ID (de vimeo.com/ID); un mapa de Google My Maps (https://www.google.com/maps/d/embed?mid=...); o, en un iframe de otro servicio que ya está (Spotify, Google Forms, Google Calendar), otra URL del mismo servicio;
   · el ícono de una red social (clases fa-* con fas/far/fab, bi-*, ri-* o bx/bxl-*/bxs-* de <i>/<span>);
   · repetir o quitar un bloque que ya tenga al lado un hermano idéntico en etiquetas (una tarjeta de servicio, un <li>, una red social, una pregunta de acordeón), cambiando sus textos e imágenes; el <a> de un bloque repetido solo puede llevar a una página del sitio, a un dominio que el sitio ya enlazaba o a una red social (facebook, instagram, tiktok, x/twitter, linkedin, youtube, wa.me, threads, pinterest); si tiene ids, usa ids nuevos y únicos (con sus data-bs-target, aria-controls y for); en un carrusel, agrega o quita también su indicador (data-bs-slide-to). Al repetir un bloque, si el cliente no subió una imagen para él, deja la misma imagen del bloque copiado: nunca inventes rutas; copia su style tal cual (--i, animation-delay) y, si su <img> no tenía alt, ponle uno. Si quitas el elemento activo o abierto (el primero de un acordeón, un nav o un carrusel), pasa su clase active/show (y aria-expanded/aria-current) al siguiente.
@@ -1080,6 +1080,62 @@ function completeTruncatedCss(changes, originalFiles) {
   });
 }
 
+// Texto sin diferencias de espacios (seguidos, antes de > o />, después de <), con el tramo original de cada carácter.
+function looseText(text) {
+  const out = { text: "", starts: [], ends: [] };
+  for (let i = 0; i < text.length;) {
+    const space = /\s/.test(text[i]);
+    let j = i + 1;
+    if (space) while (j < text.length && /\s/.test(text[j])) j++;
+    if (!space || !(out.text.endsWith("<") || text[j] === ">" || text.startsWith("/>", j))) {
+      out.text += space ? " " : text[i];
+      out.starts.push(i);
+      out.ends.push(j);
+    }
+    i = j;
+  }
+  return out;
+}
+
+// El modelo no se corrige con "cópialo exacto": se le muestra la línea real con más palabras en común.
+function closestLine(original, find) {
+  const words = text => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const wanted = words(find);
+  let best = "", score = 0, hit = "";
+  for (const line of original.split(/\r?\n/)) {
+    const shared = [...words(line)].filter(word => wanted.has(word));
+    if (shared.length > score) [best, score, hit] = [line.trim(), shared.length, shared[0]];
+  }
+  if (!best) return "cópialo exacto del archivo actual";
+  // En una línea larga (HTML minificado) se muestra el tramo alrededor de la primera palabra en común, no el inicio.
+  const from = best.length > 120 ? Math.max(0, best.toLowerCase().indexOf(hit) - 20) : 0;
+  const piece = best.slice(from, from + 120);
+  return piece === best
+    ? `lo más parecido en el archivo es: ${JSON.stringify(best)}; cópialo exacto de ahí`
+    : `lo más parecido en el archivo es este tramo (cortado): ${JSON.stringify(piece)}; copia de ahí solo el texto completo que necesites`;
+}
+
+// Una imagen subida en este cambio con el prefijo equivocado (../assets/uploads/x.png desde index.html):
+// el agente conoce la ruta buena, así que se corrige en vez de gastar una reparación.
+function fixUploadPaths(changes, uploadedImages) {
+  return changes.map(change => {
+    let { content, edits } = change;
+    for (const ref of new Set(rawImageRefs(change.file, content))) {
+      const bare = ref.split(/[?#]/)[0];
+      const upload = uploadedImages.find(image => path.posix.basename(image) === path.posix.basename(bare));
+      if (!upload || /^(?:[a-z][\w+.-]*:|\/)/i.test(ref)) continue;
+      const right = path.posix.relative(path.posix.dirname(refBase(change.file)), upload);
+      if (bare === right) continue;
+      const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const wrong = new RegExp(`(?<![\\w./-])${escaped}(?![\\w./-])`, "g");
+      content = content.replace(wrong, () => right + ref.slice(bare.length));
+      // La reparación y el revisor leen los edits: deben mostrar la misma ruta corregida.
+      edits = edits?.map(edit => ({ ...edit, replace: edit.replace.replace(wrong, () => right + ref.slice(bare.length)) }));
+    }
+    return content === change.content ? change : { ...change, content, ...(edits && { edits }) };
+  });
+}
+
 // Buscar/reemplazar: una página de 40 KB no cabe en la respuesta del modelo (NUM_PREDICT), un fragmento sí.
 // Cada find se cuenta en el archivo ORIGINAL y debe aparecer una sola vez; los edits no pueden solaparse y se aplican
 // juntos sobre el original, así su orden no importa. Si alguno falla no se aplica ninguno: el error va a la reparación.
@@ -1088,6 +1144,7 @@ function applyEdits(file, original, edits) {
   const cut = text => JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text);
   const problems = [];
   const spots = [];
+  let doc;
   for (const edit of edits) {
     if (typeof edit?.find !== "string" || !edit.find || typeof edit.replace !== "string") {
       problems.push("cada edit debe tener find (no vacío) y replace como texto");
@@ -1100,10 +1157,26 @@ function applyEdits(file, original, edits) {
       [find, replace] = [find, replace].map(text => text.replace(/\r?\n/g, "\r\n"));
       at = original.indexOf(find);
     }
-    if (at === -1) problems.push(`el find ${cut(edit.find)} no aparece; cópialo exacto del archivo actual`);
-    else if (original.indexOf(find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
+    let end = at + find.length;
+    let looseTwice = false;
+    if (at === -1) {
+      // gemma mete o quita espacios dentro de etiquetas (<span >): se acepta si, ignorándolos, calza en un solo lugar.
+      // Los espacios de los bordes no cuentan: abarcarían el salto de línea y la sangría vecinos.
+      doc ??= looseText(original);
+      const loose = looseText(find.trim()).text;
+      const first = doc.text.indexOf(loose);
+      looseTwice = first !== -1 && doc.text.indexOf(loose, first + 1) !== -1;
+      if (first !== -1 && !looseTwice) {
+        at = doc.starts[first];
+        end = doc.ends[first + loose.length - 1];
+        replace = replace.trim();
+        if (original.includes("\r\n")) replace = replace.replace(/\r?\n/g, "\r\n");
+      }
+    }
+    if (at === -1 && !looseTwice) problems.push(`el find ${cut(edit.find)} no aparece; ${closestLine(original, edit.find)}`);
+    else if (looseTwice || original.indexOf(find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
     // Solo find/replace: un "at"/"end" que mande el modelo no puede mover el reemplazo.
-    else spots.push({ shown: edit.find, replace, at, end: at + find.length });
+    else spots.push({ shown: edit.find, replace, at, end });
   }
   spots.sort((a, b) => a.at - b.at);
   spots.forEach((spot, i) => {
@@ -1415,7 +1488,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // respaldo, integridad y restauración siguen usando originalFiles completo.
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
   const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), siteForModel, clientContent.length);
-  const prepareChanges = proposal => propagateShared(completeTruncatedCss(validateChanges(proposal, contextFiles), originalFiles), originalFiles, instruction);
+  const prepareChanges = proposal => propagateShared(completeTruncatedCss(fixUploadPaths(validateChanges(proposal, contextFiles), uploadedImages), originalFiles), originalFiles, instruction);
   // Lo propagado se vuelve a copiar después de cada reparación: no hace falta mandárselo al modelo.
   const ownChanges = list => list.filter(change => !change.propagated);
   // Si el plan no pasó prepareChanges, la reparación recibe sus entradas crudas (nunca se aplican) para no perder los edits buenos.
@@ -2534,6 +2607,8 @@ module.exports = {
   parseImages,
   completeTruncatedCss,
   validateChanges,
+  fixUploadPaths,
+  EDIT_ONLY_RULE,
   imageSize,
   server
 };
