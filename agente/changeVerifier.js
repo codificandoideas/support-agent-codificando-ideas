@@ -184,6 +184,23 @@ function overflowIssues(before, after) {
         .map(([, label]) => `En ${file} la página ahora se desborda a lo ancho en ${label} (aparece scroll horizontal): un margen, padding o ancho quedó demasiado grande; usa una medida menor, % o max-width.`));
 }
 
+// "cambia X por Y": gemma (editor, revisor y verificador) a veces lee "el título Contacto por Hablemos" como poner el texto
+// "Contacto por Hablemos" y lo aprueba. Es ese error si la frase aparece nueva, X ya estaba y no se reemplazó en ningún lado,
+// e Y no estaba: así un texto nuevo que lleva "por" ("lunes a viernes por la mañana") no se toma como reemplazo.
+// Por palabras, sin puntuación ni comillas: "¿... Contacto por Hablemos?" y "\"Contacto\" por \"Hablemos\"" cuentan igual.
+function replacementIssues(instruction, before, after) {
+    const words = text => normalize(text).match(/[\p{L}\p{N}$@-]+/gu) || [];
+    const siteWords = pages => words(Object.values(pages).map(page => `${page?.snapshot?.title || ""} ${page?.snapshot?.bodyText || ""}`).join(" "));
+    const previous = siteWords(before), current = siteWords(after);
+    const count = (list, word) => list.filter(item => item === word).length;
+    const has = (list, phrase) => ` ${list.join(" ")} `.includes(` ${phrase} `);
+    const request = words(clientRequest(instruction));
+    return request.flatMap((word, i) => word === "por" && i > 0 && i < request.length - 1 ? [[request[i - 1], request[i + 1]]] : [])
+        .filter(([old, replacement]) => has(current, `${old} por ${replacement}`) && !has(previous, `${old} por ${replacement}`) &&
+            count(previous, old) > 0 && count(current, old) >= count(previous, old) && !count(previous, replacement))
+        .map(([old, replacement]) => `Se puso el texto "${old} por ${replacement}" tal cual y "${old}" sigue igual: la solicitud pide reemplazar "${old}" por "${replacement}".`);
+}
+
 async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "") {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
@@ -314,7 +331,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
             result.issues.push(...brokenImages);
         }
 
-        const sharedIssues = sharedSectionIssues(instruction, before, after);
+        const sharedIssues = [...sharedSectionIssues(instruction, before, after), ...replacementIssues(instruction, before, after)];
         if (sharedIssues.length) {
             result.approved = false;
             result.issues.push(...sharedIssues);
