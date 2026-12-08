@@ -8,8 +8,11 @@ const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 32768;
 // Tope de la respuesta: un bucle de generación termina en done_reason "length" (y se reintenta) antes de OLLAMA_TIMEOUT_MS.
 // shortcut: 4096 tokens ≈ 4 min a ~17 tok/s en CPU; subirlo si un archivo editado no cabe en la respuesta.
 const NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT) || 4096;
-// Límite de CADA intento a Ollama (el reintento tiene el suyo): en CPU el primero puede gastar casi todo antes de "length".
+// Límite TOTAL de CADA intento a Ollama (fetch + lectura del stream; el reintento tiene el suyo): en CPU el primero puede gastar casi todo antes de "length".
 const OLLAMA_TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS) || 5 * 60 * 1000;
+// Además, tras el primer trozo, un silencio más largo que esto corta el intento (Ollama colgado a mitad de la generación).
+// shortcut: tope fijo derivado de OLLAMA_TIMEOUT_MS, hacerlo variable propia si un modelo legítimo tarda más entre tokens.
+const IDLE_MS = Math.min(120000, OLLAMA_TIMEOUT_MS / 3);
 const TIMEOUT_MINUTES = OLLAMA_TIMEOUT_MS / 60000;
 // Ollama lee un string como duración ("30m"); "-1" o segundos sin unidad van como número o responde 400.
 const KEEP_ALIVE = /^-?\d+$/.test(process.env.OLLAMA_KEEP_ALIVE || "") ? Number(process.env.OLLAMA_KEEP_ALIVE) : process.env.OLLAMA_KEEP_ALIVE || "30m";
@@ -24,9 +27,43 @@ const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").
 // Palabras sin acentos, mayúsculas, comillas ni puntuación ("555-1234" y "$250" son una palabra).
 const words = text => normalize(text).match(/[\p{L}\p{N}$@-]+/gu) || [];
 
-// gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" o done_reason "length".
+// Lee el NDJSON de Ollama y devuelve lo mismo que sin stream: la última línea con el contenido de todas concatenado.
+// Una línea {"error"} se devuelve tal cual; un stream que termina sin done:true es un error (nunca contenido parcial).
+async function readOllamaStream(response, onChunk) {
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let content = "";
+    let valid;
+    const parse = line => {
+        const data = JSON.parse(line);
+        if (data.error != null) return data;
+        // Igual que sin stream: un message.content que falta o no es texto lo rechaza chatOllama, no se convierte a "".
+        if (typeof data.message?.content === "string") {
+            content += data.message.content;
+            valid ??= true;
+        } else if (data.message !== undefined) valid = false;
+        if (data.done) return { ...data, message: valid ? { role: "assistant", content } : undefined };
+    };
+    for await (const chunk of response.body) {
+        onChunk();
+        buffer += decoder.decode(chunk, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        for (const line of lines) {
+            const data = line.trim() && parse(line);
+            if (data) return data;
+        }
+    }
+    buffer += decoder.decode();
+    const data = buffer.trim() && parse(buffer);
+    if (data) return data;
+    throw new Error("La respuesta de Ollama terminó sin done:true (incompleta).");
+}
+
+// gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" (o una línea de error en el stream) o done_reason "length".
 // Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
-// Si un intento pasa de OLLAMA_TIMEOUT_MS lanza AbortError (quien llama pone el mensaje).
+// Si un intento pasa de OLLAMA_TIMEOUT_MS en total, o de IDLE_MS sin datos tras el primer trozo, lanza AbortError (quien llama pone el mensaje).
+// shortcut: el mensaje de quien llama habla de minutos totales aunque el corte sea por inactividad; distinguirlos si confunde al diagnosticar.
 async function chatOllama(messages) {
     let repeated = false;
     for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
@@ -34,6 +71,8 @@ async function chatOllama(messages) {
         const controller = new AbortController();
         // Un prompt grande necesita más prefill en CPU: ~15 ms por token (≈4 caracteres) que pase de ~5k tokens.
         const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS + Math.max(0, JSON.stringify(messages).length - 20000) * 5);
+        let idle;
+        let finished = false;
         try {
             const response = await fetch(OLLAMA_URL, {
                 method: "POST",
@@ -41,7 +80,9 @@ async function chatOllama(messages) {
                 // think: false: gemma4 "piensa" en inglés cientos de tokens antes del JSON (minutos en CPU) y no se usa.
                 // keep_alive: Ollama descarga el modelo tras 5 min sin uso y el siguiente cambio paga ~11 s de carga. Es el mismo en
                 // todas las llamadas (otro valor recarga). La RAM de la laptop es justa: se baja con OLLAMA_KEEP_ALIVE.
-                body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: false, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
+                // Sin stream, undici corta a los 300 s esperando cabeceras (headersTimeout) aunque OLLAMA_TIMEOUT_MS sea mayor; con stream llegan con el primer token.
+                // shortcut: si Ollama no manda cabeceras hasta el primer token, un prefill de más de 300 s sigue cortando; medirlo con una página grande real.
+                body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: true, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
                 signal: controller.signal
             });
 
@@ -56,7 +97,23 @@ async function chatOllama(messages) {
                 throw new Error(`Ollama respondió ${response.status}: ${detail.slice(0, 500)}`);
             }
 
-            const data = await response.json();
+            // Los mocks de las pruebas responden JSON de una pieza (o sin headers): se leen como antes.
+            const data = response.headers?.get?.("content-type")?.includes("ndjson")
+                ? await readOllamaStream(response, () => {
+                    clearTimeout(idle);
+                    idle = setTimeout(() => controller.abort(), IDLE_MS);
+                })
+                : await response.json();
+            // Con cabeceras ya enviadas, Ollama avisa del bucle con una línea de error y status 200: mismo trato que el 500.
+            if (data.error != null) {
+                if (/repeat limit/i.test(data.error)) {
+                    repeated = true;
+                    if (retry) continue;
+                    break;
+                }
+                throw new Error(`Ollama respondió error: ${String(data.error).slice(0, 500)}`);
+            }
+            finished = true;
             if (data.done_reason === "length") {
                 repeated = false;
                 if (retry) continue;
@@ -68,6 +125,9 @@ async function chatOllama(messages) {
             return data.message.content;
         } finally {
             clearTimeout(timeout);
+            clearTimeout(idle);
+            // Cuerpo sin leer hasta done:true (error, corte o excepción): se cierra la conexión antes del reintento o del throw.
+            if (!finished) controller.abort();
         }
     }
     const loop = new Error("El modelo se cortó dos veces antes de terminar (se repetía o la respuesta no cabía). Prueba con una solicitud más corta o más concreta.");
