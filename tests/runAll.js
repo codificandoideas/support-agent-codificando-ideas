@@ -37,7 +37,8 @@ const tests = [
   "tests/testVerifierMultiPart.js",
   "tests/testConcepts.js",
   "tests/testVerifierRules.js",
-  "tests/testReaction.js"
+  "tests/testReaction.js",
+  "tests/testTitleToH1.js"
 ];
 
 let passed = 0;

@@ -1317,8 +1317,35 @@ const TITLE_TAG = /<title\b[^>]*>[\s\S]*?<\/title\s*>/i;
 const HEAD = /<head\b[\s\S]*?<\/head\s*>/i;
 // Solo el <title> del <head> es la pestaña: el de un <svg> es el texto del ícono.
 const tabTitle = html => TITLE_TAG.exec(HEAD.exec(html)?.[0] || "")?.[0];
+// gemma lleva "el título X por Y" al <title>, y la solicitud trae el texto viejo exacto: si X es el <h1> de la página,
+// el reemplazo va ahí sin adivinar. Devuelve los edits con el del <h1> añadido, o null si algo no calza.
+// Dónde termina Y no se sabe por la frase ("por Pan y Café", "por Hablemos para que suene cercano"): solo se acepta si el
+// <title> que puso gemma (tabText) es Y o "X por Y", y "el título" es el objeto ("el color del título X por rojo" no).
+// shortcut: solo un <h1> sin etiquetas internas cuyo texto es exactamente X; con <span> u otro h2, mejorar con keepInlineTags si el bench lo pide.
+function titleToH1(file, original, edits, instruction, pages = [], tabText = "") {
+  const request = clientRequest(instruction);
+  if (/\bno\s+(?:cambies|cambie|cambien|modifiques|modifique|toques|toque)\b/i.test(request)) return null;
+  const pair = /(?:^|\s)el\s+t[ií]tulo(?:\s+principal)?\s+["“']?(.+?)["”']?\s+por\s+["“']?(.+?)["”']?(?=\s+(?:y|en)\s|[.,;?!]|$)/i.exec(request);
+  if (!pair) return null;
+  const [from, to] = [pair[1].trim(), pair[2].trim()];
+  const flat = text => normalize(text).replace(/\s+/g, " ").trim();
+  if (![flat(to), flat(`${from} por ${to}`)].includes(flat(tabText.replace(/<[^>]*>/g, "")))) return null;
+  const named = namedPages(instruction, pages);
+  if (named.length && !named.includes(file)) return null;
+  const h1s = [...original.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/gi)];
+  if (h1s.length !== 1 || h1s[0][1].includes("<") || h1s[0][1].replace(/\s+/g, " ").trim() !== from) return null;
+  const [tag, inner] = h1s[0];
+  const start = h1s[0].index, end = start + tag.length;
+  if (edits.some(edit => {
+    const at = original.indexOf(edit.find);
+    return at < end && at + edit.find.length > start;
+  })) return null;
+  const open = tag.slice(0, tag.indexOf(">") + 1);
+  return [...edits, { find: tag, replace: open + inner.replace(inner.trim(), () => to) + tag.slice(open.length + inner.length) }];
+}
+
 // gemma lleva el "título" pedido (o el índice de páginas) al <title> de la pestaña: si la solicitud no la nombra, se restaura.
-function stripUnrequestedTitle(changes, originalFiles, instruction) {
+function stripUnrequestedTitle(changes, originalFiles, instruction, proposal) {
   const request = clientRequest(instruction);
   if (/pestana|<title>|\btitle\b|\bseo\b|navegador|buscador|\ben google\b/.test(normalize(request))) return changes;
   // shortcut: solo una marca de 2 o más palabras ("cambia Mi Empresa por Panadería Sol en todo el sitio") puede cambiar el <title>,
@@ -1352,9 +1379,15 @@ function stripUnrequestedTitle(changes, originalFiles, instruction) {
           const at = original.indexOf(edit.find);
           return edit.find !== edit.replace && !(at >= from && at + edit.find.length <= from + was.length);
         });
+      const withH1 = titleToH1(change.file, original, edits, instruction, htmlFiles(originalFiles), now);
+      if (withH1) edits = withH1;
       content = edits.length ? applyEdits(change.file, original, edits, {}, instruction).content : original;
       // Un edit que cruza el borde del <title> no se puede separar: ante la duda, a la reparación.
       if (tabTitle(content) !== was) throw new Error("Se cambió el título de la pestaña (<title>) y no se pidió; el título principal visible es el <h1>.");
+      const note = `Se cambió el título visible (<h1>) de ${change.file}; la pestaña (<title>) se dejó igual.`;
+      if (withH1 && proposal && typeof proposal === "object") {
+        proposal.limitations = [...[].concat(proposal.limitations ?? []).filter(text => text !== note), note];
+      }
     }
     if (content !== original) kept.push({ ...change, content, ...(edits && { edits }) });
   }
@@ -1685,7 +1718,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
   const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), siteForModel, clientContent.length);
   const prepareChanges = proposal => {
-    const valid = stripUnrequestedTitle(validateChanges(proposal, contextFiles, instruction), originalFiles, instruction);
+    const valid = stripUnrequestedTitle(validateChanges(proposal, contextFiles, instruction), originalFiles, instruction, proposal);
     const fixed = completeTruncatedCss(fixUploadPaths(valid, uploadedImages), originalFiles);
     return propagateShared(limitToNamedPages(fixed, originalFiles, instruction, proposal), originalFiles, instruction);
   };
