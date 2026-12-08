@@ -97,6 +97,18 @@ const mock = http.createServer((req, res) => {
     await assert.rejects(run(Array.from({ length: 6 }, () => [800, piece("x")])), error => error.name === "AbortError");
     assert.ok(Date.now() - start < LIMIT + 700, `cortó a los ${Date.now() - start} ms`);
     console.log("✓ el tope total también cubre la lectura del cuerpo");
+
+    // h) El fetch lleva el dispatcher propio: sin él, undici corta a los 300 s esperando cabeceras (no se puede esperar aquí).
+    const realFetch = global.fetch;
+    let options;
+    global.fetch = (url, opts) => { options = opts; return realFetch(url, opts); };
+    try {
+      assert.equal(await run([[0, piece("{\"h\":8}")], [0, done()]]), "{\"h\":8}");
+    } finally {
+      global.fetch = realFetch;
+    }
+    assert.ok(options.dispatcher instanceof require("undici").Agent, "chatOllama debe pasar su Agent de undici");
+    console.log("✓ (h) fetch con dispatcher sin el headersTimeout de 300 s");
   } finally {
     mock.closeAllConnections();
     mock.close();

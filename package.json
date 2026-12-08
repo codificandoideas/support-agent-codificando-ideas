@@ -11,6 +11,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "playwright": "^1.65.0"
+    "playwright": "^1.65.0",
+    "undici": "6.29.1"
   }
 }

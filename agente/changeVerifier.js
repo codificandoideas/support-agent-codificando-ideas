@@ -1,4 +1,7 @@
 const { SITE_ORIGIN } = require("./browser");
+// Nuestros topes (total e inactividad) son los que mandan: el fetch de Node (undici) corta a los 300 s esperando
+// cabeceras, y Ollama no las manda hasta el primer token (una página de 46 KB tarda ~5 min de prefill en CPU).
+const ollamaAgent = new (require("undici").Agent)({ headersTimeout: 0, bodyTimeout: 0 });
 
 const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
 const OLLAMA_URL =
@@ -80,10 +83,10 @@ async function chatOllama(messages) {
                 // think: false: gemma4 "piensa" en inglés cientos de tokens antes del JSON (minutos en CPU) y no se usa.
                 // keep_alive: Ollama descarga el modelo tras 5 min sin uso y el siguiente cambio paga ~11 s de carga. Es el mismo en
                 // todas las llamadas (otro valor recarga). La RAM de la laptop es justa: se baja con OLLAMA_KEEP_ALIVE.
-                // Sin stream, undici corta a los 300 s esperando cabeceras (headersTimeout) aunque OLLAMA_TIMEOUT_MS sea mayor; con stream llegan con el primer token.
-                // shortcut: si Ollama no manda cabeceras hasta el primer token, un prefill de más de 300 s sigue cortando; medirlo con una página grande real.
+                // Con stream, la respuesta llega trozo a trozo y el tope de inactividad detecta un Ollama colgado a mitad de la generación.
                 body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: true, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
-                signal: controller.signal
+                signal: controller.signal,
+                dispatcher: ollamaAgent
             });
 
             if (!response.ok) {
