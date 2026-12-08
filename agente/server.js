@@ -16,7 +16,10 @@ const {
   chatOllama,
   TIMEOUT_MINUTES,
   NUM_PREDICT,
-  IMAGE_HINT
+  IMAGE_HINT,
+  normalize,
+  MODEL,
+  OLLAMA_URL
 } = require("./changeVerifier");
 const { verifyFileIntegrity, hashSiteFiles, verifyOtherFiles } = require("./changeIntegrity");
 const { restoreOriginalFiles: restoreFiles } = require("./restoration");
@@ -53,8 +56,6 @@ if (PUBLIC_URL && AGENT_TOKEN.length < 16) {
   // Sin contraseña, cualquiera en internet podría pedir cambios al sitio del cliente.
   throw new Error("AGENT_PUBLIC_URL requiere AGENT_TOKEN de al menos 16 caracteres.");
 }
-const MODEL = process.env.OLLAMA_MODEL || "gemma4:e2b";
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434/api/chat";
 
 const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js"]);
 // Límites de lo que recibe el modelo: un sitio mayor se edita por partes (modelSite). El respaldo y la integridad usan el sitio completo.
@@ -63,7 +64,6 @@ const MAX_FILE_CHARS = 50000;
 const MAX_TOTAL_CHARS = 2000000;
 // Lo que cabe en el prompt del modelo (~3 caracteres por token, por debajo de OLLAMA_NUM_CTX menos la respuesta).
 const MAX_PROMPT_CHARS = 60000;
-const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 32768;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGES = 6;
 // Las imágenes viajan en base64 dentro del JSON (~4/3 de su tamaño).
@@ -241,7 +241,6 @@ async function askOllama(messages) {
 }
 
 const htmlFiles = files => Object.keys(files).filter(file => path.extname(file).toLowerCase() === ".html");
-const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 // Índice de páginas para el modelo y, si el sitio no cabe en el prompt, solo las páginas que nombra la solicitud.
 function selectContext(instruction, files, extraChars = 0) {
@@ -2969,6 +2968,5 @@ module.exports = {
   validateChanges,
   fixUploadPaths,
   EDIT_ONLY_RULE,
-  imageSize,
   server
 };

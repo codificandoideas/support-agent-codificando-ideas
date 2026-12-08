@@ -9,11 +9,9 @@ screenshots/
 
 # Respaldos manuales
 *.bak
-*.v3-backup
 
 # Entornos temporales de pruebas
 tests/real-flow.*/
-tests/runtime-*
 
 # Worktrees de vista previa y estado de aprobaciones
 previews/

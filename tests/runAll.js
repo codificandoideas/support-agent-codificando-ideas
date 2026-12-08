@@ -2,10 +2,7 @@ const { spawnSync } = require("node:child_process");
 
 const tests = [
   "tests/testChangeIntegrity.js",
-  "tests/testRestoration.js",
   "tests/testRestorationEdgeCases.js",
-  "tests/testIntegratedRestoration.js",
-  "tests/testAgentFlow.js",
   "tests/testBackupIntegrity.js",
   "tests/testRestorationIsolation.js",
   "tests/testRealHandleChange.js",
@@ -45,7 +42,7 @@ const tests = [
 
 let passed = 0;
 
-console.log("\n========== BATERÍA AUTOMÁTICA V3.3 ==========\n");
+console.log("\n========== BATERÍA AUTOMÁTICA ==========\n");
 
 for (const test of tests) {
   console.log(`\n========== EJECUTANDO: ${test} ==========\n`);

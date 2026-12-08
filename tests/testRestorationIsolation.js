@@ -95,16 +95,18 @@ function test(name, callback) {
 }
 
 // 1. Restaurar HTML y CSS modificados.
-test("Restaurar HTML y CSS originales", () => {
+test("Restaurar HTML, CSS y JS originales", () => {
   const original = {
     "index.html": "<h1>Original</h1>",
-    "css/styles.css": "body { color: black; }"
+    "css/styles.css": "body { color: black; }",
+    "js/main.js": "console.log('original');"
   };
 
   const context = createCase("content", original);
 
   writeFile(context.siteDir, "index.html", "<h1>Modificado</h1>");
   writeFile(context.siteDir, "css/styles.css", "body { color: red; }");
+  writeFile(context.siteDir, "js/main.js", "console.log('modificado');");
 
   const result = restore(context, original);
 
@@ -116,6 +118,10 @@ test("Restaurar HTML y CSS originales", () => {
   assert.equal(
     fs.readFileSync(path.join(context.siteDir, "css/styles.css"), "utf8"),
     original["css/styles.css"]
+  );
+  assert.equal(
+    fs.readFileSync(path.join(context.siteDir, "js/main.js"), "utf8"),
+    original["js/main.js"]
   );
 });
 
@@ -137,6 +143,7 @@ test("Eliminar HTML, CSS y JS inesperados", () => {
   assert.equal(fs.existsSync(path.join(context.siteDir, "extra.html")), false);
   assert.equal(fs.existsSync(path.join(context.siteDir, "css/extra.css")), false);
   assert.equal(fs.existsSync(path.join(context.siteDir, "js/extra.js")), false);
+  assert.deepEqual(collectSiteFiles(context.siteDir), ["index.html"]);
 });
 
 // 3. Conservar archivos ocultos: el agente nunca los edita (collectSiteFiles los salta).
@@ -206,6 +213,32 @@ test("Conservar assets y node_modules", () => {
     fs.existsSync(path.join(context.siteDir, "node_modules/example/data.txt")),
     true
   );
+});
+
+// 5b. Recursos y archivos no administrados quedan con su contenido (venía de testRestoration.js y testIntegratedRestoration.js).
+test("Conservar assets, dist, build y archivos no administrados", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("unmanaged", original);
+  const kept = {
+    "assets/logo.png": "IMAGEN",
+    "assets/extra.js": "RECURSO",
+    "documento.txt": "IMPORTANTE",
+    "dist/x.js": "contenido-dist",
+    "build/x.js": "contenido-build"
+  };
+
+  for (const [file, content] of Object.entries(kept)) {
+    writeFile(context.siteDir, file, content);
+  }
+
+  restore(context, original);
+
+  for (const [file, content] of Object.entries(kept)) {
+    assert.equal(fs.readFileSync(path.join(context.siteDir, file), "utf8"), content, file);
+  }
 });
 
 // 6. Saltar enlaces simbólicos.

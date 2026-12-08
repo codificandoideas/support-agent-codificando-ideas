@@ -560,6 +560,9 @@ module.exports = {
     TIMEOUT_MINUTES,
     NUM_PREDICT,
     IMAGE_HINT,
-    MAX_INSPECTION_CHARS
+    MAX_INSPECTION_CHARS,
+    normalize,
+    MODEL,
+    OLLAMA_URL
 };
 
