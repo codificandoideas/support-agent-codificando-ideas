@@ -106,8 +106,13 @@ if (process.argv[2] === "--child") {
     const start = Date.now();
     try {
       const response = await realFetch(url, options);
-      response.clone().json().then(data => calls.push({ stage, s: (Date.now() - start) / 1000, content: data.message?.content?.slice(0, 600),
-        promptTokens: data.prompt_eval_count, outTokens: data.eval_count, genS: data.eval_duration / 1e9, loadS: data.load_duration / 1e9 })).catch(() => {});
+      // JSON de una línea o NDJSON (stream): la última línea trae los tiempos y el contenido va repartido en todas.
+      response.clone().text().then(text => {
+        const lines = text.split("\n").filter(line => line.trim()).map(line => JSON.parse(line));
+        const data = { ...lines.at(-1), message: { content: lines.map(line => line.message?.content || "").join("") } };
+        calls.push({ stage, s: (Date.now() - start) / 1000, content: data.message?.content?.slice(0, 600),
+          promptTokens: data.prompt_eval_count, outTokens: data.eval_count, genS: data.eval_duration / 1e9, loadS: data.load_duration / 1e9, error: data.error });
+      }).catch(error => calls.push({ stage, s: (Date.now() - start) / 1000, error: error.message }));
       return response;
     } catch (error) {
       calls.push({ stage, s: (Date.now() - start) / 1000, error: error.message });
