@@ -44,6 +44,6 @@ assert.equal(other.content, page.replace("img/a.png", "../img/otra.png"));
 assert.ok(editOnlyIssues(site, [other], [upload]).some(issue => issue.includes("../img/otra.png")));
 
 // (e) El editor pide cambiar la regla CSS en vez de agregar style.
-assert.ok(EDIT_ONLY_RULE.includes("para márgenes, tamaños y colores de un elemento cambia el valor en la regla CSS existente que lo aplica; no agregues atributos style"));
+assert.ok(EDIT_ONLY_RULE.includes("para márgenes y tamaños cambia el valor en la regla CSS existente que aplica al elemento (main { margin: 20px; } -> main { margin: 40px; }); nunca agregues un style nuevo para márgenes o tamaños"));
 
 console.log("PASS: find tolerante, pista del fragmento real, rutas de imágenes subidas y regla de CSS");

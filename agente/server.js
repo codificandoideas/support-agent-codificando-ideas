@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 
 const { inspectSite } = require("./browser");
+const { pick } = require("./concepts");
 const {
   verifyChange,
   verifyCurrentState,
@@ -79,7 +80,7 @@ const EDIT_ONLY_RULE = EDIT_ONLY
   · el href de enlaces <a> existentes, también ponerle href a un <a> que no lo tenía (http, https, mailto, tel, sms, rutas del sitio o el mismo esquema que ya usa otro enlace del sitio, como whatsapp://), y en esos enlaces target (_blank o _self) y rel (noopener, noreferrer, nofollow); el action de un <form>, pero solo hacia una ruta del sitio, un dominio que el sitio ya usa en sus enlaces o formularios, o un servicio de formularios (https://formspree.io/f/..., https://formsubmit.co/..., https://getform.io/f/...); un mailto: solo con correos de un dominio que el sitio ya usa; nunca a otro dominio, porque ahí se irían los datos de los visitantes; y, para Formspree, method="POST" en el <form> y name en los campos que no lo tengan (los name existentes no se cambian);
   · el content de <meta> description, keywords, author, application-name, theme-color, og:title, og:description, og:site_name, og:image:alt, twitter:title, twitter:description y twitter:image:alt; el content de etiquetas con itemprop telephone, price, priceCurrency, name, description, address, email u openingHours y el datetime de <time> (cámbialos junto con el texto visible); y los textos y números del JSON-LD (<script type="application/ld+json">), sin cambiar sus claves; una lista de textos (sameAs, openingHours) o de objetos con las mismas claves (openingHoursSpecification: un día más) puede crecer o achicarse (si cambias un teléfono, nombre, dirección o red social, cámbialo también ahí);
   · colores y fondos en CSS, atributos style y bloques <style>: el valor de color, background, background-color, background-image, border-color, outline-color, accent-color, caret-color, text-decoration-color, fill y stroke (también agregar esas declaraciones a una regla o style existente, o poner style="color:..." en una etiqueta); cualquier #hex, rgb(), hsl() u oklch() dentro de otras propiedades (y colores con nombre o var(--x) en border, outline y box-shadow); variables --nombre que ya tengan un color; fill/stroke de SVG; bgcolor y <font color> de sitios antiguos; y las clases de color de Tailwind (bg-blue-500 → bg-red-500) o Bootstrap (bg-primary, text-danger, btn-success, bg-primary-subtle);
-  · márgenes, espaciados y tamaños en CSS, atributos style y bloques <style>: el valor de margin, padding (y sus lados), font-size, font-weight, line-height, letter-spacing, width, height, min-/max-width/height, gap, border-radius y border-width (solo cambiar el valor de una declaración que ya está, con medidas como 24px, 1.5rem, 50%, auto o clamp(...); no agregues ni quites declaraciones, no uses 0 en font-size, width o height ni valores negativos salvo un margin chico); el grosor en border: 1px solid → 2px solid; width/height de un <svg> o <iframe>; variables --nombre que ya tengan una medida con unidad; y las clases de tamaño de Tailwind (mt-4 → mt-8, p-[20px], text-lg → text-xl, w-1/2, rounded-lg) o Bootstrap (mb-3 → mb-5, fs-4, fw-bold, rounded-pill), cambiando solo el número o tamaño de una clase que ya está; para márgenes, tamaños y colores de un elemento cambia el valor en la regla CSS existente que lo aplica; no agregues atributos style;
+  · márgenes, espaciados y tamaños en una regla CSS (archivo .css o bloque <style>) o en un style="..." que YA exista: el valor de margin, padding (y sus lados), font-size, font-weight, line-height, letter-spacing, width, height, min-/max-width/height, gap, border-radius y border-width (solo cambiar el valor de una declaración que ya está, con medidas como 24px, 1.5rem, 50%, auto o clamp(...); no agregues ni quites declaraciones, no uses 0 en font-size, width o height ni valores negativos salvo un margin chico); el grosor en border: 1px solid → 2px solid; width/height de un <svg> o <iframe>; variables --nombre que ya tengan una medida con unidad; y las clases de tamaño de Tailwind (mt-4 → mt-8, p-[20px], text-lg → text-xl, w-1/2, rounded-lg) o Bootstrap (mb-3 → mb-5, fs-4, fw-bold, rounded-pill), cambiando solo el número o tamaño de una clase que ya está; para márgenes y tamaños cambia el valor en la regla CSS existente que aplica al elemento (main { margin: 20px; } -> main { margin: 40px; }); nunca agregues un style nuevo para márgenes o tamaños;
   · el src (o data-src) de <iframe> existentes por un mapa o video incrustable: https://www.google.com/maps/embed?pb=... (copiado de Google Maps; nunca inventes un pb) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed (la dirección con %20 en vez de espacios), https://www.openstreetmap.org/export/embed.html?bbox=... (mover un mapa de OpenStreetMap que ya estaba), https://www.youtube.com/embed/ID (convierte youtu.be/ID, watch?v=ID o shorts/ID a ese formato) o https://player.vimeo.com/video/ID (de vimeo.com/ID); un mapa de Google My Maps (https://www.google.com/maps/d/embed?mid=...); o, en un iframe de otro servicio que ya está (Spotify, Google Forms, Google Calendar), otra URL del mismo servicio;
   · el ícono de una red social (clases fa-* con fas/far/fab, bi-*, ri-* o bx/bxl-*/bxs-* de <i>/<span>);
   · repetir o quitar un bloque que ya tenga al lado un hermano idéntico en etiquetas (una tarjeta de servicio, un <li>, una red social, una pregunta de acordeón), cambiando sus textos e imágenes; el <a> de un bloque repetido solo puede llevar a una página del sitio, a un dominio que el sitio ya enlazaba o a una red social (facebook, instagram, tiktok, x/twitter, linkedin, youtube, wa.me, threads, pinterest); si tiene ids, usa ids nuevos y únicos (con sus data-bs-target, aria-controls y for); en un carrusel, agrega o quita también su indicador (data-bs-slide-to). Al repetir un bloque, si el cliente no subió una imagen para él, deja la misma imagen del bloque copiado: nunca inventes rutas; copia su style tal cual (--i, animation-delay) y, si su <img> no tenía alt, ponle uno. Si quitas el elemento activo o abierto (el primero de un acordeón, un nav o un carrusel), pasa su clase active/show (y aria-expanded/aria-current) al siguiente.
@@ -244,10 +245,12 @@ const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").
 // Índice de páginas para el modelo y, si el sitio no cabe en el prompt, solo las páginas que nombra la solicitud.
 function selectContext(instruction, files, extraChars = 0) {
   const pages = htmlFiles(files);
-  const titles = Object.fromEntries(pages.map(file => [file,
+  const heads = Object.fromEntries(pages.map(file => [file,
     [/<title[^>]*>([\s\S]*?)<\/title>/i, /<h1[^>]*>([\s\S]*?)<\/h1>/i]
-      .map(re => (re.exec(files[file])?.[1] || "").replace(/<[^>]*>|\s+/g, " ").trim()).join(" | ")]));
-  const pageIndex = pages.length > 1 ? pages.map(file => `${file} → ${titles[file]}`).join("\n") : "";
+      .map(re => (re.exec(files[file])?.[1] || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim())]));
+  const titles = Object.fromEntries(pages.map(file => [file, heads[file].join(" ")]));
+  // Etiquetado: con "archivo → título | h1" gemma copiaba el índice al <title> y al <h1> de todas las páginas.
+  const pageIndex = pages.length > 1 ? pages.map(file => `- ${file}: pestaña «${heads[file][0]}», h1 «${heads[file][1]}»`).join("\n") : "";
   // El índice y el contenido oficial también ocupan prompt.
   const budget = MAX_PROMPT_CHARS - pageIndex.length - extraChars;
   if (JSON.stringify(files).length <= budget) return { contextFiles: files, pageIndex };
@@ -301,6 +304,13 @@ function readClientContent() {
   return text && `CONTENIDO OFICIAL DEL CLIENTE:\nUsa estos datos tal cual cuando la solicitud los involucre. No inventes precios, teléfonos, horarios ni datos que no estén aquí o en la solicitud.\n${text}\n\n`;
 }
 
+// Va al inicio del mensaje user, nunca en el system: un system idéntico aprovecha la caché de prefijo de Ollama.
+const conceptsFor = instruction => {
+  // Con una imagen subida el pedido puede no nombrarla ("cambia el favicon"): igual necesita el concepto de imagen.
+  const help = pick(clientRequest(instruction) + (instruction.includes(IMAGE_HINT) ? " imagen" : ""));
+  return help ? `CÓMO FUNCIONA LO QUE SE PIDE:\n${help}\n\n` : "";
+};
+
 function buildEditorPrompt(instruction, files, pageIndex = "", clientContent = "") {
   return [
     {
@@ -318,11 +328,11 @@ REGLAS OBLIGATORIAS:
 - Si una petición no puede realizarse con los archivos disponibles, explica la limitación en "explanation" y no finjas que se hizo.
 - Si el sitio tiene varias páginas, edita la que nombra la solicitud (mira PÁGINAS DEL SITIO). Si esa página no está en ARCHIVOS ACTUALES, no la inventes: dilo en "limitations".
 - El header, el nav y el footer se repiten en todas las páginas: edítalos en una sola; el mismo cambio se copia solo a las demás.
-- No cambies el título de la pestaña si el usuario pidió cambiar un encabezado visible (h1, h2, etc.).
+- "Título", "título principal", "título de la página" o "encabezado" es el <h1> (o h2) visible; el título de la pestaña es <title> y solo se cambia si la solicitud nombra la pestaña, el navegador, buscadores o SEO.
 - Antes de responder, comprueba mentalmente que cada parte de la solicitud esté reflejada en el contenido final.
 - Devuelve exclusivamente JSON con esta estructura:
 {
-  "explanation": "resumen en español",
+  "explanation": "una frase corta (máx. 20 palabras)",
   "changes": [
     { "file": "index.html", "edits": [
       { "find": "<h1>Panadería <span>Sol</span></h1>", "replace": "<h1>Panadería <span>Luna</span></h1>" },
@@ -337,8 +347,8 @@ REGLAS OBLIGATORIAS:
     },
     {
       role: "user",
-      content: `SOLICITUD DEL USUARIO:\n${instruction}\n\n${clientContent}` +
-        (pageIndex ? `PÁGINAS DEL SITIO (archivo → título | h1):\n${pageIndex}\n\n` : "") +
+      content: `${conceptsFor(instruction)}SOLICITUD DEL USUARIO:\n${instruction}\n\n${clientContent}` +
+        (pageIndex ? `PÁGINAS DEL SITIO (solo para saber qué archivo es cada página; NO es una lista de cambios):\n${pageIndex}\n\n` : "") +
         `ARCHIVOS ACTUALES:\n${JSON.stringify(files)}`
     }
   ];
@@ -1028,11 +1038,12 @@ Devuelve exclusivamente JSON:
   "review": "explicación breve en español"
 }
 Usa approved=false si falta una parte solicitada, se modificó el elemento equivocado o se dañó contenido ajeno a la solicitud.
+Aprueba si cada parte de la solicitud está en DESPUÉS y lo demás quedó igual. No pidas mejoras ni cambios que la solicitud no menciona. Conservar etiquetas internas (<span>, <strong>, <a>) al cambiar un texto es correcto. Que el header/nav/footer se copie a otras páginas es lo esperado. Rechaza si se cambió el <title> (pestaña) sin que se pidiera.
 No ejecutes ni propongas comandos.`
     },
     {
       role: "user",
-      content: `SOLICITUD:\n${instruction}\n\n${clientContent}ANTES:\n${JSON.stringify(touched)}\n\nDESPUÉS PROPUESTO (archivo completo, o edits find→replace sobre ANTES):\n${JSON.stringify(own.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}` +
+      content: `${conceptsFor(instruction)}SOLICITUD:\n${instruction}\n\n${clientContent}ANTES:\n${JSON.stringify(touched)}\n\nDESPUÉS PROPUESTO (archivo completo, o edits find→replace sobre ANTES):\n${JSON.stringify(own.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}` +
         (copies.length ? `\n\nEl mismo cambio de header/nav/footer se copia también a: ${copies.join(", ")}` : "")
     }
   ]);
@@ -1045,18 +1056,19 @@ async function repairChanges(instruction, before, proposed, issues, clientConten
       content: `Corrige una propuesta de cambios web que un revisor encontró incompleta.
 Devuelve exclusivamente JSON con:
 {
-  "explanation": "resumen en español",
+  "explanation": "una frase corta (máx. 20 palabras)",
   "changes": [{"file":"ruta existente","edits":[{"find":"<h2>Nuestros <em>servicios</em></h2>","replace":"<h2>Nuestros <em>productos</em></h2>"}]}],
   "completedTasks": ["..."],
   "limitations": []
 }
 No devuelvas archivos completos: cada "find" es un fragmento copiado EXACTO de ARCHIVOS ANTES (con sus etiquetas internas <span>, <strong>, <em>, <a>), lo bastante largo para aparecer UNA sola vez, y "replace" es ese fragmento ya corregido; los find de un archivo no se solapan.
 Solo modifica archivos que existan en el conjunto proporcionado. Conserva todo lo que no necesite cambiar.
-Devuelve TODOS los archivos que deben quedar cambiados (también los de la propuesta que ya estaban bien): un archivo que no devuelvas vuelve a su versión original. Atiende todos los problemas del revisor y todas las partes de la solicitud.${EDIT_ONLY_RULE}`
+El header, el nav y el footer se repiten en todas las páginas: corrígelos en UNA sola página; el agente copia el cambio a las demás con sus rutas. No devuelvas otras páginas solo por el menú.
+Devuelve TODOS los archivos que editaste tú (no las copias del header/nav/footer), también los de la propuesta que ya estaban bien: un archivo que no devuelvas vuelve a su versión original. Atiende todos los problemas del revisor y todas las partes de la solicitud.${EDIT_ONLY_RULE}`
     },
     {
       role: "user",
-      content: `SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
+      content: `${conceptsFor(instruction)}SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
     }
   ]);
 }
@@ -2593,6 +2605,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  buildEditorPrompt,
   handleChange,
   failInterruptedChanges,
   collectSiteFiles,

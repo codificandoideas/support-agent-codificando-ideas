@@ -89,7 +89,7 @@ const edit = (file, from, to) => {
     assert.deepEqual(result.modifiedFiles, ["servicios.html"]);
     assert.match(read("servicios.html"), /<h1>Servicios 2026<\/h1>/);
     assert.equal(read("index.html"), original["index.html"]);
-    assert.match(prompts.plan[0], /PÁGINAS DEL SITIO[\s\S]*servicios\.html → Servicios \| Mi Empresa \| Nuestros servicios/);
+    assert.match(prompts.plan[0], /PÁGINAS DEL SITIO[\s\S]*servicios\.html: pestaña «Servicios \| Mi Empresa», h1 «Nuestros servicios»/);
     assert.match(prompts.verify[0], /PÁGINAS MODIFICADAS: servicios\.html\n/);
     assert.match(prompts.verify[0], /INSPECCIÓN DESPUÉS:[\s\S]*Servicios 2026/, "el verificador debe ver la página cambiada");
     assert.match(prompts.verify[0], /OTRAS PÁGINAS:[\s\S]*"file":"index\.html","sinCambios":true/);
@@ -272,7 +272,7 @@ const edit = (file, from, to) => {
     assert.deepEqual(result.modifiedFiles, ["contacto.html"]);
     assert.match(read("contacto.html"), /Horario: 10 a 19/);
     const plan = prompts.plan[0];
-    assert.match(plan, /pages\/relleno-7\.html → Página 7 \| Relleno 7/, "el índice lista todas las páginas");
+    assert.match(plan, /pages\/relleno-7\.html: pestaña «Página 7», h1 «Relleno 7»/, "el índice lista todas las páginas");
     assert.match(plan, /Horario: 9 a 18/, "la página pedida va completa");
     assert.match(plan, /styles\.css/, "el CSS cabe y se manda");
     assert.doesNotMatch(plan, /RELLENO-TEXTO-7/, "las páginas que no se piden no se mandan");
