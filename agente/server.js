@@ -2660,7 +2660,9 @@ async function healthReport() {
   const last24h = Object.fromEntries(["finished", "failed", "approved", "rejected", "pending"].map(status => [status, recent.filter(entry => entry.status === status).length]));
   const seconds = recent.map(entry => entry.result?.seconds).filter(Number.isFinite);
   last24h.avgSeconds = seconds.length ? Math.round(seconds.reduce((a, b) => a + b, 0) / seconds.length) : null;
-  const failed = entry => entry.status === "failed" || (entry.status === "finished" && entry.result?.success === false);
+  // Fallo = error técnico (excepción del agente, Ollama o Playwright: status failed, o un 5xx/error en el resultado); un
+  // "no se pudo" legítimo (model_loop, not_satisfied, revisión rechazada) vuelve como finished con 422 y no cuenta.
+  const failed = entry => entry.status === "failed" || entry.result?.httpStatus >= 500 || Boolean(entry.result?.error);
   // Por cuándo terminó: aprobar o rechazar un pendiente viejo renueva updatedAt y cortaría la racha.
   const finished = entry => Date.parse(entry.finishedAt ?? entry.updatedAt);
   const ended = recent.filter(entry => entry.status !== "running").sort((a, b) => finished(b) - finished(a));

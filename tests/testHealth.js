@@ -97,13 +97,26 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     tags = "ok";
     console.log("✓ Ollama caído o sin el modelo: 503.");
 
-    writeState({ a: fail(30), b: fail(20), c: { ...ok(10), status: "finished", result: { success: false, message: "no se pudo", seconds: 20 } }, d: ok(60 * 30) });
+    // Así guarda startChange un "no se pudo" legítimo (pedido fuera de alcance, plan en bucle, ambiguo): finished y 422.
+    const noPudo = (minutes, extra = {}) => ({ status: "finished", instruction: "x", updatedAt: ago(minutes), result: { success: false, applied: false, message: "no se pudo", seconds: 20, httpStatus: 422, ...extra } });
+    writeState({ a: fail(30), b: fail(20), c: fail(10), d: ok(60 * 30) });
     result = await health();
     assert.equal(result.status, 503, JSON.stringify(result.json));
     assert.equal(result.json.last24h.consecutiveFailures, 3);
-    assert.equal(result.json.last24h.failed, 2);
-    assert.equal(result.json.last24h.finished, 1, "el éxito de hace 30 h no cuenta");
-    assert.equal(result.json.last24h.avgSeconds, 13);
+    assert.equal(result.json.last24h.failed, 3);
+    assert.equal(result.json.last24h.finished, 0, "el éxito de hace 30 h no cuenta");
+    assert.equal(result.json.last24h.avgSeconds, 10);
+    writeState({ a: noPudo(30, { status: "model_loop" }), b: noPudo(20, { status: "not_satisfied" }), c: noPudo(10, { limitations: ["agregar secciones no se puede"] }) });
+    result = await health();
+    assert.equal(result.status, 200, JSON.stringify(result.json));
+    assert.equal(result.json.last24h.consecutiveFailures, 0);
+    assert.equal(result.json.last24h.finished, 3);
+    // Un error técnico guardado como finished (5xx o con error) sí cuenta.
+    writeState({ a: noPudo(30, { httpStatus: 500 }), b: noPudo(20, { error: "Ollama respondió 500" }), c: fail(10) });
+    result = await health();
+    assert.equal(result.status, 503, JSON.stringify(result.json));
+    assert.equal(result.json.last24h.consecutiveFailures, 3);
+    console.log("✓ 3 \"no se pudo\" legítimos seguidos: 200; 3 errores técnicos: 503.");
     writeState({ a: fail(30), b: fail(20), c: ok(10), d: fail(40) });
     result = await health();
     assert.equal(result.status, 200, JSON.stringify(result.json));

@@ -116,7 +116,7 @@ async function main() {
   await approve(page);
   await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
   for (let i = 0; i < 2; i++) { await page.clock.fastForward(15000); await page.waitForTimeout(100); }
-  await page.waitForFunction(() => /publicado/.test(document.querySelector("#status").textContent));
+  await page.waitForFunction(() => /Aprobaste/.test(document.querySelector("#status").textContent));
   assert.equal(decisions, 3);
   await page.context().close();
   console.log("✓ Si en un reintento ya está libre, se aprueba.");
@@ -146,7 +146,7 @@ async function main() {
     method === "GET" ? json(route, 200, pending()) : json(route, 409, { success: false, error: "El cambio ya fue aprobado." })));
   await page.locator("#approve:enabled").waitFor();
   await approve(page);
-  await page.waitForFunction(() => /publicado/.test(document.querySelector("#status").textContent));
+  await page.waitForFunction(() => /Aprobaste/.test(document.querySelector("#status").textContent));
   assert.equal(await page.isHidden("#acciones"), true);
   assert.equal(await page.isHidden("#timer"), true);
   await page.context().close();

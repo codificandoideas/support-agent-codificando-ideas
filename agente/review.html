@@ -137,9 +137,9 @@
     const $ = selector => document.querySelector(selector);
     const LABELS = {
       pending: "Mira cómo queda y decide si lo publicamos.",
-      approved: "¡Listo! El cambio ya está publicado en tu sitio.",
+      approved: "¡Listo! Aprobaste el cambio; lo publicaremos en tu sitio en breve.",
       rejected: "Cambio rechazado. El equipo revisará tu comentario.",
-      expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo desde tu ticket."
+      expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo."
     };
     // 7 días si la API no manda expiresAt (dato viejo): mismo plazo que el servidor.
     const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -305,7 +305,7 @@
     fetch(`/api/change/${id}`)
       .then(async response => {
         if (response.ok) return show(await response.json());
-        if (response.status === 404) throw new Error("No encontramos este cambio. Revisa el enlace de tu ticket.");
+        if (response.status === 404) throw new Error("No encontramos este cambio. Revisa el enlace que te enviamos.");
         throw new Error(friendly(response.status, await response.json().catch(() => ({}))));
       }, () => { throw new Error(OFFLINE); })
       // Un JSON roto en la respuesta 200 cae aquí con un SyntaxError: tampoco se le muestra.
