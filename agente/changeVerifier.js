@@ -11,6 +11,8 @@ const NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT) || 4096;
 // Límite de CADA intento a Ollama (el reintento tiene el suyo): en CPU el primero puede gastar casi todo antes de "length".
 const OLLAMA_TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS) || 5 * 60 * 1000;
 const TIMEOUT_MINUTES = OLLAMA_TIMEOUT_MS / 60000;
+// Ollama lee un string como duración ("30m"); "-1" o segundos sin unidad van como número o responde 400.
+const KEEP_ALIVE = /^-?\d+$/.test(process.env.OLLAMA_KEEP_ALIVE || "") ? Number(process.env.OLLAMA_KEEP_ALIVE) : process.env.OLLAMA_KEEP_ALIVE || "30m";
 const SHARED_SECTIONS = ["header", "nav", "footer"];
 // Tope único del mensaje al verificador (instrucción + contenido + inspección): num_ctx recorta en silencio lo que sobra
 // y 60000 caracteres (~15-20k tokens) caben en NUM_CTX junto al system y NUM_PREDICT.
@@ -19,6 +21,8 @@ const MAX_INSPECTION_CHARS = 60000;
 const IMAGE_HINT = "\n\nImagen nueva subida por el cliente";
 const clientRequest = instruction => instruction.split(IMAGE_HINT)[0];
 const normalize = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+// Palabras sin acentos, mayúsculas, comillas ni puntuación ("555-1234" y "$250" son una palabra).
+const words = text => normalize(text).match(/[\p{L}\p{N}$@-]+/gu) || [];
 
 // gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" o done_reason "length".
 // Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
@@ -27,13 +31,16 @@ async function chatOllama(messages) {
     for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
         const retry = options.temperature === 0.1;
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS);
+        // Un prompt grande necesita más prefill en CPU: ~15 ms por token (≈4 caracteres) que pase de ~5k tokens.
+        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS + Math.max(0, JSON.stringify(messages).length - 20000) * 5);
         try {
             const response = await fetch(OLLAMA_URL, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 // think: false: gemma4 "piensa" en inglés cientos de tokens antes del JSON (minutos en CPU) y no se usa.
-                body: JSON.stringify({ model: MODEL, stream: false, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
+                // keep_alive: Ollama descarga el modelo tras 5 min sin uso y el siguiente cambio paga ~11 s de carga. Es el mismo en
+                // todas las llamadas (otro valor recarga). La RAM de la laptop es justa: se baja con OLLAMA_KEEP_ALIVE.
+                body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: false, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
                 signal: controller.signal
             });
 
@@ -74,6 +81,23 @@ function singlePageRequest(instruction, pages) {
     if (names.has("index")) ["inicio", "principal", "home"].forEach(name => names.add(name));
     return [...request.matchAll(/(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)]
         .some(match => names.has(match[1]));
+}
+
+// Páginas que nombra la solicitud, con las mismas reglas que singlePageRequest (que sigue igual: propagateShared depende de él).
+// Para index solo "portada", "página de inicio" y "página principal": "principal" suelto es "título principal".
+function namedPages(instruction, pages) {
+    const request = normalize(clientRequest(instruction));
+    if (EVERYWHERE.test(request)) return [];
+    const htmlPages = pages.filter(file => /\.html?$/i.test(file));
+    const names = new Set([
+
+        ...[...request.matchAll(/(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)].map(match => match[1])
+    ]);
+    // "en blog/index.html" es esa ruta; "en index.html" es la de la raíz si existe, y si no cualquier index.html.
+    const paths = [...request.matchAll(/(?:^|[\s(])en (?:la pagina |el archivo )?["']?\/?([\w./-]+\.html?)\b/g)].map(match => match[1]);
+    const byPath = file => paths.some(name => file.toLowerCase() === name || (!name.includes("/") && !htmlPages.some(page => page.toLowerCase() === name) && pageName(file) === pageName(name)));
+    const index = /(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )(?:portada|pagina (?:de inicio|principal))\b/.test(request);
+    return htmlPages.filter(file => byPath(file) || names.has(pageName(file)) || (index && /^index\.html?$/i.test(file)));
 }
 
 // Mete elementos mientras quepan en el tope; el resto solo se nombra.
@@ -189,7 +213,6 @@ function overflowIssues(before, after) {
 // e Y no estaba: así un texto nuevo que lleva "por" ("lunes a viernes por la mañana") no se toma como reemplazo.
 // Por palabras, sin puntuación ni comillas: "¿... Contacto por Hablemos?" y "\"Contacto\" por \"Hablemos\"" cuentan igual.
 function replacementIssues(instruction, before, after) {
-    const words = text => normalize(text).match(/[\p{L}\p{N}$@-]+/gu) || [];
     const siteWords = pages => words(Object.values(pages).map(page => `${page?.snapshot?.title || ""} ${page?.snapshot?.bodyText || ""}`).join(" "));
     const previous = siteWords(before), current = siteWords(after);
     const count = (list, word) => list.filter(item => item === word).length;
@@ -199,6 +222,68 @@ function replacementIssues(instruction, before, after) {
         .filter(([old, replacement]) => has(current, `${old} por ${replacement}`) && !has(previous, `${old} por ${replacement}`) &&
             count(previous, old) > 0 && count(current, old) >= count(previous, old) && !count(previous, replacement))
         .map(([old, replacement]) => `Se puso el texto "${old} por ${replacement}" tal cual y "${old}" sigue igual: la solicitud pide reemplazar "${old}" por "${replacement}".`);
+}
+
+// "X por Y" aplicado en otro texto ("Blog por Noticias" puso Noticias en el <h1> y dejó el menú) o, con "en todas las
+// páginas", a medias. X e Y son frases: lo citado entre comillas o las palabras seguidas con mayúscula o dígito junto a "por"
+// (la primera palabra de la solicitud no cuenta: "Cambia"). Solo pares con X visible antes e Y nuevo en el sitio; X en
+// minúscula no forma par: "cambia el teléfono por 555-9876" no exige quitar la etiqueta "Tel:".
+// Una línea cuyo texto nuevo está tal cual en la solicitud la pidió otra parte ("y el título por \"Últimas noticias\"").
+// shortcut: no revisa páginas que ganaron o perdieron líneas, textos fuera de bodyText (<title>, alt, placeholder), X en
+// minúscula ni "a"/"con" en vez de "por"; comparar por elemento si gemma falla ahí.
+function unrequestedTextIssues(instruction, before, after) {
+    const request = clientRequest(instruction);
+    const phrase = text => ` ${words(text).join(" ")} `;
+    const count = (text, target) => phrase(text).split(` ${target} `).length - 1;
+    const siteBefore = Object.values(before).map(page => `${page?.snapshot?.title || ""}\n${page?.snapshot?.bodyText || ""}`).join("\n");
+    const visibleBefore = Object.values(before).map(page => page?.snapshot?.bodyText || "").join("\n");
+    const tokens = request.split(/\s+/).filter(Boolean);
+    const quote = /["“”«»]/;
+    // Desde el "por" hacia un lado (step -1 o 1): la cita completa (hasta que las comillas cierren) o la racha de palabras
+    // con mayúscula/dígito, sin cruzar un signo de fin de frase.
+    const side = (i, step) => {
+        const taken = [];
+        const inside = j => j > 0 && j < tokens.length;
+        if (inside(i + step) && quote.test(tokens[i + step])) {
+            for (let j = i + step; inside(j); j += step) {
+                taken.push(tokens[j]);
+                if ((taken.join(" ").match(/["“”«»]/g) || []).length % 2 === 0) break;
+            }
+        } else {
+            for (let j = i + step; inside(j) && /^[(¿¡]*(?:\p{Lu}|\d)/u.test(tokens[j]); j += step) {
+                taken.push(tokens[j]);
+                if (/[.,;:!?)]$/.test(tokens[step > 0 ? j : j - 1])) break;
+            }
+        }
+        return words((step > 0 ? taken : taken.reverse()).join(" ")).join(" ");
+    };
+    const pairs = tokens.flatMap((token, i) => {
+        if (words(token).join() !== "por") return [];
+        const old = side(i, -1), replacement = side(i, 1);
+        return old && replacement && count(visibleBefore, old) && !count(siteBefore, replacement) ? [[old, replacement]] : [];
+    });
+    const requested = phrase(request);
+    const issues = [];
+    for (const [old, replacement] of pairs) {
+        for (const [file, page] of Object.entries(after)) {
+            if (!before[file]?.snapshot || !page?.snapshot) continue;
+            const previous = String(before[file].snapshot.bodyText || "").split("\n"), current = String(page.snapshot.bodyText || "").split("\n");
+            if (previous.length === current.length) {
+                current.forEach((line, i) => {
+                    // Y apareció en una línea donde X no bajó (otro texto u otro enlace del mismo menú) y no la pidió otra parte.
+                    if (line !== previous[i] && count(line, replacement) > count(previous[i], replacement) &&
+                        count(line, old) >= count(previous[i], old) && (phrase(line) === ` ${replacement} ` || !requested.includes(phrase(line)))) {
+                        issues.push(`En ${file} se cambió "${previous[i].trim()}" por "${line.trim()}", que no se pidió: solo reemplaza "${old}" por "${replacement}" y deja lo demás igual.`);
+                    }
+                });
+            }
+            const was = count(previous.join("\n"), old);
+            if (EVERYWHERE.test(request) && was && count(current.join("\n"), old) >= was) {
+                issues.push(`En ${file} sigue "${old}": la solicitud pide cambiarlo por "${replacement}" en todas las páginas.`);
+            }
+        }
+    }
+    return issues;
 }
 
 async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "") {
@@ -331,7 +416,8 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
             result.issues.push(...brokenImages);
         }
 
-        const sharedIssues = [...sharedSectionIssues(instruction, before, after), ...replacementIssues(instruction, before, after)];
+        const sharedIssues = [...sharedSectionIssues(instruction, before, after), ...replacementIssues(instruction, before, after),
+            ...unrequestedTextIssues(instruction, before, after)];
         if (sharedIssues.length) {
             result.approved = false;
             result.issues.push(...sharedIssues);
@@ -341,7 +427,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
 
     } catch (error) {
         if (error.name === "AbortError") {
-            throw new Error(`La verificación superó el límite de ${TIMEOUT_MINUTES} minutos.`);
+            throw new Error(`La verificación superó el límite de tiempo (más de ${TIMEOUT_MINUTES} minutos).`);
         }
 
         throw error;
@@ -444,7 +530,7 @@ Devuelve exclusivamente JSON:
 
     } catch (error) {
         if (error.name === "AbortError") {
-            throw new Error(`La verificación superó el límite de ${TIMEOUT_MINUTES} minutos.`);
+            throw new Error(`La verificación superó el límite de tiempo (más de ${TIMEOUT_MINUTES} minutos).`);
         }
 
         throw error;
@@ -456,6 +542,7 @@ module.exports = {
     overflowIssues,
     verifyCurrentState,
     singlePageRequest,
+    namedPages,
     pageName,
     clientRequest,
     chatOllama,

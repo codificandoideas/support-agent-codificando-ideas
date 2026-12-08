@@ -35,7 +35,8 @@ const tests = [
   "tests/testHttpInspection.js",
   "tests/testFindTolerance.js",
   "tests/testVerifierMultiPart.js",
-  "tests/testConcepts.js"
+  "tests/testConcepts.js",
+  "tests/testVerifierRules.js"
 ];
 
 let passed = 0;

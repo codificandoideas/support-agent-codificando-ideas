@@ -94,13 +94,19 @@ if (process.argv[2] === "--child") {
   const realFetch = global.fetch;
   global.fetch = async (url, options) => {
     if (!String(url).includes("/api/")) return realFetch(url, options);
-    const system = JSON.parse(options.body).messages[0].content;
-    const stage = [["agente de mantenimiento", "plan"], ["revisor independiente", "revisión"], ["Corrige una propuesta", "reparación"],
-      ["verificador independiente", "verificación"], ["verificador de solicitudes", "ya-cumplido"]].find(([key]) => system.includes(key))?.[1] || "otra";
+    const body = JSON.parse(options.body);
+    // En todos los mensajes y la reparación primero: una reparación que continúe el chat del plan sigue siendo reparación.
+    const text = body.messages.map(message => message.content).join("\n");
+    const stage = [["Corrige una propuesta", "reparación"], ["agente de mantenimiento", "plan"], ["revisor independiente", "revisión"],
+      ["verificador independiente", "verificación"], ["verificador de solicitudes", "ya-cumplido"]].find(([key]) => text.includes(key))?.[1] || "otra";
+    // Nonce por caso y corrida: llama.cpp reutiliza la caché con prompts idénticos y daría tiempos optimistas.
+    const system = body.messages.find(message => message.role === "system");
+    if (system) system.content = `[bench ${process.env.BENCH_RUN}-${index}]\n${system.content}`;
+    options = { ...options, body: JSON.stringify(body) };
     const start = Date.now();
     try {
       const response = await realFetch(url, options);
-      response.clone().json().then(data => calls.push({ stage, s: (Date.now() - start) / 1000,
+      response.clone().json().then(data => calls.push({ stage, s: (Date.now() - start) / 1000, content: data.message?.content?.slice(0, 600),
         promptTokens: data.prompt_eval_count, outTokens: data.eval_count, genS: data.eval_duration / 1e9, loadS: data.load_duration / 1e9 })).catch(() => {});
       return response;
     } catch (error) {
@@ -165,7 +171,8 @@ async function worker() {
     console.log(`▶ ${index + 1}. ${CASES[index][0]}`);
     const out = await new Promise(resolve => {
       let text = "";
-      const child = spawn(process.execPath, [__filename, "--child", String(index)], { cwd: path.join(__dirname, "..") });
+      const child = spawn(process.execPath, [__filename, "--child", String(index)],
+        { cwd: path.join(__dirname, ".."), env: { ...process.env, BENCH_RUN: String(started) } });
       child.stdout.on("data", d => { text += d; });
       child.stderr.on("data", d => { text += d; });
       child.on("close", () => resolve(text));
@@ -178,6 +185,9 @@ async function worker() {
     results.push(result);
     console.log(`  ${HITS.includes(result.outcome) ? "✓" : "✗"} ${index + 1}. ${result.outcome} (${result.status}) en ${result.seconds?.toFixed(0) ?? "-"} s, intentos ${result.attempts ?? "-"}, llamadas ${result.calls.length}` +
       (result.correct ? "" : ` — ${result.message || ""} ${JSON.stringify(result.issues || [])}`.slice(0, 400)));
+    // Lo que objetó el revisor y lo que propuso la reparación: para saber si un "tras reparación" fue un rechazo falso.
+    result.calls.filter(call => ["revisión", "reparación"].includes(call.stage) && call.content)
+      .forEach(call => console.log(`    [${call.stage}] ${call.content.replace(/\s+/g, " ")}`));
   }
 }
 
