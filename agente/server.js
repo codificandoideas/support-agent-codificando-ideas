@@ -2239,10 +2239,13 @@ function failInterruptedChanges() {
       ...state[id],
       status: "failed",
       updatedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
       result: { success: false, applied: false, error: "El agente se reinició a mitad del cambio. Pídelo de nuevo.", httpStatus: 500 }
     };
   }
   if (running.length) writeState(state);
+  // Sin seconds: contaría el tiempo que el proceso estuvo caído.
+  for (const id of running) logFailure(id, state[id].instruction, state[id].result.error, null);
   return running;
 }
 
@@ -2580,6 +2583,8 @@ function startChange(instruction, images, base) {
   else if (process.env.AGENT_DIRECT_MODE !== "1") throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
 
   const id = newChangeId();
+  const started = Date.now();
+  const seconds = () => Math.round((Date.now() - started) / 1000);
   saveState(id, { status: "running", instruction });
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
   handleChange(instruction, images, id).then(result => {
@@ -2588,14 +2593,84 @@ function startChange(instruction, images, base) {
       result.reviewUrl = `${base}${result.reviewPath}`;
     }
     // Si quedó en vista previa, changeInBranch ya lo guardó como "pending" (lo que ve la página de revisión).
-    saveState(id, { ...(result.status === "pending_approval" ? {} : { status: "finished" }), result: { ...result, httpStatus: result.success ? 200 : 422 } });
+    const took = seconds();
+    // El historial antes que saveState: si estado.json falla, el fallo igual queda anotado.
+    if (!result.success) logFailure(id, instruction, result.error || result.message || "", took);
+    saveState(id, { ...(result.status === "pending_approval" ? {} : { status: "finished" }), finishedAt: new Date().toISOString(), result: { ...result, seconds: took, httpStatus: result.success ? 200 : 422 } });
   }, error => {
     if (!error.status) console.error(error);
-    saveState(id, { status: "failed", result: { success: false, applied: false, error: error.message, httpStatus: error.status || 500 } });
+    const took = seconds();
+    logFailure(id, instruction, error.message, took);
+    saveState(id, { status: "failed", finishedAt: new Date().toISOString(), result: { success: false, applied: false, error: error.message, seconds: took, httpStatus: error.status || 500 } });
   }).catch(error => console.error(`No se pudo guardar el resultado del cambio ${id}: ${error.message}`));
   return id;
 }
 
+
+// historial.jsonl solo recibía aprobados y rechazados; los fallos quedaban solo en los logs de systemd.
+function logFailure(id, instruction, error, seconds) {
+  try {
+    fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), id, status: "failed", instruction, error, seconds }) + "\n");
+  } catch (writeError) {
+    console.error(`No se pudo anotar el fallo de ${id} en el historial: ${writeError.message}`);
+  }
+}
+
+// Un cambio en CPU tarda 2-5 min: a los 20 ya está colgado.
+const STUCK_CHANGE_MS = 20 * 60 * 1000;
+// Uno o dos fallos pueden ser la solicitud; tres seguidos suelen ser el agente o Ollama.
+const MAX_CONSECUTIVE_FAILURES = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Para un monitor externo: solo /api/tags (nunca gemma) y como mucho ~3 s.
+async function healthReport() {
+  const started = Date.now();
+  const ollama = { ok: false };
+  try {
+    const response = await fetch(OLLAMA_URL.replace(/\/api\/chat$/, "/api/tags"), { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw new Error(`Ollama respondió ${response.status}.`);
+    const { models = [] } = await response.json();
+    // "gemma4" se instala como "gemma4:latest".
+    ollama.ok = models.some(model => model.name === MODEL || model.name === `${MODEL}:latest`);
+    if (!ollama.ok) ollama.error = `El modelo ${MODEL} no está instalado en Ollama.`;
+  } catch (error) {
+    ollama.error = error.name === "TimeoutError" ? "Ollama no respondió en 3 s." : error.message;
+  }
+  ollama.ms = Date.now() - started;
+
+  const site = { ok: true };
+  try {
+    fs.accessSync(SITE_DIR, fs.constants.W_OK);
+  } catch (error) {
+    Object.assign(site, { ok: false, error: error.code === "ENOENT" ? "La carpeta del sitio no existe." : "La carpeta del sitio no se puede escribir." });
+  }
+
+  const change = { running: changeInProgress };
+  let entries = [];
+  try {
+    entries = Object.entries(loadState()).map(([id, entry]) => ({ id, ...entry, time: Date.parse(entry.updatedAt) }));
+  } catch {
+    // Sin la ruta: loadState la incluye y está fuera de siteDirectory.
+    change.error = "estado.json está dañado.";
+  }
+  const running = entries.filter(entry => entry.status === "running").sort((a, b) => b.time - a.time)[0];
+  if (changeInProgress && running) Object.assign(change, { id: running.id, seconds: Math.round((Date.now() - running.time) / 1000) });
+
+  const recent = entries.filter(entry => Date.now() - entry.time < DAY_MS);
+  const last24h = Object.fromEntries(["finished", "failed", "approved", "rejected", "pending"].map(status => [status, recent.filter(entry => entry.status === status).length]));
+  const seconds = recent.map(entry => entry.result?.seconds).filter(Number.isFinite);
+  last24h.avgSeconds = seconds.length ? Math.round(seconds.reduce((a, b) => a + b, 0) / seconds.length) : null;
+  const failed = entry => entry.status === "failed" || (entry.status === "finished" && entry.result?.success === false);
+  // Por cuándo terminó: aprobar o rechazar un pendiente viejo renueva updatedAt y cortaría la racha.
+  const finished = entry => Date.parse(entry.finishedAt ?? entry.updatedAt);
+  const ended = recent.filter(entry => entry.status !== "running").sort((a, b) => finished(b) - finished(a));
+  const firstOk = ended.findIndex(entry => !failed(entry));
+  last24h.consecutiveFailures = firstOk === -1 ? ended.length : firstOk;
+
+  const stuck = change.running && change.seconds * 1000 > STUCK_CHANGE_MS;
+  const ok = ollama.ok && site.ok && !change.error && !stuck && last24h.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
+  return { ok, model: MODEL, siteDirectory: SITE_DIR, checks: { ollama, site, change }, last24h };
+}
 
 // Contraseña del operador: Basic (el navegador la pide sola en el chat) o Bearer (el sistema de tickets).
 function authorized(req) {
@@ -2623,11 +2698,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url === "/api/health") {
-    return send(res, 200, {
-      ok: true,
-      model: MODEL,
-      siteDirectory: SITE_DIR
-    });
+    const report = await healthReport();
+    return send(res, report.ok ? 200 : 503, report);
   }
 
   if (req.method === "GET" && req.url === "/") {

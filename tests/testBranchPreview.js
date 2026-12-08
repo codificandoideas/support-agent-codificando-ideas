@@ -141,7 +141,10 @@ async function main() {
   verifierApproves = true;
   assert.equal(failed.status, 422, failed.text);
   assert.equal(branches(), `cambio/${id}`, "la rama fallida debe borrarse");
-  assert.deepEqual(fs.readdirSync(previewDir).sort(), [id, "estado.json"].sort());
+  assert.deepEqual(fs.readdirSync(previewDir).sort(), [id, "estado.json", "historial.jsonl"].sort());
+  const failedLine = JSON.parse(fs.readFileSync(path.join(previewDir, "historial.jsonl"), "utf8").trim().split("\n").at(-1));
+  assert.equal(failedLine.status, "failed", "el fallo queda en el historial");
+  assert.equal(failedLine.instruction, "Cambia el h1 a Fallido");
   console.log("✓ Si la verificación falla se borran worktree y rama.");
 
   console.log("\n--- TAREA 3: vista previa ---");
@@ -302,7 +305,8 @@ async function main() {
   const evilHost = `evil.example:${server.address().port}`;
   assert.equal(await rawRequest("POST", `/api/change/${imageId}/reject`, { Host: evilHost, Origin: `http://${evilHost}` }), 403);
   assert.equal(await rawRequest("GET", `/api/change/${imageId}`, { Host: evilHost }), 403);
-  assert.equal(await rawRequest("GET", "/api/health", { Host: `localhost:${server.address().port}` }), 200);
+  // 503: aquí no hay Ollama; lo que importa es que el Host local pasa (no 403).
+  assert.ok([200, 503].includes(await rawRequest("GET", "/api/health", { Host: `localhost:${server.address().port}` })));
   console.log("✓ DNS rebinding bloqueado: solo se aceptan 127.0.0.1 y localhost.");
 
   assert.equal(await rawRequest("POST", "/api/change", { "Content-Type": "application/json" }, "{mal"), 400);
@@ -357,7 +361,9 @@ async function main() {
   assert.throws(() => cleanOrphanPreviews(), /está dañado/);
   assert.equal((await call("GET", `/api/change/${imageId}`)).status, 500);
   assert.equal((await call("GET", `/preview/${imageId}/`)).status, 500);
-  assert.equal((await call("GET", "/api/health")).status, 200);
+  const damaged = await call("GET", "/api/health");
+  assert.equal(damaged.status, 503, "con estado.json dañado ningún cambio puede guardarse");
+  assert.match(damaged.text, /estado.json está dañado/);
   assert.equal(fs.readFileSync(stateFile, "utf8"), "{dañado", "no se debe sobrescribir");
   console.log("✓ Con estado.json dañado hay error claro y no se pierde nada.");
 }

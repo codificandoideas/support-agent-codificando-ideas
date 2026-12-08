@@ -53,11 +53,12 @@ async function main() {
     assert.equal(denied.status, 401, route);
     assert.match(denied.headers["www-authenticate"], /^Basic/);
     assert.equal((await call("GET", route, { ...host, ...basic("mala") })).status, 401, route);
-    assert.equal((await call("GET", route, { ...host, ...basic(TOKEN) })).status, 200, route);
+    // /api/health da 503 sin Ollama en la máquina de pruebas: lo que se prueba aquí es que la contraseña pasa.
+    assert.ok([200, 503].includes((await call("GET", route, { ...host, ...basic(TOKEN) })).status), route);
   }
   // También en local: con AGENT_TOKEN el proxy llega desde 127.0.0.1 y no se distingue de un vecino.
   assert.equal((await call("GET", "/api/health", local)).status, 401);
-  assert.equal((await call("GET", "/api/health", { ...local, Authorization: `Bearer ${TOKEN}` })).status, 200);
+  assert.ok([200, 503].includes((await call("GET", "/api/health", { ...local, Authorization: `Bearer ${TOKEN}` })).status));
   console.log("✓ Chat, health y archivos piden contraseña (Basic o Bearer).");
 
   const json = { "Content-Type": "application/json" };

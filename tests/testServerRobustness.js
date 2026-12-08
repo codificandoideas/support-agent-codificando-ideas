@@ -83,8 +83,9 @@ async function inProcessChecks() {
   } finally {
     fs.createReadStream = originalCreateReadStream;
   }
+  // 503 es el chequeo de Ollama (no hay); lo que se prueba es que el servidor sigue respondiendo.
   const health = await request(port, "GET", "/api/health");
-  assert.equal(health.status, 200);
+  assert.ok([200, 503].includes(health.status), health.status);
   console.log("✓ Un archivo de vista previa borrado antes de servirse da 500 y el servidor sigue vivo.");
 
   const chat = await request(port, "GET", "/");
@@ -114,7 +115,7 @@ async function inProcessChecks() {
   console.log("✓ fetch con un cuerpo real de 20 MB (con y sin Content-Length) recibe el 413.");
 
   const health2 = await request(port, "GET", "/api/health");
-  assert.equal(health2.status, 200);
+  assert.ok([200, 503].includes(health2.status), health2.status);
 
   server.closeAllConnections(); // las conexiones de los 413 esperan su destroy diferido
   await new Promise(resolve => server.close(resolve));
@@ -146,6 +147,7 @@ async function sigtermChecks() {
     let body = "";
     req.on("data", chunk => { body += chunk; });
     req.on("end", () => {
+      if (req.url.endsWith("/api/tags")) return res.end(JSON.stringify({ models: [{ name: "test-model" }] }));
       const [{ content: prompt }, { content: userMessage } = {}] = JSON.parse(body).messages;
       const upload = /assets\/uploads\/[a-f0-9]+\.png/.exec(userMessage || "")?.[0];
       if (prompt.includes("agente de mantenimiento web") || prompt.includes("Corrige una propuesta")) {
