@@ -669,6 +669,14 @@ console.log("✓ Se lee el CSS de assets/ sin subidas, librerías ni .min.");
   await assert.rejects(chatOllama([]), /se cortó/);
   answer({ ok: false, status: 500, text: async () => "otro error" });
   await assert.rejects(chatOllama([]), /Ollama respondió 500/);
+  // Dos repeticiones o dos cortes son el mismo bucle: mismo error, con code para que quien llama lo distinga.
+  const repeat = () => ({ ok: false, status: 500, text: async () => '{"error":"prediction aborted, token repeat limit reached"}' });
+  answer(repeat(), repeat());
+  await assert.rejects(chatOllama([]), error => /se cortó dos veces/.test(error.message) && error.code === "MODEL_LOOP");
+  answer(ok({ done_reason: "length", message: { content: "{" } }), ok({ done_reason: "length", message: { content: "{" } }));
+  await assert.rejects(chatOllama([]), error => error.code === "MODEL_LOOP");
+  answer({ ok: false, status: 500, text: async () => "otro error" });
+  await assert.rejects(chatOllama([]), error => /Ollama respondió 500/.test(error.message) && error.code === undefined);
   global.fetch = realFetch;
   console.log("✓ Un 500 por repetición o una respuesta cortada se reintenta una vez.");
 

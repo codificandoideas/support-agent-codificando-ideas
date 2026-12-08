@@ -28,6 +28,7 @@ const words = text => normalize(text).match(/[\p{L}\p{N}$@-]+/gu) || [];
 // Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
 // Si un intento pasa de OLLAMA_TIMEOUT_MS lanza AbortError (quien llama pone el mensaje).
 async function chatOllama(messages) {
+    let repeated = false;
     for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
         const retry = options.temperature === 0.1;
         const controller = new AbortController();
@@ -46,12 +47,18 @@ async function chatOllama(messages) {
 
             if (!response.ok) {
                 const detail = await response.text();
-                if (retry && response.status === 500 && /repeat limit/i.test(detail)) continue;
+                // Repetición y respuesta cortada son el mismo bucle de gemma: terminan en el mismo error y quien llama decide cómo contarlo.
+                if (response.status === 500 && /repeat limit/i.test(detail)) {
+                    repeated = true;
+                    if (retry) continue;
+                    break;
+                }
                 throw new Error(`Ollama respondió ${response.status}: ${detail.slice(0, 500)}`);
             }
 
             const data = await response.json();
             if (data.done_reason === "length") {
+                repeated = false;
                 if (retry) continue;
                 break;
             }
@@ -63,7 +70,11 @@ async function chatOllama(messages) {
             clearTimeout(timeout);
         }
     }
-    throw new Error("El modelo se cortó dos veces antes de terminar (se repetía o la respuesta no cabía). Prueba con una solicitud más corta o más concreta.");
+    const loop = new Error("El modelo se cortó dos veces antes de terminar (se repetía o la respuesta no cabía). Prueba con una solicitud más corta o más concreta.");
+    loop.code = "MODEL_LOOP";
+    // El último corte fue por repetición, no por longitud: una página grande no explica el fallo.
+    loop.repeated = repeated;
+    throw loop;
 }
 
 // Nombre de página tal como lo escribe el cliente: "blog/Post.html" → "post". server.js lo usa para elegir páginas en sitios grandes.

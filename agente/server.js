@@ -1731,15 +1731,34 @@ async function runChange(instruction, siteDir, uploadedImages) {
     .filter(change => change && typeof change === "object" && typeof change.file === "string")
     .map(change => Array.isArray(change.edits) ? { ...change, edits: change.edits.filter(edit => !failedFinds.has(`${change.file.replaceAll("\\", "/")}\0${edit?.find}`)) } : change);
 
+  const modelLoop = Symbol("bucle del modelo");
   let plan = await askOllama(
     buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
   ).catch(error => {
     // Ningún prompt pide ya el archivo completo, pero si el modelo lo devuelve igual con una página que no cabe
     // en la respuesta (~NUM_PREDICT*3 caracteres) se dice cuál es en vez del genérico "se cortó dos veces".
     const big = Object.keys(contextFiles).filter(file => contextFiles[file].length > NUM_PREDICT * 3);
-    if (!big.length || !/se cortó dos veces/.test(error.message)) throw error;
-    throw new Error(`El modelo se cortó dos veces: ${big.map(file => `${file} (${contextFiles[file].length} caracteres)`).join(", ")} no cabe completo en su respuesta (~${NUM_PREDICT * 3} caracteres). Debe devolver solo edits { find, replace }; prueba de nuevo con una solicitud más concreta.`);
+    if (big.length && /se cortó dos veces/.test(error.message) && !error.repeated) {
+      throw new Error(`El modelo se cortó dos veces: ${big.map(file => `${file} (${contextFiles[file].length} caracteres)`).join(", ")} no cabe completo en su respuesta (~${NUM_PREDICT * 3} caracteres). Debe devolver solo edits { find, replace }; prueba de nuevo con una solicitud más concreta.`);
+    }
+    // gemma entra en bucle justo con lo que la regla de solo editar no permite (secciones nuevas): es un "no se pudo", no un
+    // error técnico. Aún no se aplicó nada ni hay respaldo (createBackup va después del plan); las imágenes subidas las
+    // borra handleChange porque applied es false. Solo el plan: en revisión, reparación o verificación el bucle sigue
+    // como hoy (intento fallido o error que restaura), para no ocultar un fallo a mitad de cambio.
+    if (error.code !== "MODEL_LOOP") throw error;
+    return modelLoop;
   });
+  if (plan === modelLoop) {
+    return {
+      success: false,
+      applied: false,
+      status: "model_loop",
+      message: "El modelo no logró proponer un cambio para esta solicitud (se repetía sin terminar). No se modificó nada.",
+      explanation: "",
+      completedTasks: [],
+      limitations: ["El agente solo puede editar lo que ya existe (textos, imágenes, enlaces, colores, medidas); agregar secciones o bloques nuevos no se puede. Si era una edición, prueba con una solicitud más corta y concreta."]
+    };
+  }
 
   // gemma a veces devuelve un plan con forma rota: se repara como cualquier otro problema, no aborta.
   let changes = [];
