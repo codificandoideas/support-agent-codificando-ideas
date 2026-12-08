@@ -204,10 +204,11 @@ async function run() {
     assert.equal(rejectionResult.success, false);
     assert.equal(rejectionResult.applied, false);
     assert.equal(restoredHTML, originalHTML);
-    assert.equal(verificationCalls, 3);
+    // La reparación simulada devuelve el mismo contenido: no se vuelve a aplicar ni verificar.
+    assert.equal(verificationCalls, 1);
 
     console.log("✓ El agente aplicó los intentos de modificación.");
-    console.log("✓ Las tres verificaciones rechazaron el resultado.");
+    console.log("✓ La verificación rechazó el resultado y la reparación idéntica no se volvió a verificar.");
     console.log("✓ Se ejecutó la restauración.");
     console.log("✓ El archivo original fue recuperado íntegramente.");
 

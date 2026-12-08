@@ -10,6 +10,7 @@ const {
   verifyChange,
   verifyCurrentState,
   singlePageRequest,
+  namedPages,
   pageName,
   clientRequest,
   chatOllama,
@@ -866,6 +867,60 @@ function imageGroups(file, html) {
 const mediaSources = html => tagsOf(html).filter(tag => ["video", "audio", "source"].includes(tag.name))
   .map(tag => attrOf(tag, "src")).filter(Boolean);
 
+// Medidas que se sugieren como edit de CSS cuando el modelo las puso en un style nuevo (SIZE_PROP es otra lista, más amplia).
+const STYLE_HINT_PROPS = new Set(["margin", "padding", "font-size", "width", "height", "gap", "line-height", "border-radius"]);
+// La reparación repetía el mismo error con "Primera diferencia: </h1>": se le dice qué etiquetas perdió y, para una medida
+// puesta en un style nuevo, el edit de CSS ya armado. Solo es texto del mensaje: no se aplica nada.
+function editHints(file, edits, originalFiles) {
+  const hints = [];
+  const tagList = text => (text.match(/<\/?[a-z][\w-]*/gi) || []).map(tag => `${tag.toLowerCase()}>`);
+  const minus = (list, other) => {
+    const rest = [...other];
+    return list.filter(tag => {
+      const i = rest.indexOf(tag);
+      if (i === -1) return true;
+      rest.splice(i, 1);
+      return false;
+    });
+  };
+  for (const { find, replace } of edits || []) {
+    const was = tagList(find);
+    const now = tagList(replace);
+    if (was.join() !== now.join()) {
+      const removed = minus(was, now);
+      const added = minus(now, was);
+      hints.push(`el edit de ${JSON.stringify(find.length > 80 ? `${find.slice(0, 80)}…` : find)} ${[removed.length && `quitó ${removed.join(" ")}`, added.length && `agregó ${added.join(" ")}`].filter(Boolean).join(" y ") || "cambió el orden de las etiquetas"}; conserva exactamente estas etiquetas, en este orden: ${was.join(" ") || "(ninguna)"}`);
+      continue;
+    }
+    const oldTags = tagsOf(find);
+    tagsOf(replace).forEach((tag, i) => {
+      const style = attrOf(tag, "style");
+      if (!style || !oldTags[i] || attrOf(oldTags[i], "style") !== undefined) return;
+      const declarations = style.split(";").map(part => part.split(":")).filter(([prop]) => prop?.trim())
+        .map(([prop, ...value]) => [prop.trim().toLowerCase(), value.join(":").trim()]);
+      // Un valor que la regla de editar rechaza (font-size: 0) no se sugiere.
+      if (!declarations.length || !declarations.every(([prop, value]) => STYLE_HINT_PROPS.has(prop) && SIZE_VALUE.test(value) && !sizeHides(prop, value))) return;
+      // La regla de la etiqueta solo si es la única de su tipo en la página (main): si no, cambiaría todos los <p>.
+      const onlyOne = tagsOf(originalFiles[file] || "").filter(other => other.name === tag.name).length === 1;
+      const selectors = [onlyOne && tag.name, ...(attrOf(tag, "class") || "").split(/\s+/).filter(Boolean).map(name => `.${name}`), attrOf(tag, "id") && `#${attrOf(tag, "id")}`].filter(Boolean);
+      for (const [prop, value] of declarations) {
+        const declares = new RegExp(`(?<=[{;\\s])(${prop}\\s*:\\s*)([^;}]*?)(\\s*[;}])`, "i");
+        const rules = Object.entries(originalFiles).filter(([name]) => path.extname(name).toLowerCase() === ".css")
+          .flatMap(([name, css]) => [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)]
+            // Una regla dentro de @media no es la general.
+            .filter(match => selectors.includes(match[1].trim()) && declares.test(`{${match[2]}}`) &&
+              css.slice(0, match.index).split("{").length === css.slice(0, match.index).split("}").length)
+            .map(match => ({ file: name, find: match[0].slice(match[1].length - match[1].trimStart().length) })));
+        if (rules.length !== 1) continue;
+        const [{ file, find: rule }] = rules;
+        const fixed = rule.replace(declares, (_, start, _old, end) => start + value + end);
+        hints.push(`no agregues style="${prop}: ..." a <${tag.name}>: cambia la regla del CSS con este edit: ${JSON.stringify({ file, find: rule, replace: fixed })}`);
+      }
+    });
+  }
+  return hints.length ? `. Cómo corregirlo: ${hints.join("; ")}.` : "";
+}
+
 function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
   const knownImages = new Set([
     ...Object.entries(originalFiles).flatMap(([file, content]) => imageRefs(file, content)),
@@ -892,7 +947,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
     .filter(protocol => !["javascript:", "data:", "vbscript:", "file:", "blob:"].includes(protocol));
 
   const issues = [];
-  for (const { file, content } of changes) {
+  for (const { file, content, edits } of changes) {
     const ext = path.extname(file).toLowerCase();
     const original = originalFiles[file];
     // Un repetido que el original ya tenía en esa etiqueta no cuenta (el esqueleto lo compara completo).
@@ -923,7 +978,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
       const now = htmlSkeleton(content).split("\n");
       const was = htmlSkeleton(original).split("\n");
       const at = now.findIndex((line, i) => line !== was[i]);
-      issues.push(`${file}: se agregaron, quitaron o cambiaron etiquetas o atributos; solo se permite cambiar textos, imágenes, enlaces, colores, márgenes y tamaños, mapas/videos, title/placeholder/aria-label, metadatos de texto, agregar <img src alt> y repetir o quitar bloques iguales. Primera diferencia: ${(now[at] ?? "(falta) " + was[now.length]).slice(0, 160)}`);
+      issues.push(`${file}: se agregaron, quitaron o cambiaron etiquetas o atributos; solo se permite cambiar textos, imágenes, enlaces, colores, márgenes y tamaños, mapas/videos, title/placeholder/aria-label, metadatos de texto, agregar <img src alt> y repetir o quitar bloques iguales. Primera diferencia: ${(now[at] ?? "(falta) " + was[now.length]).slice(0, 160)}${editHints(file, edits, originalFiles)}`);
     } else {
       // Si cambió el src pero srcset o <source> siguen con la imagen anterior, el navegador puede seguir mostrándola.
       // Se busca por imagen (no por posición) porque repetir o quitar bloques mueve los grupos.
@@ -1015,7 +1070,7 @@ async function reviewChanges(instruction, before, changes, uploadedImages = [], 
   if (EDIT_ONLY) {
     const issues = editOnlyIssues(before, changes, uploadedImages);
     if (issues.length) {
-      return { approved: false, issues, review: "La propuesta cambia más que el contenido editable." };
+      return { approved: false, issues, review: "La propuesta cambia más que el contenido editable.", editOnly: true };
     }
   }
 
@@ -1152,11 +1207,14 @@ function fixUploadPaths(changes, uploadedImages) {
 // Cada find se cuenta en el archivo ORIGINAL y debe aparecer una sola vez; los edits no pueden solaparse y se aplican
 // juntos sobre el original, así su orden no importa. Si alguno falla no se aplica ninguno: el error va a la reparación.
 // Ningún prompt pide ya el archivo completo: el aviso de "no cabe" va donde se llama al editor (handleChange), tras el corte.
-function applyEdits(file, original, edits) {
+function applyEdits(file, original, edits, files = {}, instruction = "") {
   const cut = text => JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text);
   const problems = [];
   const spots = [];
+  const missing = [];
   let doc;
+  // Si la solicitud habla del formato (negrita, span...), quitar la etiqueta puede ser justo lo pedido.
+  const keepTags = EDIT_ONLY && !/negrita|cursiva|italica|subrayad|bold|resalt|destac|formato|etiqueta|span/.test(normalize(clientRequest(instruction)));
   for (const edit of edits) {
     if (typeof edit?.find !== "string" || !edit.find || typeof edit.replace !== "string") {
       problems.push("cada edit debe tener find (no vacío) y replace como texto");
@@ -1185,26 +1243,151 @@ function applyEdits(file, original, edits) {
         if (original.includes("\r\n")) replace = replace.replace(/\r?\n/g, "\r\n");
       }
     }
-    if (at === -1 && !looseTwice) problems.push(`el find ${cut(edit.find)} no aparece; ${closestLine(original, edit.find)}`);
+    const moved = at === -1 && !looseTwice && rebasedEdit(edit, file, original, files);
+    if (moved) {
+      at = original.indexOf(moved.find);
+      end = at + moved.find.length;
+      replace = moved.replace;
+    }
+    if (at === -1 && !looseTwice) {
+      missing.push(edit.find);
+      problems.push(`el find ${cut(edit.find)} no aparece; ${closestLine(original, edit.find)}`);
+    }
     else if (looseTwice || original.indexOf(find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
     // Solo find/replace: un "at"/"end" que mande el modelo no puede mover el reemplazo.
-    else spots.push({ shown: edit.find, replace, at, end });
+    else {
+      const found = original.slice(at, end);
+      spots.push({ shown: edit.find, find: found, replace: keepTags ? keepInlineTags(found, replace) : replace, at, end });
+    }
   }
+  // Lo que de verdad se aplica: el revisor y la reparación leen estos edits, no los que mandó el modelo.
+  const effective = spots.map(({ find, replace }) => ({ find, replace }));
   spots.sort((a, b) => a.at - b.at);
   spots.forEach((spot, i) => {
     if (i && spot.at < spots[i - 1].end) problems.push(`los find ${cut(spots[i - 1].shown)} y ${cut(spot.shown)} se solapan; únelos en un solo edit`);
   });
-  if (problems.length) throw new Error(`En ${file}: ${problems.join("; ")}. No se aplicó ningún cambio de ese archivo.`);
+  if (problems.length) {
+    const error = new Error(`En ${file}: ${problems.join("; ")}. No se aplicó ningún cambio de ese archivo.`);
+    error.failedFinds = missing.map(find => `${file}\0${find}`);
+    throw error;
+  }
   let content = "";
   let pos = 0;
   for (const spot of spots) {
     content += original.slice(pos, spot.at) + spot.replace;
     pos = spot.end;
   }
-  return content + original.slice(pos);
+  return { content: content + original.slice(pos), edits: effective };
 }
 
-function validateChanges(plan, originalFiles) {
+// Un find copiado de otra página (el nav de blog/post.html, con ../) se reescribe con las rutas de esta, solo si no hay duda:
+// todas las páginas que lo contienen dan la misma versión, esa versión está una sola vez y el edit no cambia rutas.
+function rebasedEdit(edit, file, original, files) {
+  const paths = text => [...text.matchAll(REBASE_ATTRS)].map(match => match[3] ?? match[4]);
+  // Sitio con CRLF: el modelo escribe \n, como en applyEdits.
+  const [wanted, replace] = [edit.find, edit.replace].map(text => original.includes("\r\n") ? text.replace(/\r?\n/g, "\r\n") : text);
+  const sources = htmlFiles(files).filter(other => other !== file && files[other].includes(wanted));
+  if (!sources.length || JSON.stringify(paths(wanted)) !== JSON.stringify(paths(replace))) return null;
+  const finds = new Set(sources.map(other => rebase(wanted, other, file)));
+  const [find] = finds;
+  if (finds.size !== 1 || find === wanted || original.split(find).length !== 2) return null;
+  return { find, replace: rebase(replace, sources[0], file) };
+}
+
+const INLINE_TAGS = /<\/?(?:span|strong|em|b|i|small|mark|u)\b[^>]*>/gi;
+// gemma reescribe "<h1>Bienvenidos a <span>Mi Empresa</span></h1>" sin el <span>: si solo cambió el texto de dentro, se le devuelve.
+// shortcut: solo una etiqueta en línea simple (sin otras dentro); con dos o anidadas el replace queda igual y editOnlyIssues decide.
+function keepInlineTags(find, replace) {
+  const inline = /<(span|strong|em|b|i|small|mark|u)\b[^>]*>[^<]*<\/\1\s*>/i.exec(find);
+  if (!inline || (find.match(INLINE_TAGS) || []).length !== 2 || (replace.match(INLINE_TAGS) || []).length) return replace;
+  const before = find.slice(0, inline.index);
+  const after = find.slice(inline.index + inline[0].length);
+  if (!replace.startsWith(before) || !replace.endsWith(after) || replace.length < before.length + after.length) return replace;
+  const open = inline[0].slice(0, inline[0].indexOf(">") + 1);
+  const close = inline[0].slice(inline[0].lastIndexOf("</"));
+  const inner = inline[0].slice(open.length, inline[0].length - close.length).trim();
+  const middle = replace.slice(before.length, replace.length - after.length);
+  // Ante la duda se deja el replace y editOnlyIssues lo rechaza: un ">" dentro de un atributo (comillas sin cerrar),
+  // texto vacío (quedaría <b></b>) o el texto viejo todavía ahí (quitar el formato o agregar palabras al lado no es reemplazarlo).
+  if ((open.split('"').length + open.split("'").length) % 2 || !middle.trim() || (inner && middle.includes(inner))) return replace;
+  return before + open + middle + close + after;
+}
+
+const TITLE_TAG = /<title\b[^>]*>[\s\S]*?<\/title\s*>/i;
+const HEAD = /<head\b[\s\S]*?<\/head\s*>/i;
+// Solo el <title> del <head> es la pestaña: el de un <svg> es el texto del ícono.
+const tabTitle = html => TITLE_TAG.exec(HEAD.exec(html)?.[0] || "")?.[0];
+// gemma lleva el "título" pedido (o el índice de páginas) al <title> de la pestaña: si la solicitud no la nombra, se restaura.
+function stripUnrequestedTitle(changes, originalFiles, instruction) {
+  const request = clientRequest(instruction);
+  if (/pestana|<title>|\btitle\b|\bseo\b|navegador|buscador|\ben google\b/.test(normalize(request))) return changes;
+  // shortcut: solo una marca de 2 o más palabras ("cambia Mi Empresa por Panadería Sol en todo el sitio") puede cambiar el <title>,
+  // y solo con ese reemplazo exacto; una de una palabra ("Blog") se confunde con el menú. Si hace falta, pedir la pestaña.
+  const brands = /todas las p[aá]ginas|todo el sitio|cada p[aá]gina/i.test(request)
+    ? [...request.matchAll(/(?:^|[\s,;:])(?:cambia|cambiar|reemplaza|reemplazar|sustituye|sustituir)\s+["“']?(.+?)["”']?\s+por\s+["“']?(.+?)["”']?(?=\s+en\s+(?:todo|todas|cada)\b|[.,;]|$)/gi)]
+      .map(match => [match[1].trim(), match[2].trim()]).filter(([from]) => from.split(/\s+/).length >= 2)
+    : [];
+  const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const renamed = (was, now) => brands.some(([from, to]) => normalize(was).includes(normalize(from)) && was.replace(new RegExp(escape(from), "gi"), () => to) === now);
+  let touched = false;
+  const kept = [];
+  for (const change of changes) {
+    const original = originalFiles[change.file];
+    const was = path.extname(change.file).toLowerCase() === ".html" && tabTitle(original);
+    const now = was && tabTitle(change.content);
+    // Sin <title> nuevo (o sin ninguno: eso lo rechaza editOnlyIssues) no hay nada que restaurar.
+    if (!now || now === was || renamed(was, now)) {
+      kept.push(change);
+      continue;
+    }
+    touched = true;
+    let content = change.content.replace(HEAD, head => head.replace(TITLE_TAG, () => was));
+    let edits;
+    if (change.edits) {
+      // Los edits son los efectivos (find exacto del original): el que contiene el <title> lo deja como estaba y el que
+      // cae dentro del <title> se descarta; se rearma el content desde ellos para que coincida con lo que ve el revisor.
+      const from = original.indexOf(was);
+      edits = change.edits.map(edit => edit.find.includes(was) ? { ...edit, replace: edit.replace.replace(TITLE_TAG, () => was) } : edit)
+        .filter(edit => {
+          const at = original.indexOf(edit.find);
+          return edit.find !== edit.replace && !(at >= from && at + edit.find.length <= from + was.length);
+        });
+      content = edits.length ? applyEdits(change.file, original, edits, {}, instruction).content : original;
+      // Un edit que cruza el borde del <title> no se puede separar: ante la duda, a la reparación.
+      if (tabTitle(content) !== was) throw new Error("Se cambió el título de la pestaña (<title>) y no se pidió; el título principal visible es el <h1>.");
+    }
+    if (content !== original) kept.push({ ...change, content, ...(edits && { edits }) });
+  }
+  if (!kept.length && touched) throw new Error("Se cambió el título de la pestaña (<title>) y no se pidió; el título principal visible es el <h1>.");
+  return kept;
+}
+
+// Hojas de estilo que enlaza una página (<link rel="stylesheet">), como rutas del sitio.
+const linkedCss = (page, html) => tagsOf(html)
+  .filter(tag => tag.name === "link" && /(?:^|\s)stylesheet(?:\s|$)/i.test(attrOf(tag, "rel") || "") && attrOf(tag, "href"))
+  .map(tag => resolveImage(page, attrOf(tag, "href")));
+
+// Si la solicitud nombra páginas, solo se editan esas; lo que propagateShared copie después (header/nav/footer) sí se queda.
+// Un .css compartido no se bloquea: se avisa al cliente en limitations, y decide al aprobar.
+function limitToNamedPages(changes, originalFiles, instruction, proposal) {
+  const pages = htmlFiles(originalFiles);
+  const named = namedPages(instruction, pages);
+  // El menú, el header y el footer se repiten en todas las páginas ("el botón de la página de contacto" es un enlace del menú):
+  // ahí no se limita y propagateShared decide.
+  if (!named.length || /menu|\bnav\b|enlace|boton|header|footer|encabezado del sitio|\bpie\b/.test(normalize(clientRequest(instruction)))) return changes;
+  const kept = changes.filter(change => path.extname(change.file).toLowerCase() !== ".html" || named.includes(change.file));
+  if (changes.length && !kept.length) throw new Error(`La solicitud solo nombra ${named.join(", ")}: edita ahí y no toques otras páginas.`);
+  for (const { file } of kept.filter(change => path.extname(change.file).toLowerCase() === ".css")) {
+    const others = pages.filter(page => !named.includes(page) && linkedCss(page, originalFiles[page]).includes(file));
+    const note = `El cambio en ${file} también afecta a: ${others.join(", ")}.`;
+    if (others.length && proposal && typeof proposal === "object") {
+      proposal.limitations = [...[].concat(proposal.limitations ?? []).filter(text => text !== note), note];
+    }
+  }
+  return kept;
+}
+
+function validateChanges(plan, originalFiles, instruction = "") {
   if (!plan || !Array.isArray(plan.changes)) {
     throw new Error("El agente devolvió un plan inválido: falta changes.");
   }
@@ -1251,7 +1434,8 @@ function validateChanges(plan, originalFiles) {
       throw new Error(`El agente devolvió el archivo duplicado: ${file}`);
     }
     // Desde aquí todo (editOnlyIssues, respaldo, integridad, Playwright) recibe el archivo completo.
-    const content = edits ? applyEdits(file, originalFiles[file], edits) : change.content;
+    const applied = edits && applyEdits(file, originalFiles[file], edits, originalFiles, instruction);
+    const content = applied ? applied.content : change.content;
     if (content.length > MAX_FILE_CHARS) {
       throw new Error(`El contenido propuesto para ${file} supera el límite permitido.`);
     }
@@ -1259,7 +1443,7 @@ function validateChanges(plan, originalFiles) {
     seen.add(file);
     if (content !== originalFiles[file]) {
       // Los edits se guardan para mandarle a la reparación la propuesta en el mismo formato.
-      normalized.push(edits ? { file, content, edits } : { file, content });
+      normalized.push(applied ? { file, content, edits: applied.edits } : { file, content });
     }
   }
 
@@ -1500,11 +1684,19 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // respaldo, integridad y restauración siguen usando originalFiles completo.
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
   const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), siteForModel, clientContent.length);
-  const prepareChanges = proposal => propagateShared(completeTruncatedCss(fixUploadPaths(validateChanges(proposal, contextFiles), uploadedImages), originalFiles), originalFiles, instruction);
+  const prepareChanges = proposal => {
+    const valid = stripUnrequestedTitle(validateChanges(proposal, contextFiles, instruction), originalFiles, instruction);
+    const fixed = completeTruncatedCss(fixUploadPaths(valid, uploadedImages), originalFiles);
+    return propagateShared(limitToNamedPages(fixed, originalFiles, instruction, proposal), originalFiles, instruction);
+  };
   // Lo propagado se vuelve a copiar después de cada reparación: no hace falta mandárselo al modelo.
   const ownChanges = list => list.filter(change => !change.propagated);
   // Si el plan no pasó prepareChanges, la reparación recibe sus entradas crudas (nunca se aplican) para no perder los edits buenos.
-  const rawChanges = proposal => (Array.isArray(proposal?.changes) ? proposal.changes : []).filter(change => change && typeof change === "object" && typeof change.file === "string");
+  // Sin los edits cuyo find no apareció: si el modelo los vuelve a ver, los repite en vez de copiar la línea real del error.
+  const failedFinds = new Set();
+  const rawChanges = proposal => (Array.isArray(proposal?.changes) ? proposal.changes : [])
+    .filter(change => change && typeof change === "object" && typeof change.file === "string")
+    .map(change => Array.isArray(change.edits) ? { ...change, edits: change.edits.filter(edit => !failedFinds.has(`${change.file.replaceAll("\\", "/")}\0${edit?.find}`)) } : change);
 
   let plan = await askOllama(
     buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
@@ -1522,6 +1714,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   try {
     changes = prepareChanges(plan);
   } catch (error) {
+    error.failedFinds?.forEach(find => failedFinds.add(find));
     review = { approved: false, issues: [error.message], review: "El plan del agente no tiene una forma válida." };
   }
 
@@ -1566,7 +1759,8 @@ if (!review && changes.length === 0) {
 
   if (review.approved !== true) {
     // Un find mal copiado es el fallo típico de buscar/reemplazar: se reintenta una vez con el error, como en el bucle de abajo.
-    for (let issues = review.issues || [], tries = 0; ; tries++) {
+    let issues = review.issues || [];
+    for (let tries = 0; ; tries++) {
       try {
         plan = await repairChanges(
           instruction,
@@ -1586,6 +1780,7 @@ if (!review && changes.length === 0) {
             review
           };
         }
+        error.failedFinds?.forEach(find => failedFinds.add(find));
         issues = [...issues, error.message];
       }
     }
@@ -1601,6 +1796,21 @@ if (!review && changes.length === 0) {
     }
 
     review = await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
+
+    // Si solo falla la regla de editar con problemas nuevos (el find ya calzó, ahora falta una etiqueta), una reparación más;
+    // si son los mismos, otra llamada repetiría el error.
+    if (review.approved !== true && review.editOnly && review.issues.some(issue => !issues.includes(issue))) {
+      try {
+        plan = await repairChanges(instruction, contextFiles, ownChanges(changes), review.issues, clientContent);
+        const again = prepareChanges(plan);
+        if (again.length) {
+          changes = again;
+          review = await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
+        }
+      } catch (error) {
+        review = { ...review, issues: [...review.issues, error.message] };
+      }
+    }
 
     if (review.approved !== true) {
       return {
@@ -1704,6 +1914,7 @@ let repairAttempts = 0;
       // 7. Preparar una reparación.
       let repaired = false;
       let repairIssues = verification.issues || [];
+      let repeated = 0;
 
       while (repairAttempts < 2) {
   repairAttempts++;
@@ -1730,6 +1941,14 @@ let repairAttempts = 0;
             "La reparación no produjo cambios nuevos."
           ];
           break;
+        }
+
+        // Los mismos archivos con el mismo contenido ya se aplicaron y verificaron: no se repite la revisión ni Playwright.
+        const sameAs = list => JSON.stringify(list.map(change => [change.file, change.content]).sort());
+        if (sameAs(repairedChanges) === sameAs(currentChanges)) {
+          repairIssues = [...repairIssues, "La corrección anterior repitió exactamente los mismos cambios; cambia el fragmento indicado."];
+          if (repeated++) break;
+          continue;
         }
 
         // La propuesta reparada también debe pasar
@@ -2606,6 +2825,8 @@ if (require.main === module) {
 
 module.exports = {
   buildEditorPrompt,
+  stripUnrequestedTitle,
+  limitToNamedPages,
   handleChange,
   failInterruptedChanges,
   collectSiteFiles,

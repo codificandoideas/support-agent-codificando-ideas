@@ -111,7 +111,7 @@ function mockOllama(req, res) {
 
         if (
           activeScenario === "restore-failure" &&
-          mockCounts.verification === 7
+          mockCounts.verification === 3 // la única verificación del escenario C (A y B suman 2)
         ) {
           // js/ pasa a ser un enlace a una carpeta externa: restaurar js/main.js escribiría fuera del sitio.
           const externalDir = path.join(
@@ -285,8 +285,8 @@ async function main() {
     const uploadsDir = path.join(siteDir, "assets", "uploads");
     assert.equal(fs.existsSync(uploadsDir), false, "La imagen subida y su carpeta deben borrarse si el cambio no se aplica.");
 
-    assert.equal(mockCounts.verification, 4);
-    // Una verificación del escenario A y tres del escenario B.
+    assert.equal(mockCounts.verification, 2);
+    // Una verificación del escenario A y una del B: sus dos reparaciones repiten el mismo contenido y no se vuelven a verificar.
     assert.equal(mockCounts.repair, 2);
 
     console.log("ESCENARIO B: SUPERADO");
@@ -368,7 +368,7 @@ async function main() {
       "El escenario no llegó a dejar el cambio aplicado antes del fallo."
     );
 
-    assert.equal(mockCounts.verification, 7);
+    assert.equal(mockCounts.verification, 3);
     assert.equal(mockCounts.repair, 4);
 
     console.log("ESCENARIO C: SUPERADO");
