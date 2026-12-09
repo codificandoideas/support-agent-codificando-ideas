@@ -303,7 +303,7 @@ test("Apartar a .retirados lo creado a mano durante el cambio", () => {
   writeFile(context.siteDir, "blog/nueva.html", "<h1>Hecha a mano</h1>");
   writeFile(context.siteDir, "index.html.agent-tmp", "temporal");
 
-  restore(context, original);
+  assert.deepEqual(restore(context, original).retiredFiles, ["blog/nueva.html"]);
 
   assert.equal(fs.existsSync(path.join(context.siteDir, "blog/nueva.html")), false);
   assert.equal(

@@ -21,9 +21,10 @@ try {
   for (const name of [...stamps, "site-legacy-bak"]) {
     fs.mkdirSync(path.join(backupDir, name), { recursive: true });
   }
+  fs.mkdirSync(path.join(backupDir, stamps[0], ".retirados"));
   pruneBackups();
-  assert.deepEqual(fs.readdirSync(backupDir).sort(), [...stamps.slice(5), "site-legacy-bak"].sort());
-  console.log("✓ Se conservan los 20 respaldos más nuevos y las copias manuales.");
+  assert.deepEqual(fs.readdirSync(backupDir).sort(), [stamps[0], ...stamps.slice(5), "site-legacy-bak"].sort());
+  console.log("✓ Se conservan los 20 respaldos más nuevos, las copias manuales y los que guardan páginas apartadas.");
 
   const pidFile = path.join(previewDir, "agente.pid");
   fs.mkdirSync(previewDir, { recursive: true });

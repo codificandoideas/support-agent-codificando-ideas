@@ -1782,6 +1782,8 @@ function propagateShared(changes, originalFiles, instruction) {
 function pruneBackups() {
   const stamps = fs.readdirSync(BACKUP_DIR)
     .filter(name => /^\d{4}-\d{2}-\d{2}T/.test(name))
+    // Los que guardan páginas apartadas no caducan: borrarlos sería perderlas en silencio.
+    .filter(name => !fs.existsSync(path.join(BACKUP_DIR, name, ".retirados")))
     .sort();
 
   for (const name of stamps.slice(0, -MAX_BACKUPS)) {
@@ -1866,12 +1868,18 @@ function applyChanges(changes, siteDir = SITE_DIR) {
 
 
 function restoreOriginalFiles(backupPath, originalFiles, siteDir = SITE_DIR) {
-  return restoreFiles({
+  const result = restoreFiles({
     backupPath,
     originalFiles,
     siteDir,
     collectSiteFiles
   });
+  // Una página que desaparece del sitio sin aviso se da por perdida: el operador debe saber dónde quedó.
+  if (result.retiredFiles.length) {
+    result.note = ` No estaban al empezar y se apartaron a ${path.join(path.relative(ROOT_DIR, backupPath), ".retirados")}: ${result.retiredFiles.join(", ")}.`;
+    console.warn(result.note.trim());
+  }
+  return result;
 }
 
 async function performChange(instruction, siteDir = SITE_DIR, images = []) {
@@ -2270,12 +2278,12 @@ let repairAttempts = 0;
 
     // 8. Si no se aprobó ningún intento, restaurar originales.
     restorationAttempted = true;
-    restoreOriginalFiles(backupPath, originalFiles, siteDir);
+    const { note = "" } = restoreOriginalFiles(backupPath, originalFiles, siteDir);
 
     return {
       success: false,
       applied: false,
-      message: "El agente no logró verificar el cambio. Se restauraron los archivos originales.",
+      message: `El agente no logró verificar el cambio. Se restauraron los archivos originales.${note}`,
       explanation: currentPlan.explanation || "",
       backup: path.relative(ROOT_DIR, backupPath),
       verification: lastVerification,
@@ -2296,8 +2304,9 @@ let repairAttempts = 0;
     // Intentar recuperar el sitio si todavía no se había intentado.
     restorationAttempted = true;
 
+    let note = "";
     try {
-      restoreOriginalFiles(backupPath, originalFiles, siteDir);
+      ({ note = "" } = restoreOriginalFiles(backupPath, originalFiles, siteDir));
     } catch (restoreError) {
       throw new Error(
         `Error durante el proceso: ${error.message}. ` +
@@ -2307,7 +2316,7 @@ let repairAttempts = 0;
     }
 
     throw new Error(
-      `${error.message}. Se restauraron los archivos originales.`
+      `${error.message}. Se restauraron los archivos originales.${note}`
     );
   }
 }

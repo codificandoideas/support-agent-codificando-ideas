@@ -171,6 +171,7 @@ function restoreOriginalFiles({
   }
 
   // 3. Limpiar archivos gestionados que no pertenecen al original.
+  const retiredFiles = [];
   function cleanDirectory(dir, prefix = "") {
     for (const entry of fs.readdirSync(dir, {
       withFileTypes: true
@@ -224,6 +225,7 @@ function restoreOriginalFiles({
           fs.copyFileSync(absolute, retired);
           fs.unlinkSync(absolute);
         }
+        retiredFiles.push(relative);
       }
     }
   }
@@ -281,7 +283,8 @@ function restoreOriginalFiles({
 
   return {
     success: true,
-    restoredFiles: expectedNames.length
+    restoredFiles: expectedNames.length,
+    retiredFiles
   };
 }
 
