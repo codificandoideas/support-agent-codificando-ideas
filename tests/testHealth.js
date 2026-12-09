@@ -6,6 +6,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 
+process.umask(0o022);
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "health-test-"));
 const siteDir = path.join(tempRoot, "site");
 const previewDir = path.join(tempRoot, "previews");
@@ -176,7 +177,10 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     result = await health();
     assert.equal(result.json.checks.change.running, false);
     assert.equal(result.json.last24h.failed, 1);
-    console.log("✓ Un cambio fallido deja una línea failed con seconds en historial.jsonl.");
+    // umask 022 fijada arriba: sin mode explícito saldrían 0644.
+    assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(previewDir, "historial.jsonl")).mode & 0o777, 0o600);
+    console.log("✓ Un cambio fallido deja una línea failed con seconds en historial.jsonl (estado e historial en 0600).");
 
     console.log("\nRESULTADO: PASS");
   } finally {

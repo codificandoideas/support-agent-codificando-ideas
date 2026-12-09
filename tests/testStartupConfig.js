@@ -24,7 +24,9 @@ const base = {
 const load = env => spawnSync(process.execPath, ["-e", "require('./agente/server')"], { cwd: path.join(__dirname, ".."), env: { ...base, ...env }, encoding: "utf8", timeout: 20000 });
 
 try {
-  for (const previewDir of [siteDir, tempRoot, path.join(tempRoot, "backups"), path.join(__dirname, "..")]) {
+  // Un enlace al sitio también es el sitio.
+  fs.symlinkSync(siteDir, path.join(tempRoot, "enlace"));
+  for (const previewDir of [siteDir, tempRoot, path.join(tempRoot, "backups"), path.join(__dirname, ".."), path.join(tempRoot, "enlace")]) {
     const run = load({ AGENT_PREVIEW_DIR: previewDir });
     assert.notEqual(run.status, 0, previewDir);
     assert.match(run.stderr, /AGENT_PREVIEW_DIR .* no puede ser ni contener/, run.stderr);
@@ -47,6 +49,13 @@ try {
   assert.equal(ok.status, 0, ok.stderr);
   assert.doesNotMatch(ok.stderr, /AVISO/);
   console.log("✓ Una carpeta propia de vistas previas arranca.");
+
+  // Con umask 022 el sitio queda legible, pero vistas previas y respaldos se cierran al usuario del servicio.
+  const claimed = spawnSync(process.execPath, ["-e", "process.umask(0o022); require('./agente/server').claimPidFile()"], { cwd: path.join(__dirname, ".."), env: { ...base, AGENT_PREVIEW_DIR: path.join(tempRoot, "previews") }, encoding: "utf8", timeout: 20000 });
+  assert.equal(claimed.status, 0, claimed.stderr);
+  assert.equal(fs.statSync(path.join(tempRoot, "previews")).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(tempRoot, "backups")).mode & 0o777, 0o700);
+  console.log("✓ Al arrancar, vistas previas y respaldos quedan en 0700.");
 
   const warned = load({ AGENT_PREVIEW_DIR: path.join(tempRoot, "previews"), AGENT_EDIT_ONLY: "0", AGENT_PUBLISH_CMD: "true" });
   assert.equal(warned.status, 0, warned.stderr);

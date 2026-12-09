@@ -39,9 +39,11 @@ const BACKUP_DIR = path.resolve(
 const PREVIEW_DIR = path.resolve(
   process.env.AGENT_PREVIEW_DIR || path.join(ROOT_DIR, "previews")
 );
+// Resuelve symlinks también en rutas que aún no existen: un enlace al sitio como AGENT_PREVIEW_DIR no debe colarse.
+const realPath = p => { try { return fs.realpathSync(p); } catch { return path.join(realPath(path.dirname(p)), path.basename(p)); } };
 // cleanOrphanPreviews borra las carpetas de PREVIEW_DIR: si contiene el sitio, los respaldos o el agente, los borraría.
 for (const dir of [SITE_DIR, BACKUP_DIR, ROOT_DIR]) {
-  const rel = path.relative(PREVIEW_DIR, dir);
+  const rel = path.relative(realPath(PREVIEW_DIR), realPath(dir));
   if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
     throw new Error(`AGENT_PREVIEW_DIR (${PREVIEW_DIR}) no puede ser ni contener ${dir}: usa una carpeta propia para las vistas previas.`);
   }
@@ -2350,7 +2352,7 @@ function loadState() {
 function writeState(state) {
   fs.mkdirSync(PREVIEW_DIR, { recursive: true });
   // Temporal + rename: si el proceso muere a mitad, estado.json queda entero.
-  fs.writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 2));
+  fs.writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
   fs.renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
 }
 
@@ -2565,7 +2567,7 @@ async function decideChange(id, action, reason = "") {
   fs.appendFileSync(HISTORY_FILE, JSON.stringify({
     date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
     modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
-  }) + "\n");
+  }) + "\n", { mode: 0o600 });
   // Después de guardar: si saveState falla, la rama sigue y reaprobar da ff-only "Already up to date".
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
@@ -2639,7 +2641,7 @@ async function publishSite(id) {
     // Sin saveState: renovaría updatedAt y un reintento sobre un aprobado viejo lo metería en last24h y atrasaría su limpieza.
     const state = loadState();
     if (id && state[id]) writeState({ ...state, [id]: { ...state[id], publish } });
-    if (!publish.ok) fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: publish.at, status: "publish_failed", id, commit: publish.commit, error: publish.error }) + "\n");
+    if (!publish.ok) fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: publish.at, status: "publish_failed", id, commit: publish.commit, error: publish.error }) + "\n", { mode: 0o600 });
   } catch (error) {
     console.error(`No se pudo anotar la publicación de ${id || "main"}: ${error.message}`);
   }
@@ -2963,7 +2965,7 @@ function notify(event, data) {
     const message = error.name === "TimeoutError" ? "El webhook no respondió en 10 s." : error.cause?.message || error.message;
     console.error(`No se pudo avisar ${event} de ${data.id || "main"}: ${message}`);
     try {
-      fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "notify_failed", event, id: data.id, error: message }) + "\n");
+      fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "notify_failed", event, id: data.id, error: message }) + "\n", { mode: 0o600 });
     } catch {}
   });
 }
@@ -2978,7 +2980,7 @@ function brief(text) {
 // historial.jsonl solo recibía aprobados y rechazados; los fallos quedaban solo en los logs de systemd.
 function logFailure(id, instruction, error, seconds) {
   try {
-    fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), id, status: "failed", instruction, error, seconds }) + "\n");
+    fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), id, status: "failed", instruction, error, seconds }) + "\n", { mode: 0o600 });
   } catch (writeError) {
     console.error(`No se pudo anotar el fallo de ${id} en el historial: ${writeError.message}`);
   }
@@ -3274,6 +3276,10 @@ const server = http.createServer(async (req, res) => {
 function claimPidFile() {
   const pidFile = path.join(PREVIEW_DIR, "agente.pid");
   fs.mkdirSync(PREVIEW_DIR, { recursive: true });
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  // Vistas previas, estado y respaldos solo para el usuario del servicio; el sitio sigue con la umask normal.
+  fs.chmodSync(PREVIEW_DIR, 0o700);
+  fs.chmodSync(BACKUP_DIR, 0o700);
 
   const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : NaN;
   if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
@@ -3316,7 +3322,7 @@ function claimPidFile() {
 // Restauración síncrona: una segunda señal espera en la cola de eventos y no corta a medias.
 function shutdown() {
   if (publishing) {
-    try { fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "publish_interrupted", id: publishing.id || null, startedAt: publishing.at }) + "\n"); } catch {}
+    try { fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "publish_interrupted", id: publishing.id || null, startedAt: publishing.at }) + "\n", { mode: 0o600 }); } catch {}
   }
   const change = activeChange;
   if (!change) process.exit(0);
