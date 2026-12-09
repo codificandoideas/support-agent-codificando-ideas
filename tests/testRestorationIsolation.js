@@ -292,6 +292,31 @@ test("Rechazar rutas que salen del directorio permitido", () => {
   );
 });
 
+// 8. Una página creada a mano durante el cambio se aparta al respaldo, no se pierde.
+test("Apartar a .retirados lo creado a mano durante el cambio", () => {
+  const original = {
+    "index.html": "<h1>Original</h1>"
+  };
+
+  const context = createCase("retirados", original);
+
+  writeFile(context.siteDir, "blog/nueva.html", "<h1>Hecha a mano</h1>");
+  writeFile(context.siteDir, "index.html.agent-tmp", "temporal");
+
+  restore(context, original);
+
+  assert.equal(fs.existsSync(path.join(context.siteDir, "blog/nueva.html")), false);
+  assert.equal(
+    fs.readFileSync(path.join(context.backupPath, ".retirados/blog/nueva.html"), "utf8"),
+    "<h1>Hecha a mano</h1>"
+  );
+  assert.equal(fs.existsSync(path.join(context.siteDir, "index.html.agent-tmp")), false);
+  assert.equal(fs.existsSync(path.join(context.backupPath, ".retirados/index.html.agent-tmp")), false);
+
+  // Una segunda restauración no tropieza con .retirados.
+  restore(context, original);
+});
+
 console.log("\n========== RESULTADOS ==========");
 console.log(`Correctas: ${passed}`);
 console.log(`Fallidas: ${failed}`);

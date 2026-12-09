@@ -2410,6 +2410,9 @@ function cleanOrphanPreviews() {
   }
   if (fs.existsSync(STATE_FILE)) writeState(state);
 
+  // Las imágenes de cambios rechazados se quedan como objetos sueltos en sitio/.git.
+  if (orphans.length) try { git(SITE_DIR, "prune", "--expire=2.days.ago"); } catch {}
+
   return orphans;
 }
 

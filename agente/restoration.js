@@ -207,15 +207,23 @@ function restoreOriginalFiles({
 
       const isAgentTemporary = entry.name.endsWith(".agent-tmp");
 
-      if (
-        isAgentTemporary ||
-        (
-          !Object.hasOwn(originalFiles, relative) &&
-          MANAGED_EXTENSIONS.has(extension) &&
-          isUtf8File(absolute)
-        )
-      ) {
+      if (isAgentTemporary) {
         fs.unlinkSync(absolute);
+      } else if (
+        !Object.hasOwn(originalFiles, relative) &&
+        MANAGED_EXTENSIONS.has(extension) &&
+        isUtf8File(absolute)
+      ) {
+        // En modo directo puede ser una página hecha a mano durante el cambio: se aparta al respaldo, no se borra.
+        const retired = resolveInside(backupPath, path.posix.join(".retirados", relative));
+        fs.mkdirSync(path.dirname(retired), { recursive: true });
+        try {
+          fs.renameSync(absolute, retired);
+        } catch (error) {
+          if (error.code !== "EXDEV") throw error;
+          fs.copyFileSync(absolute, retired);
+          fs.unlinkSync(absolute);
+        }
       }
     }
   }
