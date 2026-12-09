@@ -1872,7 +1872,9 @@ function restoreOriginalFiles(backupPath, originalFiles, siteDir = SITE_DIR) {
     backupPath,
     originalFiles,
     siteDir,
-    collectSiteFiles
+    collectSiteFiles,
+    // En la vista previa (worktree) nadie edita a mano: lo sobrante es del agente y apartarlo llenaría respaldos que no caducan.
+    retire: path.resolve(siteDir) === path.resolve(SITE_DIR)
   });
   // Una página que desaparece del sitio sin aviso se da por perdida: el operador debe saber dónde quedó.
   if (result.retiredFiles.length) {

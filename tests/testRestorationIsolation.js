@@ -73,12 +73,13 @@ function createCase(name, originalFiles) {
   return { siteDir, backupPath };
 }
 
-function restore(context, originalFiles) {
+function restore(context, originalFiles, retire = true) {
   return restoreOriginalFiles({
     backupPath: context.backupPath,
     originalFiles,
     siteDir: context.siteDir,
-    collectSiteFiles
+    collectSiteFiles,
+    retire
   });
 }
 
@@ -315,6 +316,17 @@ test("Apartar a .retirados lo creado a mano durante el cambio", () => {
 
   // Una segunda restauración no tropieza con .retirados.
   restore(context, original);
+});
+
+// 9. En la vista previa (retire: false) lo sobrante es del agente: se borra y el respaldo no guarda .retirados.
+test("Sin retire se borra lo sobrante", () => {
+  const original = { "index.html": "<h1>Original</h1>" };
+  const context = createCase("sin-retirar", original);
+  writeFile(context.siteDir, "nueva.html", "<h1>Del agente</h1>");
+
+  assert.deepEqual(restore(context, original, false).retiredFiles, []);
+  assert.equal(fs.existsSync(path.join(context.siteDir, "nueva.html")), false);
+  assert.equal(fs.existsSync(path.join(context.backupPath, ".retirados")), false);
 });
 
 console.log("\n========== RESULTADOS ==========");

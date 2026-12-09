@@ -92,7 +92,8 @@ function restoreOriginalFiles({
   backupPath,
   originalFiles,
   siteDir,
-  collectSiteFiles
+  collectSiteFiles,
+  retire = true
 }) {
   if (
     !backupPath ||
@@ -208,13 +209,11 @@ function restoreOriginalFiles({
 
       const isAgentTemporary = entry.name.endsWith(".agent-tmp");
 
-      if (isAgentTemporary) {
+      const stray = !Object.hasOwn(originalFiles, relative) && MANAGED_EXTENSIONS.has(extension) && isUtf8File(absolute);
+
+      if (isAgentTemporary || (stray && !retire)) {
         fs.unlinkSync(absolute);
-      } else if (
-        !Object.hasOwn(originalFiles, relative) &&
-        MANAGED_EXTENSIONS.has(extension) &&
-        isUtf8File(absolute)
-      ) {
+      } else if (stray) {
         // En modo directo puede ser una página hecha a mano durante el cambio: se aparta al respaldo, no se borra.
         const retired = resolveInside(backupPath, path.posix.join(".retirados", relative));
         fs.mkdirSync(path.dirname(retired), { recursive: true });
