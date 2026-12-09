@@ -84,6 +84,19 @@ const latinIntact = () => assert.ok(fs.readFileSync(path.join(siteDir, "latin.ht
     latinIntact();
     console.log("✓ Editar latin.html se rechaza con el motivo.");
 
+    // 4. El modelo real no conoce latin.html y propondría index.html: se rechaza antes de llamarlo.
+    target = "index.html";
+    verifyOk = true;
+    prompts.length = 0;
+    result = await handleChange("Cambia el título de latin.html");
+    assert.equal(result.success, false);
+    assert.equal(result.applied, false);
+    assert.match(result.message, /El archivo latin\.html no está en UTF-8/);
+    assert.equal(prompts.length, 0, "No debió llamarse al modelo.");
+    assert.equal(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"), originalHTML, "index.html no debió cambiar.");
+    latinIntact();
+    console.log("✓ Pedido que nombra latin.html no cae en index.html.");
+
     console.log("\nRESULTADO: PRUEBA SUPERADA.");
   } catch (error) {
     console.error("PRUEBA FALLIDA:", error.message);

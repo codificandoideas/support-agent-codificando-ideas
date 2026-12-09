@@ -1844,6 +1844,12 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const clientContent = readClientContent();
   const originalFiles = readSite(siteDir);
   const originalHashes = hashSiteFiles(siteDir);
+  // El modelo nunca ve los no UTF-8: si el pedido nombra uno, editaría otra página; se corta antes de llamarlo.
+  const request = clientRequest(instruction).toLowerCase();
+  const notUtf8Named = [...namedPages(instruction, originalFiles.notUtf8), ...originalFiles.notUtf8.filter(file => request.includes(file.toLowerCase()))][0];
+  if (notUtf8Named) {
+    return { success: false, applied: false, status: "not_utf8", message: `El archivo ${notUtf8Named} no está en UTF-8; conviértelo antes de pedir cambios en él.`, explanation: "", completedTasks: [], limitations: [] };
+  }
   // Antes de inspeccionar: un sitio grande sin página que quepa falla rápido.
   const siteForModel = modelSite(clientRequest(instruction), originalFiles);
 
