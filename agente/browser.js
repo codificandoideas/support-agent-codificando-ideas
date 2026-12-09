@@ -23,6 +23,9 @@ const SCREENSHOT_DIR = path.resolve(
 // shortcut: se suma al goto (hasta ~35 s por página en el peor caso); descontarla del mismo presupuesto si eso molesta.
 const IMAGE_WAIT_MS = 5000;
 
+// Un while(true) en el sitio cuelga page.evaluate sin límite y deja el candado tomado. Las pruebas lo bajan con AGENT_INSPECT_TIMEOUT_MS.
+const INSPECT_TIMEOUT_MS = Number(process.env.AGENT_INSPECT_TIMEOUT_MS) || 90 * 1000;
+
 async function inspectSite(stage = "before", options = {}) {
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(stage)) {
         throw new Error("Nombre de inspección no válido.");
@@ -367,7 +370,8 @@ async function inspectSite(stage = "before", options = {}) {
         return { snapshot, browserErrors, failedRequests, shared };
     };
 
-    try {
+    let timer;
+    const work = (async () => {
         const pages = {};
         for (const [i, file] of files.entries()) {
             try {
@@ -391,9 +395,18 @@ async function inspectSite(stage = "before", options = {}) {
             browserErrors: files.flatMap(file => pages[file].browserErrors.map(error => `${file}: ${error}`)),
             failedRequests: files.flatMap(file => pages[file].failedRequests.map(request => ({ ...request, page: file })))
         };
+    })();
+    // Si gana el tope, work falla después al cerrarse el navegador: sin este catch sería un rechazo sin capturar.
+    work.catch(() => {});
 
+    try {
+        return await Promise.race([work, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("La página no respondió a tiempo.")), INSPECT_TIMEOUT_MS);
+        })]);
     } finally {
-        await browser.close();
+        clearTimeout(timer);
+        // shortcut: si close no responde en 5 s el Chromium queda huérfano (Browser no expone el pid); usar launchServer y matarlo si pasa.
+        await Promise.race([browser.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000).unref())]);
     }
 }
 

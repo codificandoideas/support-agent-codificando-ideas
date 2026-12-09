@@ -3,7 +3,20 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+
+// Tope bajo para la página colgada; la de URLs raras tarda bastante menos.
+process.env.AGENT_INSPECT_TIMEOUT_MS = "10000";
+const hungRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pagina-colgada-"));
+process.env.AGENT_SITE_DIR = path.join(hungRoot, "site");
+process.env.AGENT_DIRECT_MODE = "1";
+process.env.AGENT_BACKUP_DIR = path.join(hungRoot, "backups");
+process.env.AGENT_SCREENSHOT_DIR = path.join(hungRoot, "screenshots");
+process.env.AGENT_PREVIEW_DIR = path.join(hungRoot, "previews");
+process.env.OLLAMA_URL = "http://127.0.0.1:1/mock";
+fs.mkdirSync(process.env.AGENT_SITE_DIR);
 const { inspectSite } = require("../agente/browser");
+const { server } = require("../agente/server");
+const { postChange } = require("./changeResult");
 
 (async () => {
   const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), "urls-raras-"));
@@ -21,9 +34,25 @@ const { inspectSite } = require("../agente/browser");
     // Los recursos rotos se siguen reportando: el arreglo no esconde fallos.
     assert.ok(result.failedRequests.some(request => request.url.includes("/img/%E0%A4%A.png")), JSON.stringify(result.failedRequests));
     console.log("✓ inspectSite termina y reporta las URLs mal codificadas sin tumbar el proceso");
+
+    // Un while(true) tras el load cuelga page.evaluate: el cambio debe fallar por el tope y soltar el candado.
+    fs.writeFileSync(path.join(process.env.AGENT_SITE_DIR, "index.html"), `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Colgada</title></head>
+<body><h1>Colgada</h1><script>addEventListener("load", () => setTimeout(() => { while (true) {} }, 0));</script></body></html>`);
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const started = Date.now();
+    const first = await postChange(base, { instruction: "Cambia el título." });
+    assert.equal(first.body.error, "La página no respondió a tiempo.", JSON.stringify(first.body));
+    assert.ok(Date.now() - started < 30000, `tardó ${Date.now() - started} ms`);
+    const second = await postChange(base, { instruction: "Cambia el título otra vez." });
+    assert.notEqual(second.status, 409, JSON.stringify(second.body));
+    assert.equal(second.body.error, "La página no respondió a tiempo.", JSON.stringify(second.body));
+    console.log("✓ Una página con while(true) corta la inspección a tiempo y libera el candado");
   } finally {
+    server.close();
     fs.rmSync(siteDir, { recursive: true, force: true });
     fs.rmSync(shots, { recursive: true, force: true });
+    fs.rmSync(hungRoot, { recursive: true, force: true });
   }
 })().catch(error => {
   console.error(error);
