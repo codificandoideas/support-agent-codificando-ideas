@@ -1920,9 +1920,9 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const originalHashes = hashSiteFiles(siteDir);
   // El modelo nunca ve los no UTF-8: si el pedido nombra uno, editaría otra página; se corta antes de llamarlo.
   const request = clientRequest(instruction).toLowerCase();
-  // Límite a la izquierda: "mi-latin.html" no es "latin.html".
+  // Límite a la izquierda: "mi-latin.html" no es "latin.html"; «latin.html» o (latin.html) sí.
   const notUtf8Named = [...namedPages(instruction, originalFiles.notUtf8), ...originalFiles.notUtf8
-    .filter(file => new RegExp(`(?:^|[\\s/"'])${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(request))][0];
+    .filter(file => new RegExp(`(?:^|[^\\w.-])${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(request))][0];
   if (notUtf8Named) {
     return { success: false, applied: false, status: "not_utf8", message: `El archivo ${notUtf8Named} no está en UTF-8; conviértelo antes de pedir cambios en él.`, explanation: "", completedTasks: [], limitations: [] };
   }
@@ -2196,8 +2196,10 @@ let repairAttempts = 0;
           applied: true,
           explanation: currentPlan.explanation || "Cambios aplicados y verificados.",
           completedTasks: currentPlan.completedTasks || [],
-          // Lo que se copia a todas las páginas no llega a las no UTF-8: el cliente debe saberlo.
-          limitations: [...(currentPlan.limitations || []), ...(originalFiles.notUtf8.length && (EVERYWHERE.test(clientRequest(instruction)) || currentChanges.some(change => change.propagated))
+          // Lo que se copia a todas las páginas (o el header/footer) no llega a las no UTF-8: el cliente debe saberlo.
+          limitations: [...[].concat(currentPlan.limitations ?? []), ...(originalFiles.notUtf8.length && (EVERYWHERE.test(clientRequest(instruction))
+            || (!singlePageRequest(instruction, htmlFiles(originalFiles)) && currentChanges.some(change => Object.hasOwn(originalFiles, change.file)
+              && sharedRegions(originalFiles[change.file]).join("\0") !== sharedRegions(change.content).join("\0"))))
             ? [`No se cambiaron estas páginas porque no están en UTF-8: ${originalFiles.notUtf8.join(", ")}`] : [])],
           modifiedFiles: currentChanges.map(change => change.file),
           backup: path.relative(ROOT_DIR, backupPath),

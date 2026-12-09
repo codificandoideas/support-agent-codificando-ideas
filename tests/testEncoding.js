@@ -34,6 +34,8 @@ process.env.AGENT_MAX_FILES = "2";
 
 let target = "index.html";
 let verifyOk = true;
+let edit = null;
+let extra = {};
 const prompts = [];
 
 function reply(data) {
@@ -45,7 +47,7 @@ global.fetch = async (_url, options) => {
   prompts.push(prompt);
   if (prompt.includes("agente de mantenimiento web") || prompt.includes("Corrige una propuesta de cambios web")) {
     const find = target === "latin.html" ? "Mañana" : "Encabezado original";
-    return reply({ explanation: "Cambio", changes: [{ file: target, edits: [{ find, replace: "Encabezado nuevo" }] }] });
+    return reply({ explanation: "Cambio", ...extra, changes: [{ file: target, edits: [edit ?? { find, replace: "Encabezado nuevo" }] }] });
   }
   if (prompt.includes("revisor independiente de cambios web")) return reply({ approved: true, issues: [], review: "ok" });
   if (prompt.includes("verificador independiente de modificaciones web")) {
@@ -99,12 +101,32 @@ const latinIntact = () => assert.ok(fs.readFileSync(path.join(siteDir, "latin.ht
     latinIntact();
     console.log("✓ Pedido que nombra latin.html no cae en index.html.");
 
+    // 4b. Entre comillas tipográficas o paréntesis también se reconoce.
+    for (const instruction of ["Cambia el título de «latin.html»", "Cambia el título (latin.html)", "Cambia el título de “latin.html”"]) {
+      result = await handleChange(instruction);
+      assert.equal(result.status, "not_utf8", instruction);
+    }
+    assert.equal(prompts.length, 0, "No debió llamarse al modelo.");
+    console.log("✓ «latin.html», (latin.html) y “latin.html” se rechazan antes del modelo.");
+
     // 5. Pedido en todas las páginas: se aplica y avisa que latin.html quedó sin cambiar.
     result = await handleChange("Cambia el encabezado en todas las páginas");
     assert.equal(result.success, true, JSON.stringify(result));
     assert.ok(result.limitations.includes("No se cambiaron estas páginas porque no están en UTF-8: latin.html"), JSON.stringify(result.limitations));
     latinIntact();
     console.log("✓ Cambio en todo el sitio avisa de latin.html en limitations.");
+
+    // 5b. Footer sin otra página UTF-8 a la que propagar: avisa igual; limitations en texto no se parte en letras.
+    fs.writeFileSync(path.join(siteDir, "index.html"), originalHTML.replace("</body>", "<footer>Tel 111</footer></body>"));
+    edit = { find: "Tel 111", replace: "Tel 222" };
+    extra = { limitations: "No se puede cambiar el logo" };
+    result = await handleChange("Cambia el teléfono del footer");
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.deepEqual(result.limitations, ["No se puede cambiar el logo", "No se cambiaron estas páginas porque no están en UTF-8: latin.html"]);
+    edit = null;
+    extra = {};
+    latinIntact();
+    console.log("✓ Cambio de footer avisa de latin.html aunque no haya a dónde propagar.");
 
     // 6. "mi-latin.html" no es "latin.html": el pedido no se rechaza.
     fs.writeFileSync(path.join(siteDir, "index.html"), originalHTML);
