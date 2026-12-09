@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, execFileSync } = require("node:child_process");
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "startup-test-"));
 const siteDir = path.join(tempRoot, "site");
@@ -30,11 +30,17 @@ try {
     assert.match(run.stderr, /AGENT_PREVIEW_DIR .* no puede ser ni contener/, run.stderr);
   }
   // El arranque real (server.js directo) también se niega antes de limpiar vistas previas.
+  // Repo git con una subcarpeta: sin la validación, cleanOrphanPreviews la tomaría por vista previa huérfana y la borraría.
   fs.writeFileSync(path.join(siteDir, "index.html"), "<h1>Hola</h1>");
+  fs.mkdirSync(path.join(siteDir, "img"));
+  fs.writeFileSync(path.join(siteDir, "img", "logo.png"), "x");
+  execFileSync("git", ["init", "-q", "-b", "main", siteDir]);
+  execFileSync("git", ["-C", siteDir, "add", "-A"]);
+  execFileSync("git", ["-C", siteDir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
   const real = spawnSync(process.execPath, ["agente/server.js"], { cwd: path.join(__dirname, ".."), env: { ...base, AGENT_PREVIEW_DIR: siteDir }, encoding: "utf8", timeout: 20000 });
   assert.notEqual(real.status, 0);
   assert.match(real.stderr, /no puede ser ni contener/);
-  assert.ok(fs.existsSync(path.join(siteDir, "index.html")), "el sitio sigue intacto");
+  assert.ok(fs.existsSync(path.join(siteDir, "img", "logo.png")), "el sitio sigue intacto");
   console.log("✓ AGENT_PREVIEW_DIR igual o por encima del sitio, respaldos o agente: no arranca.");
 
   const ok = load({ AGENT_PREVIEW_DIR: path.join(tempRoot, "previews") });

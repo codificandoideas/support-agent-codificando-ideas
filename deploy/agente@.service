@@ -21,6 +21,7 @@ RestartSec=5
 NoNewPrivileges=yes
 PrivateTmp=yes
 # Vistas previas, respaldos y estado.json solo legibles por el usuario del servicio.
+# shortcut: también deja el sitio en 0600/0700; un nginx local que sirva AGENT_SITE_DIR con otro usuario necesita UMask=0022 y 0700 solo en previas y respaldos.
 UMask=0077
 
 [Install]
