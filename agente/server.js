@@ -165,10 +165,18 @@ function readSite(siteDir = SITE_DIR) {
     throw new Error("No encontré archivos HTML, CSS o JavaScript dentro de sitio/.");
   }
   const files = {};
+  // No enumerable: quien recorre files (modelo, respaldo, integridad) no los ve; prepareChanges rechaza editarlos.
+  Object.defineProperty(files, "notUtf8", { value: [] });
 
   for (const relative of fileNames) {
     const absolute = path.join(siteDir, relative);
-    const content = fs.readFileSync(absolute, "utf8");
+    const raw = fs.readFileSync(absolute);
+    const content = raw.toString("utf8");
+    // Reescribirlo como UTF-8 rompería sus acentos: queda fuera y verifyOtherFiles comprueba que no cambie ni un byte.
+    if (!Buffer.from(content, "utf8").equals(raw)) {
+      files.notUtf8.push(relative);
+      continue;
+    }
 
     if (content.length > MAX_FILE_CHARS) {
       throw new Error(`El archivo ${relative} supera el límite de ${MAX_FILE_CHARS} caracteres.`);
@@ -1844,6 +1852,9 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // La pista de imagen subida no es parte del pedido: no debe elegir páginas.
   const { contextFiles, pageIndex } = selectContext(clientRequest(instruction), siteForModel, clientContent.length);
   const prepareChanges = proposal => {
+    const notUtf8 = (Array.isArray(proposal?.changes) ? proposal.changes : [])
+      .map(change => typeof change?.file === "string" && change.file.replaceAll("\\", "/")).find(file => originalFiles.notUtf8.includes(file));
+    if (notUtf8) throw new Error(`El archivo ${notUtf8} no está en UTF-8; conviértelo antes de pedir cambios en él.`);
     const valid = stripUnrequestedTitle(validateChanges(proposal, contextFiles, instruction), originalFiles, instruction, proposal);
     const fixed = completeTruncatedCss(fixUploadPaths(valid, uploadedImages), originalFiles);
     return propagateShared(limitToNamedPages(fixed, originalFiles, instruction, proposal), originalFiles, instruction);

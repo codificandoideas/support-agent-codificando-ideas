@@ -82,6 +82,12 @@ function assertRegularFilePath(root, relative, description) {
   return target;
 }
 
+// readSite deja fuera (y sin respaldo) lo que no es UTF-8 y el agente solo escribe UTF-8: esos archivos no son suyos, no se borran.
+function isUtf8File(file) {
+  const raw = fs.readFileSync(file);
+  return Buffer.from(raw.toString("utf8"), "utf8").equals(raw);
+}
+
 function restoreOriginalFiles({
   backupPath,
   originalFiles,
@@ -205,7 +211,8 @@ function restoreOriginalFiles({
         isAgentTemporary ||
         (
           !Object.hasOwn(originalFiles, relative) &&
-          MANAGED_EXTENSIONS.has(extension)
+          MANAGED_EXTENSIONS.has(extension) &&
+          isUtf8File(absolute)
         )
       ) {
         fs.unlinkSync(absolute);
@@ -252,7 +259,7 @@ function restoreOriginalFiles({
   }
 
   // 6. Verificar la estructura gestionada.
-  const restoredNames = collectSiteFiles(siteDir);
+  const restoredNames = collectSiteFiles(siteDir).filter(file => isUtf8File(resolveInside(siteDir, file)));
   const expectedNames = Object.keys(originalFiles).sort();
 
   if (
