@@ -153,6 +153,16 @@ async function main() {
   commit("main vuelve a index.html");
   console.log("✓ Otra parte del mismo archivo o un renombre en main también dan 409.");
 
+  console.log("\n--- Sitio con HEAD separado ---");
+  const detached = await request({ color: "olive" });
+  git("checkout", "-q", "--detach");
+  decision = await decide(detached);
+  git("checkout", "-q", "main");
+  assert.equal(decision.status, 409, JSON.stringify(decision.json));
+  assert.equal(decision.json.error, "El sitio no está en una rama (HEAD separado). Vuelve a main antes de continuar.");
+  assert.equal((await decide(detached, "reject")).status, 200);
+  console.log("✓ Con HEAD separado aprobar da 409 y no mueve nada.");
+
   console.log("\n--- Error de git que no es 'el sitio cambió' ---");
   const locked = await request({ color: "red" });
   const lock = path.join(siteDir, ".git", "index.lock");

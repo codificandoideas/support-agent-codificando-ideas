@@ -2313,6 +2313,10 @@ function assertSiteCommitted() {
   if (git(SITE_DIR, "status", "--porcelain")) {
     throw httpError(409, "El sitio tiene cambios sin commit. Haz commit en el repo del sitio antes de continuar.");
   }
+  // Con HEAD separado, aprobar o publicar moverían un commit suelto, no main.
+  try { git(SITE_DIR, "symbolic-ref", "-q", "HEAD"); } catch {
+    throw httpError(409, "El sitio no está en una rama (HEAD separado). Vuelve a main antes de continuar.");
+  }
 }
 
 async function changeInBranch(instruction, images, id = newChangeId()) {
@@ -2371,13 +2375,17 @@ function newChangeId() {
 function failInterruptedChanges() {
   const state = loadState();
   const running = Object.keys(state).filter(id => state[id].status === "running");
+  // Sin git el modo directo escribe sobre el sitio real: si el proceso murió sin restaurar, queda el respaldo.
+  const error = running.length && !isGitRoot(SITE_DIR)
+    ? `El agente se reinició a mitad del cambio y el sitio pudo quedar a medio cambiar. Revisa el respaldo más reciente en ${BACKUP_DIR} antes de pedirlo de nuevo.`
+    : "El agente se reinició a mitad del cambio. Pídelo de nuevo.";
   for (const id of running) {
     state[id] = {
       ...state[id],
       status: "failed",
       updatedAt: new Date().toISOString(),
       finishedAt: new Date().toISOString(),
-      result: { success: false, applied: false, error: "El agente se reinició a mitad del cambio. Pídelo de nuevo.", httpStatus: 500 }
+      result: { success: false, applied: false, error, httpStatus: 500 }
     };
   }
   if (running.length) writeState(state);
@@ -2485,15 +2493,21 @@ function runPublish(id) {
   try { commit = git(SITE_DIR, "rev-parse", "HEAD"); } catch {}
   return new Promise(resolve => {
     let output = "";
+    let done = false;
     const keep = chunk => { output = (output + chunk).slice(-PUBLISH_OUTPUT_CHARS); };
     const finish = error => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
+      // Un hijo en segundo plano (ssh ControlPersist, "cmd &") hereda las tuberías: no se espera a que las cierre.
+      child.stdout.destroy();
+      child.stderr.destroy();
       resolve({ ok: !error, at: new Date().toISOString(), commit, ...(error && { error }), ...(output.trim() && { output: output.trim() }) });
     };
     // detached: el timeout mata al grupo entero (sh y el rsync que lanzó), no solo a sh.
     const child = spawn("sh", ["-c", cmd], {
       cwd: SITE_DIR, detached: true, stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, AGENT_CHANGE_ID: id || "", AGENT_COMMIT: commit }
+      env: { ...process.env, AGENT_TOKEN: undefined, AGENT_NOTIFY_SECRET: undefined, AGENT_CHANGE_ID: id || "", AGENT_COMMIT: commit }
     });
     const timer = setTimeout(() => {
       try { process.kill(-child.pid, "SIGKILL"); } catch {}
@@ -2501,14 +2515,26 @@ function runPublish(id) {
     }, PUBLISH_TIMEOUT_MS);
     for (const stream of [child.stdout, child.stderr]) { stream.setEncoding("utf8"); stream.on("data", keep); }
     child.on("error", error => finish(`No se pudo ejecutar el comando de publicación: ${error.message}`));
-    child.on("close", (code, signal) => finish(code === 0 ? null : `El comando de publicación terminó con ${signal ? `la señal ${signal}` : `código ${code}`}.`));
+    child.on("exit", (code, signal) => finish(code === 0 ? null : `El comando de publicación terminó con ${signal ? `la señal ${signal}` : `código ${code}`}.`));
   });
 }
 
 // Corre la publicación y la anota (estado.json del cambio e historial si falla). Nunca lanza: el cambio ya está aprobado.
+// Publicación en curso ({ id, at }): shutdown la anota como interrumpida.
+let publishing = null;
+
 async function publishSite(id) {
+  if (!process.env.AGENT_PUBLISH_CMD) return null;
+  publishing = { id, at: new Date().toISOString() };
+  try {
+    // Sin saveState (ver abajo). Si el proceso muere a mitad, queda esto y no el resultado anterior.
+    const state = loadState();
+    if (id && state[id]) writeState({ ...state, [id]: { ...state[id], publish: { ok: false, error: "Publicación interrumpida", at: publishing.at } } });
+  } catch (error) {
+    console.error(`No se pudo anotar el inicio de la publicación de ${id || "main"}: ${error.message}`);
+  }
   const publish = await runPublish(id);
-  if (!publish) return null;
+  publishing = null;
   if (!publish.ok) {
     console.error(`No se pudo publicar ${id || "main"} en el hosting: ${publish.error}`);
     notify("publish.failed", { id, commit: publish.commit, error: brief(publish.error) });
@@ -3055,10 +3081,14 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/api/publish") {
     if (!process.env.AGENT_PUBLISH_CMD) return send(res, 400, { success: false, error: "AGENT_PUBLISH_CMD no está configurada." });
     try {
-      const publish = await withLock(async () => publishSite(lastApprovedId()));
+      // Bajo el candado: no sube un main a mitad de una aprobación ni ediciones a mano sin commit.
+      const publish = await withLock(async () => {
+        if (isGitRoot(SITE_DIR)) assertSiteCommitted();
+        return publishSite(lastApprovedId());
+      });
       return send(res, publish.ok ? 200 : 502, { success: publish.ok, published: publish.ok, error: publish.error, output: publish.output });
     } catch (error) {
-      return send(res, error.code === "CHANGE_IN_PROGRESS" ? 409 : 500, { success: false, error: error.message });
+      return send(res, error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500), { success: false, error: error.message });
     }
   }
 
@@ -3168,6 +3198,9 @@ function claimPidFile() {
 
 // Restauración síncrona: una segunda señal espera en la cola de eventos y no corta a medias.
 function shutdown() {
+  if (publishing) {
+    try { fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "publish_interrupted", id: publishing.id || null, startedAt: publishing.at }) + "\n"); } catch {}
+  }
   const change = activeChange;
   if (!change) process.exit(0);
 

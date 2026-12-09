@@ -152,6 +152,65 @@ async function main() {
   assert.equal(report.json.checks.publish.lastOk, true);
   assert.equal(report.json.checks.publish.lastError, undefined);
   console.log("✓ Sin contraseña 401; con ella reintenta y queda publish.ok=true.");
+
+  console.log("\n--- Proceso en segundo plano que hereda la salida ---");
+  process.env.AGENT_PUBLISH_CMD = "sleep 30 & echo listo";
+  const bgStarted = Date.now();
+  const background = await publishAgain();
+  assert.equal(background.status, 200, JSON.stringify(background.json));
+  assert.equal(background.json.output, "listo");
+  assert.ok(Date.now() - bgStarted < 1500, "no espera al sleep ni al corte de 2 s");
+  console.log("✓ Un hijo en segundo plano no cuelga la publicación.");
+
+  console.log("\n--- Secretos fuera del comando y marca previa en estado.json ---");
+  process.env.AGENT_NOTIFY_SECRET = "secreto-del-webhook";
+  process.env.AGENT_PUBLISH_CMD = 'echo "t=${AGENT_TOKEN:-} s=${AGENT_NOTIFY_SECRET:-}"; cp "$AGENT_PREVIEW_DIR/estado.json" "$OUT"';
+  const secrets = await publishAgain();
+  delete process.env.AGENT_NOTIFY_SECRET;
+  assert.equal(secrets.json.output, "t= s=", "el comando no ve AGENT_TOKEN ni AGENT_NOTIFY_SECRET");
+  const during = JSON.parse(fs.readFileSync(out, "utf8"))[decision.id].publish;
+  assert.equal(during.ok, false);
+  assert.equal(during.error, "Publicación interrumpida");
+  assert.equal(state()[decision.id].publish.ok, true, "al terminar se sobrescribe");
+  console.log("✓ Sin AGENT_TOKEN ni AGENT_NOTIFY_SECRET; mientras corre, estado.json dice 'Publicación interrumpida'.");
+
+  console.log("\n--- POST /api/publish con el sitio sin commit o con HEAD separado ---");
+  fs.writeFileSync(path.join(siteDir, "a-mano.html"), "x");
+  let refused = await publishAgain();
+  fs.rmSync(path.join(siteDir, "a-mano.html"));
+  assert.equal(refused.status, 409, JSON.stringify(refused.json));
+  assert.match(refused.json.error, /sin commit/);
+  git("checkout", "-q", "--detach");
+  refused = await publishAgain();
+  git("checkout", "-q", "main");
+  assert.equal(refused.status, 409, JSON.stringify(refused.json));
+  assert.match(refused.json.error, /HEAD separado/);
+  console.log("✓ 409 sin correr el comando.");
+
+  console.log("\n--- SIGTERM a mitad de la publicación ---");
+  const childPreview = path.join(tempRoot, "previews-hijo");
+  const { spawn } = require("node:child_process");
+  // El servidor imprime AGENT_PORT tal cual: se le da un puerto libre de verdad.
+  const free = require("node:net").createServer();
+  await new Promise(resolve => free.listen(0, "127.0.0.1", resolve));
+  const port = free.address().port;
+  await new Promise(resolve => free.close(resolve));
+  const child = spawn(process.execPath, [path.join(__dirname, "../agente/server.js")], {
+    env: { ...process.env, AGENT_PREVIEW_DIR: childPreview, AGENT_PORT: String(port), AGENT_PUBLISH_CMD: "sleep 30" },
+    stdio: ["ignore", "pipe", "inherit"]
+  });
+  await new Promise((resolve, reject) => {
+    child.stdout.on("data", chunk => { if (String(chunk).includes("activo en")) resolve(); });
+    child.on("exit", () => reject(new Error("el servidor hijo terminó antes de escuchar")));
+  });
+  originalFetch(`http://127.0.0.1:${port}/api/publish`, { method: "POST", headers: auth }).catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const exited = new Promise(resolve => child.on("exit", resolve));
+  child.kill("SIGTERM");
+  await exited;
+  const lines = fs.readFileSync(path.join(childPreview, "historial.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(lines.at(-1).status, "publish_interrupted");
+  console.log("✓ Al cerrar con una publicación en curso queda publish_interrupted en el historial.");
 }
 
 main()

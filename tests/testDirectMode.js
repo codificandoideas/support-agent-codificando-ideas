@@ -42,7 +42,7 @@ global.fetch = async (url, options) => {
   throw new Error("Prompt no reconocido: " + prompt.slice(0, 80));
 };
 
-const { server } = require("../agente/server");
+const { server, failInterruptedChanges } = require("../agente/server");
 const { postChange } = require("./changeResult");
 const readHTML = () => fs.readFileSync(path.join(siteDir, "index.html"), "utf8");
 
@@ -67,6 +67,13 @@ const readHTML = () => fs.readFileSync(path.join(siteDir, "index.html"), "utf8")
     assert.equal(direct.json.applied, true);
     assert.equal(readHTML(), html("Nuevo"));
     console.log("✓ Con AGENT_DIRECT_MODE=1 se publica directo y trae direct: true.");
+
+    fs.writeFileSync(path.join(tempRoot, "previews", "estado.json"), JSON.stringify({ x: { status: "running", instruction: "algo", updatedAt: new Date().toISOString() } }));
+    assert.deepEqual(failInterruptedChanges(), ["x"]);
+    const interrupted = JSON.parse(fs.readFileSync(path.join(tempRoot, "previews", "estado.json"), "utf8")).x.result.error;
+    assert.match(interrupted, /pudo quedar a medio cambiar/);
+    assert.ok(interrupted.includes(path.join(tempRoot, "backups")), "nombra la carpeta de respaldo");
+    console.log("✓ Un cambio directo interrumpido avisa del sitio a medio cambiar y del respaldo.");
     console.log("\nRESULTADO: PRUEBA SUPERADA.");
   } catch (error) {
     console.error("PRUEBA FALLIDA:", error);
