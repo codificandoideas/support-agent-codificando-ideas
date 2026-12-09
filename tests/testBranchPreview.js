@@ -96,6 +96,7 @@ async function call(method, urlPath, body, headers = {}) {
     type: response.headers.get("content-type"),
     frame: response.headers.get("x-frame-options"),
     csp: response.headers.get("content-security-policy"),
+    referrer: response.headers.get("referrer-policy"),
     text,
     json
   };
@@ -162,6 +163,8 @@ async function main() {
   assert.match(original.text, /Original/);
   assert.doesNotMatch(original.text, /Primero/);
   assert.match(original.csp, /sandbox/);
+  assert.equal(original.referrer, "no-referrer");
+  assert.equal((await call("GET", `/preview/${id}/`)).referrer, "no-referrer", "los enlaces del sitio no se llevan el id secreto");
   assert.equal((await call("GET", `/original/${id}/.git/config`)).status, 404);
   // Archivos sin versionar del sitio vivo (notas, backups) no se sirven; lo versionado y sus carpetas sí.
   fs.writeFileSync(path.join(siteDir, "notas.txt"), "privado");
@@ -257,6 +260,7 @@ async function main() {
   assert.equal(review.status, 200);
   assert.match(review.type, /text\/html/);
   assert.equal(review.frame, "DENY");
+  assert.equal(review.referrer, "no-referrer", "el id secreto no sale como Referer");
   assert.match(review.text, /Aceptar y publicar/);
   const info = await call("GET", `/api/change/${imageId}`);
   assert.equal(info.json.status, "pending");
@@ -307,6 +311,11 @@ async function main() {
   assert.equal(await rawRequest("GET", `/api/change/${imageId}`, { Host: evilHost }), 403);
   // 503: aquí no hay Ollama; lo que importa es que el Host local pasa (no 403).
   assert.ok([200, 503].includes(await rawRequest("GET", "/api/health", { Host: `localhost:${server.address().port}` })));
+  // Sin AGENT_TOKEN, una cabecera de proxy delata que la petición no es local: no se la trata como el operador.
+  for (const name of ["X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP", "Via"]) {
+    assert.equal(await rawRequest("GET", `/review/${imageId}`, { [name]: "203.0.113.9" }), 403, name);
+  }
+  assert.equal(await rawRequest("GET", `/review/${imageId}`), 200);
   console.log("✓ DNS rebinding bloqueado: solo se aceptan 127.0.0.1 y localhost.");
 
   assert.equal(await rawRequest("POST", "/api/change", { "Content-Type": "application/json" }, "{mal"), 400);

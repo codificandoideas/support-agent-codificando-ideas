@@ -2582,7 +2582,9 @@ function servePreview(req, res) {
   try {
     entry = match && loadState()[match[1]];
   } catch (error) {
-    return send(res, 500, { error: error.message });
+    // Ruta sin contraseña: el detalle (rutas, estado.json) va al log, no a quien tenga el enlace.
+    console.error(error);
+    return send(res, 500, { error: authorized(req) ? error.message : "Error interno." });
   }
   if (entry?.status !== "pending" || isExpired(entry)) {
     return send(res, 404, { error: "Vista previa no encontrada." });
@@ -2633,7 +2635,9 @@ function servePreview(req, res) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.
-    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups"
+    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups",
+    // El id secreto va en la URL: un enlace del sitio no debe llevárselo a otro dominio.
+    "Referrer-Policy": "no-referrer"
   };
   if (![".html", ".htm", ".css"].includes(path.extname(file).toLowerCase())) return pipeFile(res, file, headers);
   // "/css/x.css" iría a la raíz del agente: se sirve con el prefijo de esta vista previa (el archivo no cambia).
@@ -2964,6 +2968,10 @@ const server = http.createServer(async (req, res) => {
   if (![`127.0.0.1:${port}`, `localhost:${port}`, PUBLIC_URL?.host].includes(req.headers.host)) {
     return send(res, 403, { error: "Host no permitido." });
   }
+  // Sin contraseña todo pasa como autorizado: tras un proxy o túnel cualquiera de internet sería el operador.
+  if (!AGENT_TOKEN && ["x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "via"].some(name => req.headers[name])) {
+    return send(res, 403, { error: "Sin AGENT_TOKEN solo se acepta acceso local." });
+  }
 
   // Revisión, vista previa y aprobar/rechazar quedan abiertas: las protege el id secreto del enlace del cliente.
   const operatorRoute = req.url === "/" || req.url === "/api/health" || req.url === "/api/files" || req.url === "/api/change" || req.url === "/api/publish";
@@ -3007,7 +3015,8 @@ const server = http.createServer(async (req, res) => {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       // Nadie puede incrustar la página y engañar al cliente para que pulse "Aceptar".
-      "X-Frame-Options": "DENY"
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer"
     });
   }
 
@@ -3039,7 +3048,8 @@ const server = http.createServer(async (req, res) => {
           : null
       });
     } catch (error) {
-      return send(res, 500, { error: error.message });
+      console.error(error);
+      return send(res, 500, { error: authorized(req) ? error.message : "Error interno." });
     }
   }
 
@@ -3073,7 +3083,9 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await withLock(() => decideChange(decision[1], decision[2], reason)));
     } catch (error) {
       const status = error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
-      return send(res, status, { success: false, error: error.message });
+      // Los 4xx los muestra review.html; un 5xx sin contraseña solo dice que falló.
+      if (status >= 500) console.error(error);
+      return send(res, status, { success: false, error: status >= 500 && !authorized(req) ? "Error interno." : error.message });
     }
   }
 
@@ -3096,6 +3108,11 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: "Ruta no encontrada." });
   }
 
+  // Con el candado tomado no se lee el body (hasta MAX_REQUEST_BYTES de imágenes) para nada; mismo 409 que startChange.
+  if (changeInProgress) {
+    req.resume();
+    return send(res, 409, { success: false, applied: false, code: "CHANGE_IN_PROGRESS", error: "Ya hay un cambio en curso." });
+  }
   const tooLarge = { error: "La solicitud es demasiado grande." };
   if (Number(req.headers["content-length"]) > MAX_REQUEST_BYTES) return sendTooLarge(req, res, tooLarge);
 

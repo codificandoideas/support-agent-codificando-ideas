@@ -95,6 +95,30 @@ async function main() {
   assert.equal((await call("GET", "/logo.png", host)).status, 200, "el logo de la página de revisión es público");
   console.log("✓ El cliente ve el resumen del cambio, no el código ni el resultado (que sí ve el equipo con Bearer).");
 
+  const review = await call("GET", "/review/abc-123", { ...host, "X-Forwarded-For": "203.0.113.9" });
+  assert.equal(review.status, 200, "con AGENT_TOKEN el proxy sí puede reenviar");
+  assert.equal(review.headers["referrer-policy"], "no-referrer");
+  console.log("✓ La revisión no filtra su enlace secreto como Referer.");
+
+  // estado.json dañado: 500 en rutas sin contraseña; el detalle (ruta del archivo) solo con contraseña.
+  fs.writeFileSync(path.join(process.env.AGENT_PREVIEW_DIR, "estado.json"), "{roto");
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    for (const [method, route] of [["GET", "/api/change/abc-123"], ["GET", "/preview/abc-123/"], ["POST", "/api/change/abc-123/approve"]]) {
+      const anon = await call(method, route, { ...host, Origin: PUBLIC });
+      assert.equal(anon.status, 500, route);
+      assert.equal(JSON.parse(anon.text).error, "Error interno.", route);
+      const owner = await call(method, route, { ...host, Origin: PUBLIC, Authorization: `Bearer ${TOKEN}` });
+      assert.equal(owner.status, 500, route);
+      assert.match(JSON.parse(owner.text).error, /estado\.json/, route);
+    }
+  } finally {
+    console.error = errors;
+  }
+  assert.equal((await call("POST", "/api/change/abc-123/reject", { ...host, Origin: PUBLIC }, "no-json")).status, 400, "los 4xx no cambian");
+  console.log("✓ Un 5xx sin contraseña solo dice \"Error interno.\"; con contraseña da el detalle.");
+
   const noToken = spawnSync(process.execPath, ["-e", "require('./agente/server')"], {
     cwd: path.join(__dirname, ".."),
     env: { ...process.env, AGENT_TOKEN: "corto" },

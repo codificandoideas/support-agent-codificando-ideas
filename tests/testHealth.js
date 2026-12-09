@@ -145,6 +145,10 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     assert.equal(result.status, 200, "un cambio recién empezado no es un atasco");
     assert.equal(result.json.checks.change.running, true);
     assert.equal(result.json.checks.change.id, id);
+    // Con el candado tomado el 409 sale sin leer el body (aquí ni siquiera es JSON válido).
+    const busy = await originalFetch(`${base}/api/change`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "x".repeat(1000) });
+    assert.equal(busy.status, 409);
+    assert.deepEqual(await busy.json(), { success: false, applied: false, code: "CHANGE_IN_PROGRESS", error: "Ya hay un cambio en curso." });
     const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
     state[id].updatedAt = ago(25);
     fs.writeFileSync(stateFile, JSON.stringify(state));
