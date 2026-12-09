@@ -72,6 +72,7 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     assert.equal(result.json.ok, true);
     assert.equal(result.json.model, "test-model");
     assert.equal(result.json.siteDirectory, siteDir);
+    assert.equal(result.json.editOnly, true);
     assert.equal(result.json.checks.ollama.ok, true);
     assert.equal(typeof result.json.checks.ollama.ms, "number");
     assert.deepEqual(result.json.checks.site, { ok: true });

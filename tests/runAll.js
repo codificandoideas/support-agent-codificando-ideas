@@ -42,7 +42,8 @@ const tests = [
   "tests/testPublish.js",
   "tests/testNotify.js",
   "tests/testLinkSafety.js",
-  "tests/testEncoding.js"
+  "tests/testEncoding.js",
+  "tests/testStartupConfig.js"
 ];
 
 let passed = 0;

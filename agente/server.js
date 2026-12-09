@@ -37,6 +37,13 @@ const BACKUP_DIR = path.resolve(
 const PREVIEW_DIR = path.resolve(
   process.env.AGENT_PREVIEW_DIR || path.join(ROOT_DIR, "previews")
 );
+// cleanOrphanPreviews borra las carpetas de PREVIEW_DIR: si contiene el sitio, los respaldos o el agente, los borraría.
+for (const dir of [SITE_DIR, BACKUP_DIR, ROOT_DIR]) {
+  const rel = path.relative(PREVIEW_DIR, dir);
+  if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+    throw new Error(`AGENT_PREVIEW_DIR (${PREVIEW_DIR}) no puede ser ni contener ${dir}: usa una carpeta propia para las vistas previas.`);
+  }
+}
 
 // Sale de SITE_DIR configurado, no del worktree de la vista previa.
 const CONTENT_FILE = path.resolve(
@@ -70,6 +77,9 @@ const MAX_IMAGES = 6;
 const MAX_REQUEST_BYTES = 12000 + MAX_IMAGES * Math.ceil(MAX_IMAGE_BYTES * 4 / 3 + 200);
 // Solo editar: el agente solo puede cambiar textos, imágenes y enlaces existentes. AGENT_EDIT_ONLY=0 lo desactiva.
 const EDIT_ONLY = process.env.AGENT_EDIT_ONLY !== "0";
+if (!EDIT_ONLY && (PUBLIC_URL || process.env.AGENT_PUBLISH_CMD)) {
+  console.warn("AVISO: AGENT_EDIT_ONLY=0 con acceso público o publicación automática: solo el control del modelo frena cambios de estructura.");
+}
 const EDIT_ONLY_RULE = EDIT_ONLY
   ? `
 - SOLO EDITAR: únicamente puedes cambiar contenido que ya existe:
@@ -2948,7 +2958,7 @@ async function healthReport() {
 
   const stuck = change.running && change.seconds * 1000 > STUCK_CHANGE_MS;
   const ok = ollama.ok && site.ok && !change.error && !stuck && last24h.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
-  return { ok, model: MODEL, siteDirectory: SITE_DIR, checks: { ollama, site, change, publish }, last24h };
+  return { ok, model: MODEL, siteDirectory: SITE_DIR, editOnly: EDIT_ONLY, checks: { ollama, site, change, publish }, last24h };
 }
 
 // Contraseña del operador: Basic (el navegador la pide sola en el chat) o Bearer (el sistema de tickets).

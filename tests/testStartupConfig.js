@@ -1,0 +1,55 @@
+// Arranque: AGENT_PREVIEW_DIR no puede ser ni contener el sitio, los respaldos o el agente; y AGENT_EDIT_ONLY=0 con
+// publicación avisa al arrancar y health lo expone.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "startup-test-"));
+const siteDir = path.join(tempRoot, "site");
+fs.mkdirSync(siteDir);
+const base = {
+  ...process.env,
+  AGENT_SITE_DIR: siteDir,
+  AGENT_BACKUP_DIR: path.join(tempRoot, "backups"),
+  AGENT_SCREENSHOT_DIR: path.join(tempRoot, "screenshots"),
+  AGENT_PORT: "1",
+  AGENT_TOKEN: "",
+  AGENT_PUBLIC_URL: "",
+  AGENT_PUBLISH_CMD: "",
+  AGENT_EDIT_ONLY: ""
+};
+// Solo carga el módulo: los errores de configuración salen al cargarlo, antes de escuchar o limpiar nada.
+const load = env => spawnSync(process.execPath, ["-e", "require('./agente/server')"], { cwd: path.join(__dirname, ".."), env: { ...base, ...env }, encoding: "utf8", timeout: 20000 });
+
+try {
+  for (const previewDir of [siteDir, tempRoot, path.join(tempRoot, "backups"), path.join(__dirname, "..")]) {
+    const run = load({ AGENT_PREVIEW_DIR: previewDir });
+    assert.notEqual(run.status, 0, previewDir);
+    assert.match(run.stderr, /AGENT_PREVIEW_DIR .* no puede ser ni contener/, run.stderr);
+  }
+  // El arranque real (server.js directo) también se niega antes de limpiar vistas previas.
+  fs.writeFileSync(path.join(siteDir, "index.html"), "<h1>Hola</h1>");
+  const real = spawnSync(process.execPath, ["agente/server.js"], { cwd: path.join(__dirname, ".."), env: { ...base, AGENT_PREVIEW_DIR: siteDir }, encoding: "utf8", timeout: 20000 });
+  assert.notEqual(real.status, 0);
+  assert.match(real.stderr, /no puede ser ni contener/);
+  assert.ok(fs.existsSync(path.join(siteDir, "index.html")), "el sitio sigue intacto");
+  console.log("✓ AGENT_PREVIEW_DIR igual o por encima del sitio, respaldos o agente: no arranca.");
+
+  const ok = load({ AGENT_PREVIEW_DIR: path.join(tempRoot, "previews") });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.doesNotMatch(ok.stderr, /AVISO/);
+  console.log("✓ Una carpeta propia de vistas previas arranca.");
+
+  const warned = load({ AGENT_PREVIEW_DIR: path.join(tempRoot, "previews"), AGENT_EDIT_ONLY: "0", AGENT_PUBLISH_CMD: "true" });
+  assert.equal(warned.status, 0, warned.stderr);
+  assert.match(warned.stderr, /AVISO: AGENT_EDIT_ONLY=0/);
+  const quiet = load({ AGENT_PREVIEW_DIR: path.join(tempRoot, "previews"), AGENT_EDIT_ONLY: "0" });
+  assert.doesNotMatch(quiet.stderr, /AVISO/);
+  console.log("✓ AGENT_EDIT_ONLY=0 con publicación avisa al arrancar; sin publicación, no.");
+
+  console.log("\nRESULTADO: PASS");
+} finally {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+}
