@@ -180,7 +180,7 @@ async function main() {
   }
   // 5xx o red caída con la decisión ya aplicada: se vuelve a consultar y se muestra el estado real, no el error.
   for (const [fail, final, text] of [
-    [route => json(route, 502, { error: "Bad gateway" }), { status: "approved", published: true }, /ya está publicado/],
+    [route => json(route, 502, { error: "Bad gateway" }), { status: "approved" }, /Aprobaste el cambio/],
     [route => route.abort("internetdisconnected"), { status: "rejected", reason: "No me gusta" }, /Cambio rechazado/]
   ]) {
     let decided = false;
