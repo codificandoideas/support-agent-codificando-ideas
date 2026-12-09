@@ -78,6 +78,11 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     assert.equal(typeof result.json.checks.ollama.ms, "number");
     assert.deepEqual(result.json.checks.site, { ok: true });
     assert.deepEqual(result.json.checks.change, { running: false });
+    assert.deepEqual(result.json.checks.backups, { withRetired: 0 });
+    // Un respaldo con .retirados (no caduca) se cuenta para que alguien lo revise.
+    fs.mkdirSync(path.join(tempRoot, "backups", "2026-01-01T00-00-00-000Z", ".retirados"), { recursive: true });
+    assert.deepEqual((await health()).json.checks.backups, { withRetired: 1 });
+    fs.rmSync(path.join(tempRoot, "backups", "2026-01-01T00-00-00-000Z"), { recursive: true });
     assert.deepEqual(result.json.last24h, { finished: 0, failed: 0, approved: 0, rejected: 0, pending: 0, avgSeconds: null, consecutiveFailures: 0 });
     assert.equal(chatCalls, 0, "health nunca llama al modelo");
     console.log("✓ Todo bien: 200 y ok=true, sin llamar a gemma.");

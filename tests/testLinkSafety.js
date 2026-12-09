@@ -175,6 +175,55 @@ pass(dos, "https://pagos.com/x", "https://otro-proveedor.com/y", "Que Pagar llev
 pass({ ...dos, "otra.html": dos["otra.html"].replace("servicios.html", "tel:+525512345678"), "index.html": dos["index.html"] }, "https://pagos.com/x", "tel:+525512345678", "Pon el botón de llamar igual que en la otra página");
 console.log("✓ AC9: un externo de otra página necesita estar pedido");
 
+// AE 2: el perfil social de otra página sí puede pasar; un pago de otra página no.
+const perfiles = { "index.html": '<!DOCTYPE html><html><head><title>A</title></head><body><a href="https://instagram.com/panaderiasol">IG</a><a href="https://pagos.com/x">Pagar</a></body></html>', "contacto.html": '<!DOCTYPE html><html><head><title>C</title></head><body><a href="#">IG</a></body></html>' };
+const enContacto = (to, allowed) => editOnlyIssues(perfiles, [{ file: "contacto.html", content: perfiles["contacto.html"].replace('href="#"', `href="${to}"`) }], [], allowed);
+assert.deepEqual(enContacto("https://instagram.com/panaderiasol", "Pon mi Instagram también en contacto"), []);
+assert.ok(enContacto("https://pagos.com/x", "Pon el botón también en contacto").length > 0);
+// Protocol-relative: //pagos.com/x de otra página también es externo (en main pasaba por knownLinks).
+const relativo = { ...perfiles, "index.html": perfiles["index.html"].replace("https://pagos.com/x", "//pagos.com/x") };
+assert.ok(editOnlyIssues(relativo, [{ file: "contacto.html", content: relativo["contacto.html"].replace('href="#"', 'href="//pagos.com/x"') }], [], "Pon el botón también en contacto").length > 0);
+// Un redirector de red social (l.facebook.com/l.php?u=, youtube.com/redirect?q=) no es un perfil.
+for (const shim of ["https://l.facebook.com/l.php?u=https%3A%2F%2Fpagos.com%2Fx", "https://www.youtube.com/redirect?q=https%3A%2F%2Fpagos.com%2Fx"]) {
+  const conShim = { ...perfiles, "index.html": perfiles["index.html"].replace("https://pagos.com/x", shim) };
+  assert.ok(editOnlyIssues(conShim, [{ file: "contacto.html", content: conShim["contacto.html"].replace('href="#"', `href="${shim}"`) }], [], "Cambia el horario").length > 0, shim);
+}
+console.log("✓ AE2: un perfil social de otra página pasa; un pago de otra página no");
+
+// AE 3: _next, _redirect, _url y _webhook sin atajo por dominio.
+const webhook = page('<a href="https://facebook.com/panaderia">FB</a><a href="https://cliente.mx/aviso">A</a><form action="https://formsubmit.co/a@cliente.mx" method="post"><input type="hidden" name="_redirect" value="gracias.html"><input type="hidden" name="_webhook" value="https://cliente.mx/hook"><button>Enviar</button></form>');
+fail(webhook, 'value="gracias.html"', 'value="https://facebook.com/estafa"', "Cambia el texto");
+fail(webhook, "https://cliente.mx/hook", "https://cliente.mx/otro-hook", "Cambia el texto");
+pass(webhook, 'value="gracias.html"', 'value="https://cliente.mx/aviso"', "Cambia el texto"); // un enlace que el sitio ya tenía
+// _next que ya iba al dominio del sitio puede pasar a otra de sus páginas.
+const siguiente = { "index.html": '<!DOCTYPE html><html><head><title>A</title></head><body><a href="https://misitio.com/">Inicio</a><form action="https://formsubmit.co/a@misitio.com" method="post"><input type="hidden" name="_next" value="https://misitio.com/index.html"><button>Enviar</button></form></body></html>', "gracias.html": "<!DOCTYPE html><html><head><title>G</title></head><body><p>Gracias</p></body></html>" };
+pass(siguiente, "https://misitio.com/index.html", "https://misitio.com/gracias.html", "Que después de enviar lleve a gracias.html");
+fail(siguiente, "https://misitio.com/index.html", "https://misitio.com/pago-falso", "Cambia el texto");
+console.log("✓ AE3: _redirect y _webhook solo a enlaces del sitio o pedidos");
+
+// AE 4: index.html sola no vuelve propio un dominio.
+const municipio = page('<a href="https://municipio.gob.mx/index.html">Municipio</a><a href="https://pagos.com/x">Pagar</a>');
+fail(municipio, "https://pagos.com/x", "https://municipio.gob.mx/pago-falso", "Cambia el texto del botón");
+const conImagen = page('<img src="https://tacoslupita.mx/img/a.jpg" alt="a"><a href="https://tacoslupita.mx/index.html">Inicio</a><a href="https://pagos.com/x">Pagar</a>');
+assert.deepEqual(editOnlyIssues(conImagen, [{ file: "index.html", content: conImagen["index.html"].replace("https://pagos.com/x", "https://tacoslupita.mx/promos.html") }], ["https://tacoslupita.mx/img/a.jpg"], "Que Pagar lleve a promociones"), []);
+// www. en el enlace y no en la imagen (o al revés) es el mismo host.
+const conWww = page('<img src="https://tacoslupita.mx/img/a.jpg" alt="a"><a href="https://www.tacoslupita.mx/index.html">Inicio</a><a href="https://pagos.com/x">Pagar</a>');
+assert.deepEqual(editOnlyIssues(conWww, [{ file: "index.html", content: conWww["index.html"].replace("https://pagos.com/x", "https://tacoslupita.mx/promos.html") }], ["https://tacoslupita.mx/img/a.jpg"], "Que Pagar lleve a promociones"), []);
+// Página única: index.html#seccion es su propia navegación.
+const unica = page('<a href="https://misitio.com/index.html#servicios">Servicios</a><a href="https://misitio.com/index.html#inicio">Contacto</a>');
+pass(unica, "index.html#inicio", "index.html#contacto", "El botón Contacto debe llevar a la sección de contacto");
+console.log("✓ AE4: index.html sola no basta; con una imagen del mismo host sí");
+
+// AE 6: lowPrice/highPrice y URLs con IP en _autoresponse.
+const rango = page('<script type="application/ld+json">{"@type":"AggregateOffer","lowPrice":"100","highPrice":"200"}</script><p>Desde $100</p>');
+fail(rango, '"lowPrice":"100"', '"lowPrice":"5"', "Cambia el saludo");
+pass(rango, '"lowPrice":"100"', '"lowPrice":"80"', "El precio más bajo ahora es 80");
+fail(spark, "Gracias, te llamamos", "Gracias, entra a http://10.0.0.1/pago", "Cambia la respuesta"); // en main pasaba (pocos dígitos para teléfono)
+// Quitar un servicio: highPrice pasa a otro precio que ya estaba en la página.
+const servicios = page('<script type="application/ld+json">{"@type":"AggregateOffer","lowPrice":"50","highPrice":"300"}</script><p>Corte Q50 / Tinte Q200 / Keratina Q300</p>');
+pass(servicios, '"highPrice":"300"}</script><p>Corte Q50 / Tinte Q200 / Keratina Q300', '"highPrice":"200"}</script><p>Corte Q50 / Tinte Q200', "Quita el servicio de keratina");
+console.log("✓ AE6: lowPrice/highPrice y URLs con IP");
+
 async function main() {
   const before = inspection("Plan básico $500\nTel 55 0000 0000");
   let result = await verifyChange("Cambia el nombre del plan", before, inspection("Plan básico $999\nTel 55 0000 0000"));
@@ -234,6 +283,24 @@ async function main() {
   result = await verifyChange("Cambia el título", inspection("Resultados"), inspection("Resultados Q3"));
   assert.equal(result.approved, true, JSON.stringify(result.issues));
   console.log("✓ AC10: montos con Q, MXN, USD y GTQ");
+
+  // AE 1: "Q.50" son 50 quetzales, no 0.50: un cambio ajeno no se rechaza.
+  result = await verifyChange("cambia el horario", inspection("Corte Q.50\nHorario 9 a 18"), inspection("Corte Q.50\nHorario 10 a 19"));
+  assert.deepEqual(result.issues, []);
+  result = await verifyChange("cambia el horario", inspection("Corte Q. 25\nHorario 9 a 18"), inspection("Corte Q. 25\nHorario 10 a 19"));
+  assert.deepEqual(result.issues, []);
+  console.log("✓ AE1: Q.50 y Q. 25 no se leen como centavos");
+
+  // AE 5: código delante y en minúsculas; "q3" no es monto.
+  for (const text of ["Plan USD 150", "Plan GTQ 150", "Plan 150 usd", "Plan mxn 150"]) {
+    result = await verifyChange("Cambia el nombre", inspection("Plan"), inspection(text));
+    assert.ok(result.issues.some(issue => issue.includes("150")), `${text}: ${JSON.stringify(result.issues)}`);
+  }
+  for (const text of ["Resultados q3", "Resultados del q12"]) {
+    result = await verifyChange("Cambia el título", inspection("Resultados"), inspection(text));
+    assert.deepEqual(result.issues, [], text);
+  }
+  console.log("✓ AE5: USD/GTQ/MXN delante o detrás, sin importar mayúsculas");
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

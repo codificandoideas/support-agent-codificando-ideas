@@ -374,7 +374,10 @@ function inventedDataIssues(instruction, before, after, clientContent = "", extr
     const numbers = text => (text.match(/\d(?:[\s().-]{0,3}\d)*/g) || []).map(run => run.replace(/\D/g, ""));
     // Con Q (quetzales) y MXN/USD/GTQ también.
     // "Q3" o "Q5 Ultra" no son quetzales: tras Q, 2+ dígitos o decimales.
-    const money = text => (text.match(new RegExp(String.raw`(?:[$€]|\bQ\.?(?=\s?(?:\d{2}|\d[.,]\d)))\s?(?:${NUMBER})|(?:${NUMBER})(?:\s?€|\s?(?:MXN|USD|GTQ)\b)`, "g")) || []).map(raw => [raw.trim(), amount(raw)]);
+    // Código delante o detrás, en mayúsculas o no ("USD 150", "150 usd").
+    // Solo los códigos ignoran mayúsculas: "q12" en minúscula no son quetzales.
+    const CODE = String.raw`(?:[Mm][Xx][Nn]|[Uu][Ss][Dd]|[Gg][Tt][Qq])`;
+    const money = text => (text.match(new RegExp(String.raw`(?:[$€]|\bQ\.?(?=\s?(?:\d{2}|\d[.,]\d))|\b${CODE})\s?(?:${NUMBER})|(?:${NUMBER})(?:\s?€|\s?${CODE}\b)`, "g")) || []).map(raw => [raw.trim(), amount(raw)]);
     const textBefore = `${visible(before)}\n${extra.before || ""}`, textAfter = `${visible(after)}\n${extra.after || ""}`;
     const knownNumbers = [...numbers(textBefore), ...numbers(allowed)];
     // Cualquier número de antes o de lo permitido ("500 MXN" → "$500 MXN"; "15 mil" → $15,000).
@@ -397,7 +400,8 @@ function inventedDataIssues(instruction, before, after, clientContent = "", extr
 // "$1,200.00", "1 200 €" y "1200" son el mismo monto, y "99.90" y 99.9 también: como número. Un separador seguido de
 // 1 o 2 dígitos al final es decimal; los demás, de miles.
 const amount = raw => {
-    const digits = raw.replace(/[^\d.,]/g, "").replace(/[.,]+$/, "");
+    // "Q.50" son 50 quetzales, no 0.50: el punto del prefijo no es decimal.
+    const digits = raw.trim().replace(/^Q\.?\s*/i, "").replace(/[^\d.,]/g, "").replace(/[.,]+$/, "");
     const cents = /[.,](\d{1,2})$/.exec(digits);
     return String(Number(`${(cents ? digits.slice(0, cents.index) : digits).replace(/\D/g, "")}.${cents?.[1] || 0}`));
 };

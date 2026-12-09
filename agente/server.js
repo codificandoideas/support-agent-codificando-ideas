@@ -875,6 +875,7 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
 
 // Mismo teléfono: los últimos k = min(10, ambos largos) dígitos de digits están en run. Con k < 8 (número de 7) debe ser
 // el mismo número completo: "555-1234" no aprueba 1 999 555 1234 ni un precio "1.250.000" un teléfono que termina igual.
+// shortcut: los números argentinos locales (0 + área + 15 + número) no coinciden con wa.me/549…; arreglarlo si llega un cliente de Argentina.
 const sameNumber = (digits, run) => {
   const k = Math.min(10, digits.length, run.length);
   return k >= 8 ? run.includes(digits.slice(-k)) : k >= 7 && digits === run;
@@ -886,7 +887,9 @@ const sameNumber = (digits, run) => {
 function autoresponseOk(value, previous, requested, knownLinks) {
   const emails = value.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) || [];
   const rest = emails.reduce((text, email) => text.replace(email, " "), value);
-  const urls = (rest.match(/(?:https?:\/\/)?(?:[\p{L}\d-]+\.)+\p{L}{2,}(?::\d+)?(?:\/[^\s"'<>]*)?/gu) || []).map(url => url.replace(/[.,;:!?)]+$/, ""));
+  // Cualquier http(s)://... (también una IP) y los dominios sueltos.
+  const urls = [...rest.match(/https?:\/\/[^\s"'<>]+/gi) || [], ...rest.match(/(?:https?:\/\/)?(?:[\p{L}\d-]+\.)+\p{L}{2,}(?::\d+)?(?:\/[^\s"'<>]*)?/gu) || []]
+    .map(url => url.replace(/[.,;:!?)]+$/, ""));
   const DATE = /^(?:\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}|\d{4}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2})$/;
   const oldNumbers = (previous.match(/\d(?:[^\p{L}\d]{0,3}\d)*/gu) || []).map(run => run.replace(/\D/g, ""));
   const phones = (value.match(/\d(?:[^\p{L}\d]{0,3}\d){7,}/gu) || []).filter(raw => !DATE.test(raw.trim())).map(raw => raw.replace(/\D/g, ""));
@@ -909,7 +912,7 @@ function changedValues(was, now) {
 
 // url, sameAs, telephone, faxNumber, email y price del JSON-LD y del microdata (Google los muestra como datos del negocio),
 // y cualquier string con forma de URL del JSON-LD (logo, hasMenu, urlTemplate...): "clave\nvalor".
-const DATA_KEYS = ["url", "sameAs", "telephone", "faxNumber", "email", "price"];
+const DATA_KEYS = ["url", "sameAs", "telephone", "faxNumber", "email", "price", "lowPrice", "highPrice"];
 function jsonLdTargets(html) {
   // Microdata: <meta itemprop="telephone" content="..."> es editable (ITEMPROP_TEXT) y no se ve.
   const found = tagsOf(html).filter(tag => DATA_KEYS.includes(attrOf(tag, "itemprop")) && attrOf(tag, "content") != null)
@@ -1091,7 +1094,11 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
     try {
       const url = new URL(href);
       const host = url.host.replace(/^www\./, "");
-      return /^https?:$/.test(url.protocol) && Object.hasOwn(originalFiles, safeDecode(url.pathname.slice(1))) &&
+      const page = safeDecode(url.pathname.slice(1));
+      // index.html solo no basta (municipio.gob.mx/index.html es otro sitio): otra página del sitio, el host de una imagen
+      // absoluta del sitio, o index.html#seccion (la navegación de una página única).
+      return /^https?:$/.test(url.protocol) && Object.hasOwn(originalFiles, page) &&
+        (page !== "index.html" || url.hash.length > 1 || [...siteHosts].some(other => other.replace(/^www\./, "") === host)) &&
         !socialDomain(host) && !FORM_SERVICES.has(host) && host !== "api.whatsapp.com";
     } catch { return false; }
   };
@@ -1217,7 +1224,10 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
       const fileLinks = new Set(linkTargets(original));
       for (const [now, old] of changedValues(anchorHrefs(original), anchorHrefs(content))) {
         // El teléfono, correo o WhatsApp del sitio sí pueden pasar a otra página (botón "Llamar" en contacto).
-        const external = /^\s*https?:/i.test(now) && !/^\s*https?:\/\/(?:www\.)?(?:wa\.me|api\.whatsapp\.com)(?:[/?#]|$)/i.test(now);
+        // También un perfil de red social del sitio (instagram.com/usuario) puede pasar a otra página; pagos y proveedores no.
+        // Solo el dominio base (o www./m.), sin query ni hash y sin .php: l.facebook.com/l.php?u= o youtube.com/redirect?q= redirigen a cualquier sitio.
+        const profile = (() => { try { const url = new URL(now, "https://sitio.local/"); return SOCIAL_DOMAINS.includes(url.host.replace(/^(?:www|m)\./, "")) && !url.search && !url.hash && /^\/@?[\w.-]+\/?$/.test(url.pathname) && !/\.php\/?$|^\/(?:redirect|share|sharer|iv|l)\/?$/i.test(url.pathname); } catch { return false; } })();
+        const external = /^\s*(?:https?:)?\/\//i.test(now) && !/^\s*(?:https?:)?\/\/(?:www\.)?(?:wa\.me|api\.whatsapp\.com)(?:[/?#]|$)/i.test(now) && !profile;
         if (!requested.target(now, external ? fileLinks : knownLinks)) issues.push(notRequested(old, now));
       }
       for (const [now, old] of changedValues(formActions(original), formActions(content))) {
@@ -1229,13 +1239,15 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
         const ok = knownLinks.has(now) || (account ? requested.exact(new URL(now, "https://sitio.local/").href) || ownAccount : requested.target(now, knownLinks));
         if (!ok) issues.push(notRequested(old, now, "el formulario (action)"));
       }
+      // _next que ya iba al dominio del sitio puede pasar a otra de sus páginas (gracias.html): mismo host y una página que existe.
+      const samePlace = (previous, value) => { try { const was = new URL(previous), now = new URL(value); return /^https?:$/.test(now.protocol) && was.host === now.host && Object.hasOwn(originalFiles, safeDecode(now.pathname.slice(1))); } catch { return false; } };
       for (const [now, old] of changedValues(hiddenFormTargets(original), hiddenFormTargets(content))) {
         const [[field, value], previous] = [now.split("\n"), old?.split("\n")[1]];
-        const domains = linkDomains(value);
         // _autoresponse es el texto del correo al visitante: sus URL y teléfonos también deben venir del cliente.
         const ok = field === "_cc" ? value.split(",").map(address => address.trim()).filter(Boolean).every(requested.mentioned)
           : field === "_autoresponse" ? autoresponseOk(value, previous ?? "", requested, knownLinks)
-          : (domains && domains.every(domain => knownDomains.has(domain))) || requested.target(value, knownLinks);
+          // Sin atajo por dominio: facebook.com/estafa o otra ruta del mismo dominio (webhook) no son destinos del sitio.
+          : knownLinks.has(value) || requested.target(value, knownLinks) || samePlace(previous, value);
         if (!ok) issues.push(notRequested(previous, value, `el campo oculto ${field} del formulario`));
       }
       const fileData = new Set(jsonLdTargets(original));
@@ -1249,7 +1261,9 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
         const ok = ["telephone", "faxNumber"].includes(key) ? requested.target(`tel:${value.split(/\s*(?:ext\.?|x)\s*\d/i)[0]}`, knownLinks)
           : key === "email" ? requested.target(`mailto:${value}`, knownLinks)
           // El precio, un solo monto, puede salir de lo pedido o de un monto que apareció en el texto de la página ("$250" en la tarjeta).
-          : key === "price" ? amountsIn(value).length === 1 && [...amountsIn(allowedText), ...changedValues(amountsIn(htmlText(original)), amountsIn(htmlText(content))).map(([amount]) => amount)].includes(amountsIn(value)[0])
+          // lowPrice/highPrice son el mínimo/máximo de precios: al quitar un servicio pasan a otro precio que ya estaba en la página.
+          : ["price", "lowPrice", "highPrice"].includes(key) ? amountsIn(value).length === 1 && [...amountsIn(allowedText), ...changedValues(amountsIn(htmlText(original)), amountsIn(htmlText(content))).map(([amount]) => amount),
+            ...(key === "price" ? [] : amountsIn(htmlText(original)))].includes(amountsIn(value)[0])
           // Un logo o imagen recién subidos (o del sitio) son imágenes conocidas, también en el dominio del valor que reemplaza.
           : requested.target(value, knownLinks) || isKnown(resolveImage("", value)) ||
             (Boolean(oldUrl && newUrl) && oldUrl.host === newUrl.host && isKnown(resolveImage("", newUrl.pathname)));
@@ -1922,9 +1936,11 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const originalHashes = hashSiteFiles(siteDir);
   // El modelo nunca ve los no UTF-8: si el pedido nombra uno, editaría otra página; se corta antes de llamarlo.
   const request = clientRequest(instruction).toLowerCase();
-  // Límite a la izquierda: "mi-latin.html" no es "latin.html"; «latin.html» o (latin.html) sí.
+  // La ruta completa con límites: "mi-latin.html", "blog/latin.html" o "latin.html5" no son "latin.html"; «latin.html» o (latin.html) sí.
+  // "/latin.html", "./latin.html", "https://misitio.com/latin.html" y "latin.html." (fin de frase) sí son latin.html.
+  const requestPaths = request.replace(/https?:\/\/[^/\s]+/g, " ");
   const notUtf8Named = [...namedPages(instruction, originalFiles.notUtf8), ...originalFiles.notUtf8
-    .filter(file => new RegExp(`(?:^|[^\\w.-])${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(request))][0];
+    .filter(file => new RegExp(`(?:^|[^\\w./-])(?:\\.?/)?${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\.?[\\w-])`).test(requestPaths))][0];
   if (notUtf8Named) {
     return { success: false, applied: false, status: "not_utf8", message: `El archivo ${notUtf8Named} no está en UTF-8; conviértelo antes de pedir cambios en él.`, explanation: "", completedTasks: [], limitations: [] };
   }
@@ -2199,10 +2215,11 @@ let repairAttempts = 0;
           explanation: currentPlan.explanation || "Cambios aplicados y verificados.",
           completedTasks: currentPlan.completedTasks || [],
           // Lo que se copia a todas las páginas (o el header/footer) no llega a las no UTF-8: el cliente debe saberlo.
-          limitations: [...[].concat(currentPlan.limitations ?? []), ...(originalFiles.notUtf8.length && (EVERYWHERE.test(clientRequest(instruction))
+          // Solo páginas: un .css o .js no UTF-8 no es "una página que no se cambió".
+          limitations: [...[].concat(currentPlan.limitations ?? []), ...(originalFiles.notUtf8.some(file => /\.html?$/i.test(file)) && (EVERYWHERE.test(clientRequest(instruction))
             || (!singlePageRequest(instruction, htmlFiles(originalFiles)) && currentChanges.some(change => Object.hasOwn(originalFiles, change.file)
               && sharedRegions(originalFiles[change.file]).join("\0") !== sharedRegions(change.content).join("\0"))))
-            ? [`No se cambiaron estas páginas porque no están en UTF-8: ${originalFiles.notUtf8.join(", ")}`] : [])],
+            ? [`No se cambiaron estas páginas porque no están en UTF-8: ${originalFiles.notUtf8.filter(file => /\.html?$/i.test(file)).join(", ")}`] : [])],
           modifiedFiles: currentChanges.map(change => change.file),
           backup: path.relative(ROOT_DIR, backupPath),
           review: lastReview.review || "",
@@ -3069,9 +3086,14 @@ async function healthReport() {
   if (publishing) publish.running = true;
   if (lastPublish?.error) publish.lastError = String(lastPublish.error).slice(0, 200);
 
+  // Los respaldos con .retirados no caducan (pruneBackups): crecen hasta que alguien los revise y borre a mano.
+  let retired = 0;
+  try { retired = fs.readdirSync(BACKUP_DIR).filter(name => fs.existsSync(path.join(BACKUP_DIR, name, ".retirados"))).length; } catch { /* sin carpeta de respaldos aún */ }
+  const backups = { withRetired: retired };
+
   const stuck = change.running && change.seconds * 1000 > STUCK_CHANGE_MS;
   const ok = ollama.ok && site.ok && !change.error && !stuck && last24h.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
-  return { ok, model: MODEL, siteDirectory: SITE_DIR, editOnly: EDIT_ONLY, checks: { ollama, site, change, publish }, last24h };
+  return { ok, model: MODEL, siteDirectory: SITE_DIR, editOnly: EDIT_ONLY, checks: { ollama, site, change, publish, backups }, last24h };
 }
 
 // Contraseña del operador: Basic (el navegador la pide sola en el chat) o Bearer (el sistema de tickets).
@@ -3301,8 +3323,14 @@ function claimPidFile() {
   fs.mkdirSync(PREVIEW_DIR, { recursive: true });
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   // Vistas previas, estado y respaldos solo para el usuario del servicio; el sitio sigue con la umask normal.
-  fs.chmodSync(PREVIEW_DIR, 0o700);
-  fs.chmodSync(BACKUP_DIR, 0o700);
+  for (const dir of [PREVIEW_DIR, BACKUP_DIR]) {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch (error) {
+      // Una carpeta de otro usuario o en un disco sin permisos POSIX (vfat, SMB) no impide arrancar.
+      console.warn(`No se pudo dejar ${dir} solo para este usuario (chmod 700): ${error.code || error.message}. Otros usuarios podrían leer las vistas previas o los respaldos.`);
+    }
+  }
 
   const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : NaN;
   if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {

@@ -80,6 +80,22 @@ try {
   assert.equal(fs.readFileSync(pidFile, "utf8"), String(process.pid));
   console.log("✓ agente.pid impide dos agentes sobre el mismo sitio y se recupera si el anterior murió o su pid se reutilizó.");
 
+  // chmod que falla (disco sin permisos POSIX o carpeta ajena): avisa con la carpeta y el motivo, y arranca igual.
+  const chmod = fs.chmodSync;
+  const warnings = [];
+  const warn = console.warn;
+  fs.chmodSync = () => { const error = new Error("operación no permitida"); error.code = "EPERM"; throw error; };
+  console.warn = message => warnings.push(message);
+  try {
+    claimPidFile();
+  } finally {
+    fs.chmodSync = chmod;
+    console.warn = warn;
+  }
+  assert.equal(warnings.length, 2, JSON.stringify(warnings));
+  assert.ok(warnings.every(message => message.includes("EPERM")) && warnings.some(message => message.includes(process.env.AGENT_BACKUP_DIR)), JSON.stringify(warnings));
+  console.log("✓ Un chmod que falla en claimPidFile solo avisa (carpeta y motivo).");
+
   console.log("\nRESULTADO: TODAS LAS PRUEBAS SUPERADAS.");
 } catch (error) {
   console.error("PRUEBA FALLIDA:", error);

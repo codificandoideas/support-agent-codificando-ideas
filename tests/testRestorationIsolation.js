@@ -318,6 +318,32 @@ test("Apartar a .retirados lo creado a mano durante el cambio", () => {
   restore(context, original);
 });
 
+// 8b. Respaldo en otro disco: rename da EXDEV y se copia y borra; la página igual acaba en .retirados.
+test("Apartar a .retirados con EXDEV (otro disco)", () => {
+  const original = { "index.html": "<h1>Original</h1>" };
+  const context = createCase("retirados-exdev", original);
+  writeFile(context.siteDir, "otra.html", "<h1>Hecha a mano</h1>");
+  const rename = fs.renameSync;
+  let exdev = 0;
+  fs.renameSync = function (from, to) {
+    if (!exdev && String(from).endsWith("otra.html")) {
+      exdev++;
+      const error = new Error("EXDEV: cross-device link not permitted");
+      error.code = "EXDEV";
+      throw error;
+    }
+    return rename.apply(this, arguments);
+  };
+  try {
+    assert.deepEqual(restore(context, original).retiredFiles, ["otra.html"]);
+  } finally {
+    fs.renameSync = rename;
+  }
+  assert.equal(exdev, 1, "debió pasar por la rama EXDEV");
+  assert.equal(fs.existsSync(path.join(context.siteDir, "otra.html")), false);
+  assert.equal(fs.readFileSync(path.join(context.backupPath, ".retirados/otra.html"), "utf8"), "<h1>Hecha a mano</h1>");
+});
+
 // 9. En la vista previa (retire: false) lo sobrante es del agente: se borra y el respaldo no guarda .retirados.
 test("Sin retire se borra lo sobrante", () => {
   const original = { "index.html": "<h1>Original</h1>" };
