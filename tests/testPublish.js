@@ -187,6 +187,23 @@ async function main() {
   assert.match(refused.json.error, /HEAD separado/);
   console.log("✓ 409 sin correr el comando.");
 
+  console.log("\n--- Health durante una publicación y git roto en /api/publish ---");
+  process.env.AGENT_PUBLISH_CMD = "sleep 1";
+  const slow = publishAgain();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const midway = (await health()).json.checks.publish;
+  assert.equal(midway.running, true);
+  assert.notEqual(midway.lastError, "Publicación interrumpida", "el marcador de la que corre no cuenta como fallo");
+  assert.equal((await slow).status, 200);
+  // Índice corrupto: git status sale con 128; no debe llegar como código HTTP.
+  const indexFile = path.join(siteDir, ".git", "index");
+  const savedIndex = fs.readFileSync(indexFile);
+  fs.writeFileSync(indexFile, "roto");
+  const broken = await publishAgain();
+  fs.writeFileSync(indexFile, savedIndex);
+  assert.equal(broken.status, 500, JSON.stringify(broken.json));
+  console.log("✓ Health marca running sin dar la publicación por fallida; git roto da 500.");
+
   console.log("\n--- SIGTERM a mitad de la publicación ---");
   const childPreview = path.join(tempRoot, "previews-hijo");
   const { spawn } = require("node:child_process");

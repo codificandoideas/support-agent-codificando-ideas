@@ -2958,8 +2958,11 @@ async function healthReport() {
   last24h.consecutiveFailures = firstOk === -1 ? ended.length : firstOk;
 
   // Solo informativo, sin 503: un hosting caído no es el agente caído. Sin la salida del comando (puede traer rutas del servidor).
-  const lastPublish = entries.map(entry => entry.publish).filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+  // El marcador "Publicación interrumpida" de la que está en curso no es un fallo.
+  // shortcut: mientras corre, lastOk/lastAt salen de la publicación anterior de otro cambio (el marcador pisa la de este id), guardar la previa si confunde.
+  const lastPublish = entries.map(entry => entry.publish).filter(entry => entry && entry.at !== publishing?.at).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
   const publish = { configured: Boolean(process.env.AGENT_PUBLISH_CMD), lastOk: lastPublish?.ok ?? null, lastAt: lastPublish?.at ?? null };
+  if (publishing) publish.running = true;
   if (lastPublish?.error) publish.lastError = String(lastPublish.error).slice(0, 200);
 
   const stuck = change.running && change.seconds * 1000 > STUCK_CHANGE_MS;
@@ -3098,7 +3101,8 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, await withLock(() => decideChange(decision[1], decision[2], reason)));
     } catch (error) {
-      const status = error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
+      // Solo los status de httpError: un fallo de execFileSync trae el código de salida de git (128 colgaría al cliente).
+      const status = error.status >= 400 && error.status < 600 ? error.status : (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
       // Los 4xx los muestra review.html; un 5xx sin contraseña solo dice que falló.
       if (status >= 500) console.error(error);
       return send(res, status, { success: false, error: status >= 500 && !authorized(req) ? "Error interno." : error.message });
@@ -3116,7 +3120,7 @@ const server = http.createServer(async (req, res) => {
       });
       return send(res, publish.ok ? 200 : 502, { success: publish.ok, published: publish.ok, error: publish.error, output: publish.output });
     } catch (error) {
-      return send(res, error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500), { success: false, error: error.message });
+      return send(res, error.status >= 400 && error.status < 600 ? error.status : (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500), { success: false, error: error.message });
     }
   }
 
