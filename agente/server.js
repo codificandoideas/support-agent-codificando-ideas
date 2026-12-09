@@ -2244,7 +2244,10 @@ function failInterruptedChanges() {
   }
   if (running.length) writeState(state);
   // Sin seconds: contaría el tiempo que el proceso estuvo caído.
-  for (const id of running) logFailure(id, state[id].instruction, state[id].result.error, null);
+  for (const id of running) {
+    logFailure(id, state[id].instruction, state[id].result.error, null);
+    notify("change.failed", { id, instruction: state[id].instruction, error: brief(state[id].result.error) });
+  }
   return running;
 }
 
@@ -2325,6 +2328,8 @@ async function decideChange(id, action, reason = "") {
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
   const publish = status === "approved" ? await publishSite(id) : null;
+  if (status === "approved") notify("change.approved", { id, published: publish ? publish.ok : null });
+  else notify("change.rejected", { id, reason });
 
   return { success: true, id, status, reason: status === "rejected" ? reason : undefined, published: publish ? publish.ok : null };
 }
@@ -2366,7 +2371,10 @@ function runPublish(id) {
 async function publishSite(id) {
   const publish = await runPublish(id);
   if (!publish) return null;
-  if (!publish.ok) console.error(`No se pudo publicar ${id || "main"} en el hosting: ${publish.error}`);
+  if (!publish.ok) {
+    console.error(`No se pudo publicar ${id || "main"} en el hosting: ${publish.error}`);
+    notify("publish.failed", { id, commit: publish.commit, error: brief(publish.error) });
+  }
   try {
     // Sin saveState: renovaría updatedAt y un reintento sobre un aprobado viejo lo metería en last24h y atrasaría su limpieza.
     const state = loadState();
@@ -2652,16 +2660,56 @@ function startChange(instruction, images, base) {
     const took = seconds();
     // El historial antes que saveState: si estado.json falla, el fallo igual queda anotado.
     if (!result.success) logFailure(id, instruction, result.error || result.message || "", took);
+    // Antes de saveState para no perder el aviso si estado.json falla; el fetch sale después igual (es asíncrono).
+    if (result.status === "pending_approval") {
+      notify("change.pending", { id, instruction, explanation: result.explanation || "", reviewUrl: result.reviewUrl, previewUrl: result.previewUrl, expiresAt: result.expiresAt });
+    } else if (!result.success) {
+      notify("change.not_possible", { id, instruction, message: brief(result.message || result.error) });
+    }
     saveState(id, { ...(result.status === "pending_approval" ? {} : { status: "finished" }), finishedAt: new Date().toISOString(), result: { ...result, seconds: took, httpStatus: result.success ? 200 : 422 } });
   }, error => {
     if (!error.status) console.error(error);
     const took = seconds();
     logFailure(id, instruction, error.message, took);
+    notify("change.failed", { id, instruction, error: brief(error.message) });
     saveState(id, { status: "failed", finishedAt: new Date().toISOString(), result: { success: false, applied: false, error: error.message, seconds: took, httpStatus: error.status || 500 } });
   }).catch(error => console.error(`No se pudo guardar el resultado del cambio ${id}: ${error.message}`));
   return id;
 }
 
+
+// Reintento único del webhook; las pruebas lo bajan con AGENT_NOTIFY_RETRY_MS.
+const NOTIFY_RETRY_MS = Number(process.env.AGENT_NOTIFY_RETRY_MS) || 30000;
+
+// Aviso por webhook (n8n, Make, Zapier → correo o WhatsApp). Fire-and-forget: nunca se espera ni lanza, así un webhook
+// caído o lento no falla, retrasa ni cambia un cambio. Firma HMAC-SHA256 del cuerpo si hay AGENT_NOTIFY_SECRET.
+function notify(event, data) {
+  const url = process.env.AGENT_NOTIFY_URL;
+  if (!url) return;
+  const body = JSON.stringify({ event, id: data.id, at: new Date().toISOString(), ...data });
+  const headers = { "Content-Type": "application/json" };
+  if (process.env.AGENT_NOTIFY_SECRET) {
+    headers["X-Agente-Firma"] = `sha256=${crypto.createHmac("sha256", process.env.AGENT_NOTIFY_SECRET).update(body).digest("hex")}`;
+  }
+  const post = () => fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(10000) }).then(response => {
+    if (!response.ok) throw new Error(`El webhook respondió ${response.status}.`);
+  });
+  const retry = () => new Promise(resolve => setTimeout(resolve, NOTIFY_RETRY_MS).unref()).then(post);
+  Promise.resolve().then(post).catch(retry).catch(error => {
+    const message = error.name === "TimeoutError" ? "El webhook no respondió en 10 s." : error.cause?.message || error.message;
+    console.error(`No se pudo avisar ${event} de ${data.id || "main"}: ${message}`);
+    try {
+      fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "notify_failed", event, id: data.id, error: message }) + "\n");
+    } catch {}
+  });
+}
+
+// El webhook sale a un servicio externo: solo la frase antes del primer ": " (el detalle puede traer líneas de archivos
+// del sitio o JSON de Ollama; queda en historial.jsonl y en los logs) y sin rutas absolutas del servidor.
+// shortcut: quita cualquier "/a/b" tras espacio o comilla, también un texto con barras; acotarlo si molesta en los avisos.
+function brief(text) {
+  return String(text ?? "").split(/:\s/)[0].replace(/(^|[\s"'(=])\/[^\s"')]+/g, "$1…").slice(0, 200);
+}
 
 // historial.jsonl solo recibía aprobados y rechazados; los fallos quedaban solo en los logs de systemd.
 function logFailure(id, instruction, error, seconds) {
