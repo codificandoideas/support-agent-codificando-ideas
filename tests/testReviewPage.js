@@ -167,6 +167,7 @@ async function main() {
   // Errores de git del servidor: mensaje para el cliente, no "haz commit".
   for (const [error, expected] of [
     ["El sitio tiene cambios sin commit. Haz commit en el repo del sitio antes de continuar.", "No pudimos publicar por un problema técnico en tu sitio. Avísale al equipo para que lo revise."],
+    ["El sitio no está en una rama (HEAD separado). Vuelve a main antes de continuar.", "No pudimos publicar por un problema técnico en tu sitio. Avísale al equipo para que lo revise."],
     ["El sitio cambió desde que se creó esta rama. Recházala y vuelve a pedir el cambio.", "Tu sitio cambió mientras revisabas. Rechaza este cambio y pídelo de nuevo."],
     ["El motivo debe ser texto de hasta 1000 caracteres.", "El motivo debe ser texto de hasta 1000 caracteres."]
   ]) {
@@ -177,6 +178,24 @@ async function main() {
     await page.waitForFunction(text => document.querySelector("#status").textContent === text, expected);
     await page.context().close();
   }
+  // 5xx o red caída con la decisión ya aplicada: se vuelve a consultar y se muestra el estado real, no el error.
+  for (const [fail, final, text] of [
+    [route => json(route, 502, { error: "Bad gateway" }), { status: "approved", published: true }, /ya está publicado/],
+    [route => route.abort("internetdisconnected"), { status: "rejected", reason: "No me gusta" }, /Cambio rechazado/]
+  ]) {
+    let decided = false;
+    ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+      if (method === "GET") return json(route, 200, decided ? pending(final) : pending());
+      decided = true;
+      return fail(route);
+    }));
+    await page.locator("#approve:enabled").waitFor();
+    await approve(page);
+    await page.waitForFunction(re => re.test(document.querySelector("#status").textContent), text);
+    assert.equal(await page.isHidden("#acciones"), true);
+    await page.context().close();
+  }
+  console.log("✓ Un 5xx o sin red con la decisión ya aplicada muestra el estado final.");
   // Al cargar: 500 con JSON crudo y 200 con un cuerpo que no es JSON.
   for (const reply of [route => json(route, 500, { error: "ENOENT: {\"path\":\"/x\"}" }), route => route.fulfill({ status: 200, body: "no json" })]) {
     ({ page } = await open(REVIEW_HTML, "/review/abc", reply));

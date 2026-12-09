@@ -119,6 +119,25 @@ async function main() {
   assert.equal((await call("POST", "/api/change/abc-123/reject", { ...host, Origin: PUBLIC }, "no-json")).status, 400, "los 4xx no cambian");
   console.log("✓ Un 5xx sin contraseña solo dice \"Error interno.\"; con contraseña da el detalle.");
 
+  // Sin AGENT_TOKEN (otro proceso: este ya lo tiene): un nginx mínimo reenvía en HTTP/1.0 sin cabeceras de proxy.
+  const raw = spawnSync(process.execPath, ["-e", `
+    const net = require("node:net");
+    const { server } = require("./agente/server");
+    const ask = version => new Promise((resolve, reject) => {
+      const socket = net.connect(server.address().port, "127.0.0.1", () =>
+        socket.write("GET /review/abc HTTP/" + version + "\\r\\nHost: 127.0.0.1:" + server.address().port + "\\r\\nConnection: close\\r\\n\\r\\n"));
+      let text = "";
+      socket.on("data", chunk => { text += chunk; }).on("end", () => resolve(text.split(" ")[1])).on("error", reject);
+    });
+    server.listen(0, "127.0.0.1", async () => { console.log(await ask("1.0"), await ask("1.1")); server.close(); });
+  `], {
+    cwd: path.join(__dirname, ".."),
+    env: { ...process.env, AGENT_TOKEN: "", AGENT_PUBLIC_URL: "" },
+    encoding: "utf8"
+  });
+  assert.equal(raw.stdout.trim(), "403 200", raw.stderr);
+  console.log("✓ Sin AGENT_TOKEN, HTTP/1.0 (nginx por defecto) da 403; HTTP/1.1 local sigue entrando.");
+
   const noToken = spawnSync(process.execPath, ["-e", "require('./agente/server')"], {
     cwd: path.join(__dirname, ".."),
     env: { ...process.env, AGENT_TOKEN: "corto" },

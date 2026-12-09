@@ -151,7 +151,7 @@
     const friendly = (status, data) => {
       const error = typeof data?.error === "string" ? data.error : "";
       if (/se creó esta rama/.test(error)) return "Tu sitio cambió mientras revisabas. Rechaza este cambio y pídelo de nuevo.";
-      if (/commit|repo/.test(error)) return "No pudimos publicar por un problema técnico en tu sitio. Avísale al equipo para que lo revise.";
+      if (/commit|repo|HEAD separado/.test(error)) return "No pudimos publicar por un problema técnico en tu sitio. Avísale al equipo para que lo revise.";
       return status < 500 && error && !/\{\s*"|\n\s*at |Error:/.test(error) ? error : GENERIC_ERROR;
     };
     let current = null;
@@ -237,6 +237,14 @@
     }
 
     // attempt: reintentos tras un 409 "en curso" (el agente está aplicando otro cambio); hasta 4, cada 15 s.
+    // Un 5xx o la red caída pueden llegar con la decisión ya aplicada: si ya no está pendiente, se muestra ese estado.
+    async function settled() {
+      const change = await fetch(`/api/change/${id}`).then(r => r.ok ? r.json() : null).catch(() => null);
+      if (!change?.status || change.status === "pending") return false;
+      show({ ...current, ...change, diff: null });
+      return true;
+    }
+
     async function decide(action, reason, attempt = 0) {
       setButtons(false);
       if (!attempt) $("#status").textContent = "Procesando…";
@@ -249,6 +257,7 @@
           body: JSON.stringify(reason ? { reason } : {})
         });
       } catch {
+        if (await settled()) return;
         $("#status").textContent = OFFLINE;
         return setButtons(true);
       }
@@ -275,6 +284,7 @@
         $("#status").textContent = data.error;
         return setButtons(true);
       }
+      if (response.status >= 500 && await settled()) return;
       if (!response.ok) {
         $("#status").textContent = friendly(response.status, data);
         return setButtons(true);

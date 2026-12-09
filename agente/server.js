@@ -3070,7 +3070,8 @@ const server = http.createServer(async (req, res) => {
     return send(res, 403, { error: "Host no permitido." });
   }
   // Sin contraseña todo pasa como autorizado: tras un proxy o túnel cualquiera de internet sería el operador.
-  if (!AGENT_TOKEN && ["x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "via"].some(name => req.headers[name])) {
+  // nginx reenvía en HTTP/1.0 por defecto y sin cabeceras de proxy; curl, navegadores y Node usan 1.1.
+  if (!AGENT_TOKEN && (["x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "via"].some(name => req.headers[name]) || req.httpVersion === "1.0")) {
     return send(res, 403, { error: "Sin AGENT_TOKEN solo se acepta acceso local." });
   }
 
