@@ -40,7 +40,8 @@ const tests = [
   "tests/testHealth.js",
   "tests/testOllamaStream.js",
   "tests/testPublish.js",
-  "tests/testNotify.js"
+  "tests/testNotify.js",
+  "tests/testLinkSafety.js"
 ];
 
 let passed = 0;

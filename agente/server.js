@@ -522,7 +522,7 @@ function scriptSkeleton(tag) {
   if (!/application\/ld\+json/i.test(match[1])) return match[1] + jsSkeleton(match[2]) + match[3];
   if (match[2].includes("<")) return tag;
   try {
-    // shortcut: las URL del JSON-LD no pasan por safeHref; no se ejecutan, pero Google las muestra.
+    // Sus url, sameAs, telephone y email nuevos los valida editOnlyIssues contra la solicitud (jsonLdTargets).
     const text = value => typeof value === "string" || typeof value === "number";
     const blank = (key, value) => !key.startsWith("@") && (text(value) || (Array.isArray(value) && value.every(text))) ? ""
       : Array.isArray(value) ? value.filter((item, i) => !i || JSON.stringify(item, blank) !== JSON.stringify(value[i - 1], blank)) : value;
@@ -756,16 +756,17 @@ const SOCIAL_DOMAINS = ["facebook.com", "fb.com", "instagram.com", "tiktok.com",
   "youtube.com", "youtu.be", "wa.me", "whatsapp.com", "threads.net", "threads.com", "pinterest.com", "t.me"];
 const socialDomain = domain => SOCIAL_DOMAINS.some(social => domain === social || domain.endsWith("." + social));
 
+// Destinatarios de un mailto (también cc y bcc), en minúsculas.
+const mailAddresses = url => [decodeURIComponent(url.pathname),
+  ...[...url.searchParams].filter(([key]) => /^(?:to|cc|bcc)$/i.test(key)).map(([, value]) => value)]
+  .join(",").split(",").map(address => address.trim().toLowerCase()).filter(Boolean);
+
 // Dominios a los que lleva un enlace o formulario: el host web (sin www.) o el de cada destinatario de un mailto (también cc y bcc).
 // [] si es una ruta del propio sitio; null si es otro esquema (tel:, javascript:...) o no se entiende.
 function linkDomains(href) {
   try {
     const url = new URL(href, "https://sitio.local/");
-    if (url.protocol === "mailto:") {
-      const copies = [...url.searchParams].filter(([key]) => /^(?:to|cc|bcc)$/i.test(key)).map(([, value]) => value);
-      return [decodeURIComponent(url.pathname), ...copies].join(",").split(",")
-        .map(address => address.trim()).filter(Boolean).map(address => address.split("@").pop().toLowerCase());
-    }
+    if (url.protocol === "mailto:") return mailAddresses(url).map(address => address.split("@").pop());
     if (!/^https?:$/.test(url.protocol)) return null;
     return url.host === "sitio.local" ? [] : [url.host.replace(/^www\./, "")];
   } catch {
@@ -784,6 +785,94 @@ function safeHref(href, extraProtocols = []) {
     return false;
   }
 }
+
+const safeDecode = text => { try { return decodeURIComponent(text); } catch { return text; } };
+
+// Destinos que el cliente escribió (solicitud + contenido.md): la vista previa no muestra a dónde lleva un enlace, formulario o iframe.
+// null sin allowedText (otros llamadores): no se exige nada.
+function requestedTargets(allowedText, ownHosts = new Set()) {
+  if (allowedText == null) return null;
+  // Sin protocolo ni www.: "https://www.pagos.com/x" y "pagos.com/x" son el mismo destino escrito.
+  const text = safeDecode(allowedText.toLowerCase().replace(/\bhttps?:\/\//g, "").replace(/(^|[^\w.-])www\./g, "$1"));
+  const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Como palabra completa: "a@b.com" no vale dentro de "xa@b.com.mx", ni "pagos.com" dentro de "mipagos.com".
+  // Con letras no ASCII y "+": "tienda@gmail.com" no está en "juan+tienda@gmail.com" ni "ana.com" en "mañana.com".
+  const mentioned = value => Boolean(value) && new RegExp(`(?<![\\p{L}\\p{N}_.@/+%=~-])${escape(value.toLowerCase())}(?![\\p{L}\\p{N}_@-]|\\.[\\p{L}\\p{N}])`, "u").test(text);
+  // Un dominio solo cuenta si el cliente lo escribió suelto: dentro de una URL ("docs.google.com/forms/d/X") no aprueba otra ruta del mismo host.
+  const mentionedBare = host => mentioned(host) && new RegExp(`(?<![\\p{L}\\p{N}_.@/+%=~-])${escape(host)}(?![\\p{L}\\p{N}_@/?#-]|\\.[\\p{L}\\p{N}])`, "u").test(text);
+  // Teléfonos escritos con espacios, guiones, puntos o paréntesis: cada número por separado (no se pegan dos números distintos).
+  const numbers = (allowedText.match(/\d(?:[\s().-]{0,3}\d)*/g) || []).map(run => run.replace(/\D/g, ""));
+  // Los últimos 8 dígitos toleran el prefijo de país (wa.me/52... vs "55 1234 5678"); uno corto debe estar completo.
+  const phone = digits => digits.length >= 7 ? numbers.some(run => run.includes(digits.slice(-8))) : numbers.includes(digits);
+  const urlText = url => safeDecode(url.host.replace(/^www\./, "") + url.pathname.replace(/\/+$/, ""));
+  // La URL tal cual, o su ruta con cada valor largo de la query también escrito: el id de PayPal (?hosted_button_id=)
+  // o de Google Calendar (?src=) va ahí; "?embedded=true" que agrega el modelo no cuenta.
+  const urlMentioned = url => mentioned(safeDecode(urlText(url) + url.search + url.hash)) ||
+    (mentioned(urlText(url)) && [...url.searchParams.values()].every(value => value.length < 6 || text.includes(value.toLowerCase())));
+  return {
+    mentioned,
+    phone,
+    // Destino aceptado: ruta del sitio, uno que el sitio ya tenía, o el número, correo, URL o dominio que el cliente escribió.
+    target(href, knownLinks) {
+      if (knownLinks.has(href)) return true;
+      let url;
+      try { url = new URL(href, "https://sitio.local/"); } catch { return false; }
+      const host = url.host.replace(/^www\./, "");
+      // El dominio propio (canonical, og:url) es el mismo sitio escrito en absoluto.
+      if (/^https?:$/.test(url.protocol) && (url.host === "sitio.local" || ownHosts.has(host))) return true;
+      const web = /^https?:$/.test(url.protocol);
+      // ?phone= solo lo usan api.whatsapp.com y whatsapp:; en tel:, sms: y wa.me se marca el número de la ruta.
+      const byParam = url.protocol === "whatsapp:" || (web && host === "api.whatsapp.com");
+      const byPath = ["tel:", "sms:"].includes(url.protocol) || (web && host === "wa.me" && /^\/\+?\d+\/?$/.test(url.pathname));
+      if (byParam || byPath) {
+        const digits = safeDecode(byParam ? url.searchParams.get("phone") || "" : url.pathname.split(/[;,]/)[0]).replace(/\D/g, "");
+        return Boolean(digits) && phone(digits);
+      }
+      if (url.protocol === "mailto:") {
+        try { const addresses = mailAddresses(url); return addresses.length > 0 && addresses.every(mentioned); } catch { return false; }
+      }
+      // wa.me/message/X y demás: la URL completa o el dominio escrito suelto.
+      if (web) return urlMentioned(url) || mentionedBare(host);
+      return mentioned(href.trim());
+    },
+    // iframe o formulario: la dirección completa (sin protocolo), no basta el dominio.
+    exact: src => { try { return urlMentioned(new URL(src, "https://sitio.local/")); } catch { return false; } }
+  };
+}
+
+// Lo que quedó en "now" y no estaba en "was" (como multiconjunto), emparejado con lo que desapareció: [nuevo, viejo|undefined].
+function changedValues(was, now) {
+  const unmatched = [...was];
+  const added = [];
+  for (const value of now) {
+    const at = unmatched.indexOf(value);
+    if (at === -1) added.push(value);
+    else unmatched.splice(at, 1);
+  }
+  return added.map((value, i) => [value, unmatched[i]]);
+}
+
+// url, sameAs, telephone y email del JSON-LD y del microdata (Google los muestra como datos del negocio): "clave\nvalor".
+const DATA_KEYS = ["url", "sameAs", "telephone", "email"];
+function jsonLdTargets(html) {
+  // Microdata: <meta itemprop="telephone" content="..."> es editable (ITEMPROP_TEXT) y no se ve.
+  const found = tagsOf(html).filter(tag => DATA_KEYS.includes(attrOf(tag, "itemprop")) && attrOf(tag, "content") != null)
+    .map(tag => `${attrOf(tag, "itemprop")}\n${attrOf(tag, "content")}`);
+  const walk = (value, key) => {
+    if (Array.isArray(value)) value.forEach(item => walk(item, key));
+    else if (value && typeof value === "object") Object.entries(value).forEach(([child, item]) => walk(item, child));
+    // También números: el esqueleto deja cambiar "telephone":"55..." por 5599....
+    else if (["string", "number"].includes(typeof value) && DATA_KEYS.includes(key)) found.push(`${key}\n${value}`);
+  };
+  for (const [, json] of html.matchAll(/<script\b[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+    try { walk(JSON.parse(json)); } catch { /* un JSON-LD roto lo compara el esqueleto tal cual */ }
+  }
+  return found;
+}
+
+// Valores de los campos ocultos _next, _webhook y _cc de FormSubmit/Formspree: [nombre, valor].
+const hiddenFormTargets = html => tagsOf(html).filter(tag => tag.name === "input" && /^hidden$/i.test(attrOf(tag, "type") || "") &&
+  ["_next", "_webhook", "_cc"].includes(attrOf(tag, "name"))).map(tag => `${attrOf(tag, "name")}\n${attrOf(tag, "value") ?? ""}`);
 
 // La misma imagen escrita distinto ("../img/a.png" desde css/, "/img/a.png", "img/a.png?v=2") → una sola ruta.
 function resolveImage(file, ref) {
@@ -920,7 +1009,8 @@ function editHints(file, edits, originalFiles) {
   return hints.length ? `. Cómo corregirlo: ${hints.join("; ")}.` : "";
 }
 
-function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
+// allowedText: solicitud + contenido del cliente. Con él, un destino nuevo o cambiado (enlace, formulario, iframe, JSON-LD) debe salir de ahí.
+function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText) {
   const knownImages = new Set([
     ...Object.entries(originalFiles).flatMap(([file, content]) => imageRefs(file, content)),
     ...uploadedImages
@@ -937,6 +1027,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
     tag.name === "link" && /(?:^|\s)canonical(?:\s|$)/i.test(attrOf(tag, "rel") || "") ? attrOf(tag, "href") : metaKey(tag) === "og:url" ? attrOf(tag, "content") : null))
     .filter(Boolean);
   const knownDomains = new Set([...knownLinks, ...ownUrls].flatMap(href => linkDomains(href) || []));
+  const requested = requestedTargets(allowedText, new Set(ownUrls.flatMap(href => linkDomains(href) || [])));
   const knownEmbeds = new Set(Object.values(originalFiles).flatMap(iframeSources));
   // Un iframe que el sitio ya tenía (Spotify, Google Forms, Calendar) puede cambiar de contenido dentro del mismo servicio: mismo host y primer segmento.
   const embedBase = src => { try { const url = new URL(src); return url.protocol === "https:" && !url.username && !url.password && url.host + "/" + url.pathname.split("/")[1]; } catch { return false; } };
@@ -1010,7 +1101,10 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
       if (lostName) issues.push(`${file}: se cambió o quitó el name="${lostName}" de un campo del formulario; solo se puede poner un name a un campo que no lo tenía.`);
 
       for (const src of iframeSources(content)) {
-        if (!knownEmbeds.has(src) && !embedOk(src) && !knownEmbedBases.has(embedBase(src))) {
+        if (requested && !knownEmbeds.has(src) && !embedOk(src) && knownEmbedBases.has(embedBase(src)) && !requested.exact(src)) {
+          // Otro formulario o calendario del mismo servicio se ve igual en la vista previa: debe ser el que dio el cliente.
+          issues.push(`${file}: el iframe cambió a "${src}" y esa dirección no aparece en la solicitud ni en el contenido del cliente.`);
+        } else if (!knownEmbeds.has(src) && !embedOk(src) && !knownEmbedBases.has(embedBase(src))) {
           issues.push(`${file}: el iframe "${src}" no es un mapa ni un video incrustable. Usa https://www.google.com/maps/embed?pb=... (Compartir → Insertar un mapa) o, si solo tienes la dirección, https://maps.google.com/maps?q=DIRECCION&output=embed; https://www.youtube.com/embed/ID (de youtu.be/ID, watch?v=ID o shorts/ID) o https://player.vimeo.com/video/ID (de vimeo.com/ID).`);
         }
       }
@@ -1045,7 +1139,40 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
       if (knownLinks.has(action) || domains?.every(domain => knownDomains.has(domain) || FORM_SERVICES.has(domain))) continue;
       issues.push(`${file}: el formulario enviaría los datos a "${action}". Su action solo puede ser una ruta del sitio, un dominio que el sitio ya usaba en sus enlaces o formularios, o formspree.io, formsubmit.co o getform.io.`);
     }
-    // Cambiar el destino de un <a> existente se permite; uno nuevo (al repetir un bloque) no puede llevar a un dominio que el sitio no tenía.
+    if (requested && ext === ".html") {
+      const notRequested = (old, now, what = "el enlace") => old == null
+        ? `${file}: ${what} nuevo "${now}" lleva a un destino que no aparece en la solicitud ni en el contenido del cliente.`
+        : `${file}: ${what} cambió de "${old}" a "${now}" y ese destino no aparece en la solicitud ni en el contenido del cliente.`;
+      // Por multiconjunto: repetir un bloque copia un href que ya estaba (conocido) y no cuenta como cambio.
+      for (const [now, old] of changedValues(anchorHrefs(original), anchorHrefs(content))) {
+        if (!requested.target(now, knownLinks)) issues.push(notRequested(old, now));
+      }
+      for (const [now, old] of changedValues(formActions(original), formActions(content))) {
+        const domains = linkDomains(now);
+        // Formspree/FormSubmit/Getform: el dominio no basta; el id (/f/xxx) o el correo (formsubmit.co/<correo>) dice a quién le llegan los datos.
+        const account = domains?.length === 1 && FORM_SERVICES.has(domains[0]) && new URL(now, "https://sitio.local/").pathname.split("/").filter(Boolean).pop();
+        // Un id suelto cuenta si es un correo o parece un id (6+ caracteres): "contacto" en la solicitud no aprueba /f/contacto.
+        const ownAccount = account && (/@|^(?=.*\d)[\w-]{6,}$/.test(safeDecode(account)) && requested.mentioned(safeDecode(account)));
+        const ok = knownLinks.has(now) || (account ? requested.exact(new URL(now, "https://sitio.local/").href) || ownAccount : requested.target(now, knownLinks));
+        if (!ok) issues.push(notRequested(old, now, "el formulario (action)"));
+      }
+      for (const [now, old] of changedValues(hiddenFormTargets(original), hiddenFormTargets(content))) {
+        const [[field, value], previous] = [now.split("\n"), old?.split("\n")[1]];
+        const domains = linkDomains(value);
+        const ok = field === "_cc"
+          ? value.split(",").map(address => address.trim()).filter(Boolean).every(requested.mentioned)
+          : (domains && domains.every(domain => knownDomains.has(domain))) || requested.target(value, knownLinks);
+        if (!ok) issues.push(notRequested(previous, value, `el campo oculto ${field} del formulario`));
+      }
+      for (const [now, old] of changedValues(jsonLdTargets(original), jsonLdTargets(content))) {
+        const [key, value] = now.split("\n");
+        // Una extensión ("ext. 12") no es parte del número que se compara.
+        const ok = key === "telephone" ? requested.target(`tel:${value.split(/\s*(?:ext\.?|x)\s*\d/i)[0]}`, knownLinks)
+          : key === "email" ? requested.target(`mailto:${value}`, knownLinks) : requested.target(value, knownLinks);
+        if (!ok) issues.push(notRequested(old?.split("\n")[1], value, `el ${key} de los datos para Google (JSON-LD o itemprop)`));
+      }
+    }
+    // Sin allowedText, cambiar el destino de un <a> existente se permite; uno nuevo (al repetir un bloque) no puede llevar a un dominio que el sitio no tenía.
     // Cada href que desapareció del original (o un <a> sin href que lo recibe) cuenta como un enlace existente que cambió.
     if (ext === ".html") {
       const unmatched = anchorHrefs(original);
@@ -1067,7 +1194,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = []) {
 
 async function reviewChanges(instruction, before, changes, uploadedImages = [], clientContent = "") {
   if (EDIT_ONLY) {
-    const issues = editOnlyIssues(before, changes, uploadedImages);
+    const issues = editOnlyIssues(before, changes, uploadedImages, `${clientRequest(instruction)}\n${clientContent}`);
     if (issues.length) {
       return { approved: false, issues, review: "La propuesta cambia más que el contenido editable.", editOnly: true };
     }
