@@ -29,6 +29,8 @@ process.env.AGENT_SCREENSHOT_DIR = path.join(tempRoot, "screenshots");
 process.env.AGENT_PORT = "0";
 process.env.OLLAMA_URL = "http://127.0.0.1:1/mock";
 process.env.OLLAMA_MODEL = "test-model";
+// Sitio "grande" con 3 páginas UTF-8: así se prueba la elección de páginas de modelSite.
+process.env.AGENT_MAX_FILES = "2";
 
 let target = "index.html";
 let verifyOk = true;
@@ -42,7 +44,7 @@ global.fetch = async (_url, options) => {
   const prompt = JSON.parse(options.body).messages.map(message => message.content).join("\n");
   prompts.push(prompt);
   if (prompt.includes("agente de mantenimiento web") || prompt.includes("Corrige una propuesta de cambios web")) {
-    const find = target === "index.html" ? "Encabezado original" : "Mañana";
+    const find = target === "latin.html" ? "Mañana" : "Encabezado original";
     return reply({ explanation: "Cambio", changes: [{ file: target, edits: [{ find, replace: "Encabezado nuevo" }] }] });
   }
   if (prompt.includes("revisor independiente de cambios web")) return reply({ approved: true, issues: [], review: "ok" });
@@ -96,6 +98,35 @@ const latinIntact = () => assert.ok(fs.readFileSync(path.join(siteDir, "latin.ht
     assert.equal(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"), originalHTML, "index.html no debió cambiar.");
     latinIntact();
     console.log("✓ Pedido que nombra latin.html no cae en index.html.");
+
+    // 5. Pedido en todas las páginas: se aplica y avisa que latin.html quedó sin cambiar.
+    result = await handleChange("Cambia el encabezado en todas las páginas");
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.ok(result.limitations.includes("No se cambiaron estas páginas porque no están en UTF-8: latin.html"), JSON.stringify(result.limitations));
+    latinIntact();
+    console.log("✓ Cambio en todo el sitio avisa de latin.html en limitations.");
+
+    // 6. "mi-latin.html" no es "latin.html": el pedido no se rechaza.
+    fs.writeFileSync(path.join(siteDir, "index.html"), originalHTML);
+    fs.writeFileSync(path.join(siteDir, "mi-latin.html"), originalHTML);
+    target = "mi-latin.html";
+    result = await handleChange("Cambia el encabezado de mi-latin.html");
+    assert.notEqual(result.status, "not_utf8", JSON.stringify(result));
+    assert.equal(result.success, true, JSON.stringify(result));
+    latinIntact();
+    console.log("✓ Pedido sobre mi-latin.html no se confunde con latin.html.");
+
+    // 7. index.html en latin1 en un sitio grande sin página nombrada: motivo claro, no "no existe".
+    fs.writeFileSync(path.join(siteDir, "index.html"), latinBytes);
+    for (const page of ["a.html", "b.html"]) fs.writeFileSync(path.join(siteDir, page), originalHTML);
+    target = "index.html";
+    prompts.length = 0;
+    // En modo directo el error sale como excepción.
+    result = await handleChange("Cambia el encabezado").catch(error => ({ success: false, message: error.message }));
+    assert.equal(result.success, false);
+    assert.match(JSON.stringify(result), /index\.html no está en UTF-8; conviértelo o nombra otra página\./);
+    assert.equal(prompts.length, 0, "No debió llamarse al modelo.");
+    console.log("✓ index.html en latin1 da el motivo correcto.");
 
     console.log("\nRESULTADO: PRUEBA SUPERADA.");
   } catch (error) {

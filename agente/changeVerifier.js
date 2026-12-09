@@ -662,6 +662,7 @@ module.exports = {
     verifyCurrentState,
     singlePageRequest,
     namedPages,
+    EVERYWHERE,
     pageName,
     clientRequest,
     chatOllama,

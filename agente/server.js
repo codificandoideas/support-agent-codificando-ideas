@@ -12,6 +12,7 @@ const {
   verifyCurrentState,
   singlePageRequest,
   namedPages,
+  EVERYWHERE,
   pageName,
   clientRequest,
   chatOllama,
@@ -218,6 +219,7 @@ function modelSite(instruction, files) {
     return exact.length ? exact : pages.filter(file => pageName(file) === word);
   }))];
   const chosen = named.length ? named : pages.filter(file => file === "index.html");
+  if (!chosen.length && files.notUtf8?.includes("index.html")) throw new Error("index.html no está en UTF-8; conviértelo o nombra otra página.");
   const subset = {};
   for (const page of chosen) {
     subset[page] = files[page];
@@ -1739,7 +1741,7 @@ function rebase(fragment, from, to) {
 // esas zonas, se copia en toda la página. Un pedido sobre una sola página no se copia.
 function propagateShared(changes, originalFiles, instruction) {
   const pages = htmlFiles(originalFiles);
-  const everywhere = /todas las p[aá]ginas|todo el sitio|cada p[aá]gina/i.test(clientRequest(instruction));
+  const everywhere = EVERYWHERE.test(clientRequest(instruction));
   if (!everywhere && singlePageRequest(instruction, pages)) return changes;
   const propagated = {};
 
@@ -1910,7 +1912,9 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const originalHashes = hashSiteFiles(siteDir);
   // El modelo nunca ve los no UTF-8: si el pedido nombra uno, editaría otra página; se corta antes de llamarlo.
   const request = clientRequest(instruction).toLowerCase();
-  const notUtf8Named = [...namedPages(instruction, originalFiles.notUtf8), ...originalFiles.notUtf8.filter(file => request.includes(file.toLowerCase()))][0];
+  // Límite a la izquierda: "mi-latin.html" no es "latin.html".
+  const notUtf8Named = [...namedPages(instruction, originalFiles.notUtf8), ...originalFiles.notUtf8
+    .filter(file => new RegExp(`(?:^|[\\s/"'])${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(request))][0];
   if (notUtf8Named) {
     return { success: false, applied: false, status: "not_utf8", message: `El archivo ${notUtf8Named} no está en UTF-8; conviértelo antes de pedir cambios en él.`, explanation: "", completedTasks: [], limitations: [] };
   }
@@ -2184,7 +2188,9 @@ let repairAttempts = 0;
           applied: true,
           explanation: currentPlan.explanation || "Cambios aplicados y verificados.",
           completedTasks: currentPlan.completedTasks || [],
-          limitations: currentPlan.limitations || [],
+          // Lo que se copia a todas las páginas no llega a las no UTF-8: el cliente debe saberlo.
+          limitations: [...(currentPlan.limitations || []), ...(originalFiles.notUtf8.length && (EVERYWHERE.test(clientRequest(instruction)) || currentChanges.some(change => change.propagated))
+            ? [`No se cambiaron estas páginas porque no están en UTF-8: ${originalFiles.notUtf8.join(", ")}`] : [])],
           modifiedFiles: currentChanges.map(change => change.file),
           backup: path.relative(ROOT_DIR, backupPath),
           review: lastReview.review || "",
