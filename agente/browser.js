@@ -52,8 +52,10 @@ async function inspectSite(stage = "before", options = {}) {
 
     fs.mkdirSync(screenshotDir, { recursive: true });
 
+    // Sin timeout, un Chromium que no arranca esperaría los 180 s de Playwright con el candado tomado.
     const browser = await chromium.launch({
-        headless: true
+        headless: true,
+        timeout: INSPECT_TIMEOUT_MS
     });
 
     const screenshotPath = path.join(
@@ -370,12 +372,23 @@ async function inspectSite(stage = "before", options = {}) {
         return { snapshot, browserErrors, failedRequests, shared };
     };
 
-    let timer;
-    const work = (async () => {
+    // Tope por página: una subpágina lenta o colgada cae en el aviso de abajo como antes; index.html sigue siendo fatal.
+    // shortcut: el total escala con las páginas (N × tope) y una colgada sigue girando hasta browser.close; acotar también el total si retiene el candado.
+    const capped = (file, first) => {
+        let timer;
+        const inspection = inspectPage(file, first);
+        // Si gana el tope, inspection falla después al cerrarse el navegador: sin este catch sería un rechazo sin capturar.
+        inspection.catch(() => {});
+        return Promise.race([inspection, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("La página no respondió a tiempo.")), INSPECT_TIMEOUT_MS);
+        })]).finally(() => clearTimeout(timer));
+    };
+
+    try {
         const pages = {};
         for (const [i, file] of files.entries()) {
             try {
-                pages[file] = await inspectPage(file, i === 0);
+                pages[file] = await capped(file, i === 0);
             } catch (error) {
                 // Una subpágina que no carga (iframe colgado, sin red) no bloquea el resto; index.html sí debe cargar.
                 if (i === 0) throw error;
@@ -395,16 +408,7 @@ async function inspectSite(stage = "before", options = {}) {
             browserErrors: files.flatMap(file => pages[file].browserErrors.map(error => `${file}: ${error}`)),
             failedRequests: files.flatMap(file => pages[file].failedRequests.map(request => ({ ...request, page: file })))
         };
-    })();
-    // Si gana el tope, work falla después al cerrarse el navegador: sin este catch sería un rechazo sin capturar.
-    work.catch(() => {});
-
-    try {
-        return await Promise.race([work, new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error("La página no respondió a tiempo.")), INSPECT_TIMEOUT_MS);
-        })]);
     } finally {
-        clearTimeout(timer);
         // shortcut: si close no responde en 5 s el Chromium queda huérfano (Browser no expone el pid); usar launchServer y matarlo si pasa.
         await Promise.race([browser.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000).unref())]);
     }

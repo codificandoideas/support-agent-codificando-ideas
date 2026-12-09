@@ -35,6 +35,16 @@ const { postChange } = require("./changeResult");
     assert.ok(result.failedRequests.some(request => request.url.includes("/img/%E0%A4%A.png")), JSON.stringify(result.failedRequests));
     console.log("✓ inspectSite termina y reporta las URLs mal codificadas sin tumbar el proceso");
 
+    // El tope es por página: una subpágina colgada queda como aviso y el resto se inspecciona.
+    fs.writeFileSync(path.join(siteDir, "colgada.html"), `<!DOCTYPE html><html><head><title>Colgada</title></head>
+<body><h1>Colgada</h1><script>addEventListener("load", () => setTimeout(() => { while (true) {} }, 0));</script></body></html>`);
+    fs.writeFileSync(path.join(siteDir, "otra.html"), `<!DOCTYPE html><html><head><title>Otra</title></head><body><h1>Otra</h1></body></html>`);
+    const multi = await inspectSite("subpagina-colgada", { siteDir, screenshotDir: shots, pages: ["index.html", "colgada.html", "otra.html"] });
+    assert.equal(multi.snapshot.headings[0].text, "Hola");
+    assert.match(multi.pages["colgada.html"].browserErrors[0], /No se pudo cargar la página: La página no respondió a tiempo/);
+    assert.equal(multi.pages["otra.html"].snapshot.headings[0].text, "Otra");
+    console.log("✓ Una subpágina colgada no tumba la inspección de las demás");
+
     // Un while(true) tras el load cuelga page.evaluate: el cambio debe fallar por el tope y soltar el candado.
     fs.writeFileSync(path.join(process.env.AGENT_SITE_DIR, "index.html"), `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Colgada</title></head>
 <body><h1>Colgada</h1><script>addEventListener("load", () => setTimeout(() => { while (true) {} }, 0));</script></body></html>`);
