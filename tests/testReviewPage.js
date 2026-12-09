@@ -110,13 +110,13 @@ async function main() {
     if (method === "GET") return json(route, 200, pending());
     return ++decisions < 3
       ? json(route, 409, { success: false, error: "Ya hay un cambio en curso." })
-      : json(route, 200, { success: true, status: "approved" });
+      : json(route, 200, { success: true, status: "approved", published: true });
   }));
   await page.locator("#approve:enabled").waitFor();
   await approve(page);
   await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
   for (let i = 0; i < 2; i++) { await page.clock.fastForward(15000); await page.waitForTimeout(100); }
-  await page.waitForFunction(() => /Aprobaste/.test(document.querySelector("#status").textContent));
+  await page.waitForFunction(() => /ya está publicado en tu sitio/.test(document.querySelector("#status").textContent));
   assert.equal(decisions, 3);
   await page.context().close();
   console.log("✓ Si en un reintento ya está libre, se aprueba.");

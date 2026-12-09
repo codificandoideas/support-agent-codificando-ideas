@@ -2,7 +2,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 
 const { inspectSite } = require("./browser");
 const { pick } = require("./concepts");
@@ -2292,7 +2292,7 @@ function publishBranch(id, branch) {
   throw httpError(409, SITE_REBASED);
 }
 
-function decideChange(id, action, reason = "") {
+async function decideChange(id, action, reason = "") {
   const entry = loadState()[id];
 
   if (!entry) throw httpError(404, "Cambio no encontrado.");
@@ -2323,8 +2323,65 @@ function decideChange(id, action, reason = "") {
   }) + "\n");
   // Después de guardar: si saveState falla, la rama sigue y reaprobar da ff-only "Already up to date".
   removePreview(id);
+  // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
+  const publish = status === "approved" ? await publishSite(id) : null;
 
-  return { success: true, id, status, reason: status === "rejected" ? reason : undefined };
+  return { success: true, id, status, reason: status === "rejected" ? reason : undefined, published: publish ? publish.ok : null };
+}
+
+// Un rsync o FTP de un sitio grande tarda minutos; a los 10 se da por colgado. Las pruebas lo bajan con AGENT_PUBLISH_TIMEOUT_MS.
+const PUBLISH_TIMEOUT_MS = Number(process.env.AGENT_PUBLISH_TIMEOUT_MS) || 10 * 60 * 1000;
+const PUBLISH_OUTPUT_CHARS = 2000;
+
+// Sube main al hosting con AGENT_PUBLISH_CMD (lo pone el operador). El id y el commit van solo por entorno, nunca dentro
+// del comando. Asíncrono: un rsync largo no congela el servidor. null sin comando; si no, { ok, at, commit, error?, output? }.
+function runPublish(id) {
+  const cmd = process.env.AGENT_PUBLISH_CMD;
+  if (!cmd) return Promise.resolve(null);
+  let commit = "";
+  try { commit = git(SITE_DIR, "rev-parse", "HEAD"); } catch {}
+  return new Promise(resolve => {
+    let output = "";
+    const keep = chunk => { output = (output + chunk).slice(-PUBLISH_OUTPUT_CHARS); };
+    const finish = error => {
+      clearTimeout(timer);
+      resolve({ ok: !error, at: new Date().toISOString(), commit, ...(error && { error }), ...(output.trim() && { output: output.trim() }) });
+    };
+    // detached: el timeout mata al grupo entero (sh y el rsync que lanzó), no solo a sh.
+    const child = spawn("sh", ["-c", cmd], {
+      cwd: SITE_DIR, detached: true, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, AGENT_CHANGE_ID: id || "", AGENT_COMMIT: commit }
+    });
+    const timer = setTimeout(() => {
+      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      finish(`El comando de publicación tardó más de ${Math.round(PUBLISH_TIMEOUT_MS / 1000)} s y se cortó.`);
+    }, PUBLISH_TIMEOUT_MS);
+    for (const stream of [child.stdout, child.stderr]) { stream.setEncoding("utf8"); stream.on("data", keep); }
+    child.on("error", error => finish(`No se pudo ejecutar el comando de publicación: ${error.message}`));
+    child.on("close", (code, signal) => finish(code === 0 ? null : `El comando de publicación terminó con ${signal ? `la señal ${signal}` : `código ${code}`}.`));
+  });
+}
+
+// Corre la publicación y la anota (estado.json del cambio e historial si falla). Nunca lanza: el cambio ya está aprobado.
+async function publishSite(id) {
+  const publish = await runPublish(id);
+  if (!publish) return null;
+  if (!publish.ok) console.error(`No se pudo publicar ${id || "main"} en el hosting: ${publish.error}`);
+  try {
+    // Sin saveState: renovaría updatedAt y un reintento sobre un aprobado viejo lo metería en last24h y atrasaría su limpieza.
+    const state = loadState();
+    if (id && state[id]) writeState({ ...state, [id]: { ...state[id], publish } });
+    if (!publish.ok) fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: publish.at, status: "publish_failed", id, commit: publish.commit, error: publish.error }) + "\n");
+  } catch (error) {
+    console.error(`No se pudo anotar la publicación de ${id || "main"}: ${error.message}`);
+  }
+  return publish;
+}
+
+// El reintento se anota en el último aprobado: es el que está en main.
+function lastApprovedId() {
+  const approved = Object.entries(loadState()).filter(([, entry]) => entry.status === "approved");
+  return approved.sort(([, a], [, b]) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]?.[0];
 }
 
 const MIME_TYPES = {
@@ -2668,9 +2725,14 @@ async function healthReport() {
   const firstOk = ended.findIndex(entry => !failed(entry));
   last24h.consecutiveFailures = firstOk === -1 ? ended.length : firstOk;
 
+  // Solo informativo, sin 503: un hosting caído no es el agente caído. Sin la salida del comando (puede traer rutas del servidor).
+  const lastPublish = entries.map(entry => entry.publish).filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+  const publish = { configured: Boolean(process.env.AGENT_PUBLISH_CMD), lastOk: lastPublish?.ok ?? null, lastAt: lastPublish?.at ?? null };
+  if (lastPublish?.error) publish.lastError = String(lastPublish.error).slice(0, 200);
+
   const stuck = change.running && change.seconds * 1000 > STUCK_CHANGE_MS;
   const ok = ollama.ok && site.ok && !change.error && !stuck && last24h.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
-  return { ok, model: MODEL, siteDirectory: SITE_DIR, checks: { ollama, site, change }, last24h };
+  return { ok, model: MODEL, siteDirectory: SITE_DIR, checks: { ollama, site, change, publish }, last24h };
 }
 
 // Contraseña del operador: Basic (el navegador la pide sola en el chat) o Bearer (el sistema de tickets).
@@ -2692,7 +2754,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Revisión, vista previa y aprobar/rechazar quedan abiertas: las protege el id secreto del enlace del cliente.
-  const operatorRoute = req.url === "/" || req.url === "/api/health" || req.url === "/api/files" || req.url === "/api/change";
+  const operatorRoute = req.url === "/" || req.url === "/api/health" || req.url === "/api/files" || req.url === "/api/change" || req.url === "/api/publish";
   if (operatorRoute && !authorized(req)) {
     res.setHeader("WWW-Authenticate", 'Basic realm="Agente", charset="UTF-8"');
     return send(res, 401, { error: "Falta la contraseña del agente." });
@@ -2800,6 +2862,17 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       const status = error.status || (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
       return send(res, status, { success: false, error: error.message });
+    }
+  }
+
+  // Reintento del operador tras arreglar el hosting: sube el main actual.
+  if (req.method === "POST" && req.url === "/api/publish") {
+    if (!process.env.AGENT_PUBLISH_CMD) return send(res, 400, { success: false, error: "AGENT_PUBLISH_CMD no está configurada." });
+    try {
+      const publish = await withLock(async () => publishSite(lastApprovedId()));
+      return send(res, publish.ok ? 200 : 502, { success: publish.ok, published: publish.ok, error: publish.error, output: publish.output });
+    } catch (error) {
+      return send(res, error.code === "CHANGE_IN_PROGRESS" ? 409 : 500, { success: false, error: error.message });
     }
   }
 

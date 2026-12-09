@@ -1,0 +1,167 @@
+// AGENT_PUBLISH_CMD: al aprobar, el agente sube main al hosting. Sin la variable todo sigue igual (published=null);
+// si el comando falla o se pasa del tiempo, la aprobación queda hecha (200, published=false) y se anota; POST /api/publish
+// reintenta; /api/health lo muestra sin dar 503. Ollama simulado (fetch).
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "publish-test-"));
+const siteDir = path.join(tempRoot, "site");
+const previewDir = path.join(tempRoot, "previews");
+const out = path.join(tempRoot, "publicado.txt");
+
+const git = (...args) => execFileSync("git", ["-C", siteDir, ...args], { encoding: "utf8" }).trim();
+const html = heading => `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8"><title>Prueba</title></head>
+<body><main><h1>${heading}</h1></main></body>
+</html>`;
+fs.mkdirSync(siteDir, { recursive: true });
+fs.writeFileSync(path.join(siteDir, "index.html"), html("Original"));
+execFileSync("git", ["init", "-q", "-b", "main", siteDir]);
+git("add", "-A");
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base");
+
+const TOKEN = "token-de-prueba-123456";
+Object.assign(process.env, {
+  AGENT_SITE_DIR: siteDir,
+  AGENT_PREVIEW_DIR: previewDir,
+  AGENT_BACKUP_DIR: path.join(tempRoot, "backups"),
+  AGENT_SCREENSHOT_DIR: path.join(tempRoot, "screenshots"),
+  OLLAMA_URL: "http://127.0.0.1:1/api/chat",
+  OLLAMA_MODEL: "test-model",
+  AGENT_TOKEN: TOKEN,
+  // Baja el límite de 10 min para probar el corte con sleep.
+  AGENT_PUBLISH_TIMEOUT_MS: "2000",
+  OUT: out
+});
+delete process.env.AGENT_DIRECT_MODE;
+delete process.env.AGENT_PUBLISH_CMD;
+
+let title = "";
+const originalFetch = global.fetch;
+const reply = data => ({ ok: true, status: 200, json: async () => ({ message: { content: JSON.stringify(data) } }), text: async () => "" });
+global.fetch = async (url, options) => {
+  if (!String(url).startsWith("http://127.0.0.1:1/")) return originalFetch(url, options);
+  if (String(url).endsWith("/api/tags")) return { ok: true, status: 200, json: async () => ({ models: [{ name: "test-model" }] }) };
+  const [{ content: prompt }] = JSON.parse(options.body).messages;
+  if (prompt.includes("agente de mantenimiento web") || prompt.includes("Corrige una propuesta")) {
+    return reply({ explanation: "Cambio de prueba.", changes: [{ file: "index.html", content: html(title) }], completedTasks: [], limitations: [] });
+  }
+  if (prompt.includes("revisor independiente")) return reply({ approved: true, issues: [], review: "ok" });
+  if (prompt.includes("verificador independiente")) return reply({ approved: true, issues: [], review: "ok", verifiedTasks: [], unverifiedTasks: [] });
+  throw new Error("Prompt no reconocido: " + prompt.slice(0, 80));
+};
+
+const server = require("../agente/server");
+const { postChange } = require("./changeResult");
+const auth = { Authorization: `Bearer ${TOKEN}` };
+let base;
+
+async function approved(heading) {
+  title = heading;
+  const result = await postChange(base, { instruction: `Cambia el título a ${heading}` }, auth);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { id } = result.body;
+  const response = await originalFetch(`${base}/api/change/${id}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  return { id, status: response.status, json: await response.json() };
+}
+const state = () => JSON.parse(fs.readFileSync(path.join(previewDir, "estado.json"), "utf8"));
+const history = () => fs.readFileSync(path.join(previewDir, "historial.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+const health = async () => {
+  const response = await originalFetch(`${base}/api/health`, { headers: auth });
+  return { status: response.status, json: await response.json() };
+};
+const publishAgain = async (headers = auth) => {
+  const response = await originalFetch(`${base}/api/publish`, { method: "POST", headers });
+  return { status: response.status, json: await response.json() };
+};
+
+async function main() {
+  await new Promise(resolve => server.server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${server.server.address().port}`;
+
+  console.log("\n--- Sin AGENT_PUBLISH_CMD ---");
+  let decision = await approved("Uno");
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal(decision.json.status, "approved");
+  assert.equal(decision.json.published, null);
+  assert.match(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"), /<h1>Uno<\/h1>/);
+  assert.equal(state()[decision.id].publish, undefined);
+  assert.equal((await publishAgain()).status, 400);
+  assert.deepEqual((await health()).json.checks.publish, { configured: false, lastOk: null, lastAt: null });
+  console.log("✓ Aprobar sigue igual (published=null) y /api/publish da 400.");
+
+  console.log("\n--- Comando que funciona ---");
+  process.env.AGENT_PUBLISH_CMD = 'echo "$AGENT_COMMIT" > "$OUT"; echo "id=$AGENT_CHANGE_ID"';
+  decision = await approved("Dos");
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal(decision.json.published, true);
+  assert.equal(fs.readFileSync(out, "utf8").trim(), git("rev-parse", "HEAD"), "el comando recibe el commit aprobado de main");
+  const saved = state()[decision.id].publish;
+  assert.equal(saved.ok, true);
+  assert.equal(saved.output, `id=${decision.id}`);
+  assert.ok(Date.parse(saved.at));
+  console.log("✓ Corre en el sitio con AGENT_COMMIT y AGENT_CHANGE_ID: published=true.");
+
+  console.log("\n--- Comando que falla ---");
+  process.env.AGENT_PUBLISH_CMD = "echo 'host caído' >&2; exit 3";
+  decision = await approved("Tres");
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal(decision.json.status, "approved");
+  assert.equal(decision.json.published, false);
+  assert.match(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"), /<h1>Tres<\/h1>/, "main sí avanzó");
+  const commit = git("rev-parse", "HEAD");
+  const failed = state()[decision.id];
+  assert.equal(failed.status, "approved");
+  assert.equal(failed.publish.ok, false);
+  assert.match(failed.publish.error, /código 3/);
+  assert.equal(failed.publish.output, "host caído");
+  assert.deepEqual(history().at(-1), { date: failed.publish.at, status: "publish_failed", id: decision.id, commit, error: failed.publish.error });
+  let report = await health();
+  assert.equal(report.status, 200, JSON.stringify(report.json));
+  assert.equal(report.json.checks.publish.configured, true);
+  assert.equal(report.json.checks.publish.lastOk, false);
+  assert.equal(report.json.checks.publish.lastAt, failed.publish.at);
+  assert.match(report.json.checks.publish.lastError, /código 3/);
+  assert.ok(!JSON.stringify(report.json).includes("host caído"), "health no expone la salida del comando");
+  console.log("✓ Falla: 200 con published=false, main avanzó, publish.ok=false, publish_failed en el historial y health en 200.");
+
+  console.log("\n--- Comando que se cuelga ---");
+  process.env.AGENT_PUBLISH_CMD = "sleep 30";
+  const started = Date.now();
+  decision = await approved("Cuatro");
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal(decision.json.published, false);
+  assert.ok(Date.now() - started < 20000, "no espera los 30 s del sleep");
+  assert.match(state()[decision.id].publish.error, /tardó más de 2 s/);
+  console.log("✓ Pasado el límite se corta el proceso: published=false.");
+
+  console.log("\n--- Reintento con POST /api/publish ---");
+  assert.equal((await publishAgain({})).status, 401);
+  process.env.AGENT_PUBLISH_CMD = 'echo "$AGENT_COMMIT" > "$OUT"';
+  const retry = await publishAgain();
+  assert.equal(retry.status, 200, JSON.stringify(retry.json));
+  assert.equal(retry.json.published, true);
+  assert.equal(fs.readFileSync(out, "utf8").trim(), git("rev-parse", "HEAD"));
+  assert.equal(state()[decision.id].publish.ok, true, "el reintento se anota en el último aprobado");
+  report = await health();
+  assert.equal(report.status, 200);
+  assert.equal(report.json.checks.publish.lastOk, true);
+  assert.equal(report.json.checks.publish.lastError, undefined);
+  console.log("✓ Sin contraseña 401; con ella reintenta y queda publish.ok=true.");
+}
+
+main()
+  .then(() => console.log("\nRESULTADO: TODAS LAS PRUEBAS SUPERADAS."))
+  .catch(error => {
+    console.error("\nPRUEBA FALLIDA:", error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    global.fetch = originalFetch;
+    server.server.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });

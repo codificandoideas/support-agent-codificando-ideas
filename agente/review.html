@@ -138,6 +138,7 @@
     const LABELS = {
       pending: "Mira cómo queda y decide si lo publicamos.",
       approved: "¡Listo! Aprobaste el cambio; lo publicaremos en tu sitio en breve.",
+      published: "¡Listo! El cambio ya está publicado en tu sitio.",
       rejected: "Cambio rechazado. El equipo revisará tu comentario.",
       expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo."
     };
@@ -205,7 +206,7 @@
         return item;
       }));
       $("#resumen").hidden = !change.explanation && !files.length;
-      $("#status").textContent = LABELS[change.status] || change.status;
+      $("#status").textContent = LABELS[change.status === "approved" && change.published === true ? "published" : change.status] || change.status;
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
       setButtons(pending);
       $("#acciones").hidden = !pending;
@@ -278,7 +279,7 @@
         $("#status").textContent = friendly(response.status, data);
         return setButtons(true);
       }
-      show({ ...current, status: data.status, reason: data.reason, diff: null });
+      show({ ...current, status: data.status, reason: data.reason, published: data.published, diff: null });
     }
 
     document.querySelectorAll("[data-modo]").forEach(button => button.addEventListener("click", () => {
