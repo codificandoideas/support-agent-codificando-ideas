@@ -92,6 +92,89 @@ const inspection = text => {
   return { success: true, snapshot, pages: { "index.html": { snapshot, browserErrors: [], failedRequests: [] } }, browserErrors: [], failedRequests: [] };
 };
 
+// AC 1: perfil de red social pedido como @usuario; una publicación no.
+const redes = page('<a href="#">Instagram</a>');
+pass(redes, 'href="#"', 'href="https://www.instagram.com/panaderiasol/"', "Pon el enlace de mi Instagram @panaderiasol");
+pass(redes, 'href="#"', 'href="https://www.tiktok.com/@panaderiasol"', "Mi TikTok es @PanaderiaSol");
+fail(redes, 'href="#"', 'href="https://instagram.com/otra"', "Pon el enlace de mi Instagram @panaderiasol");
+fail(redes, 'href="#"', 'href="https://instagram.com/p/panaderiasol"', "Pon el enlace de mi Instagram @panaderiasol");
+console.log("✓ AC1: @usuario aprueba su perfil, no otro ni una publicación");
+
+// AC 2: dominio propio sin canonical: un enlace absoluto del original a una página del sitio lo identifica.
+const propio = { "index.html": '<!DOCTYPE html><html><head><title>A</title></head><body><a href="https://tacoslupita.mx/servicios.html">Servicios</a><a href="https://pagos.com/x">Pagar</a></body></html>', "servicios.html": "<!DOCTYPE html><html><head><title>S</title></head><body><p>S</p></body></html>" };
+pass(propio, "servicios.html\">", "servicios.html#precios\">", "Que Servicios lleve a la sección de precios");
+pass(propio, "https://pagos.com/x", "https://tacoslupita.mx/promociones.html", "Que Pagar lleve a promociones");
+fail(propio, "https://pagos.com/x", "https://evil.mx/servicios.html", "Que Pagar lleve a servicios");
+// La raíz de otro sitio (PayPal, Facebook, wa.me) no lo vuelve propio.
+const raiz = page('<a href="https://www.paypal.com/">PayPal</a><a href="https://wa.me/">WA</a><a href="https://pagos.com/pagar">Pagar</a><a href="https://wa.me/525500000000">W</a>');
+fail(raiz, "https://pagos.com/pagar", "https://www.paypal.com/donate?hosted_button_id=ATTACKER1", "Cambia el texto del botón");
+fail(raiz, "wa.me/525500000000", "wa.me/525599999999", "Cambia el texto del botón");
+console.log("✓ AC2: el dominio propio sale de sus enlaces absolutos a páginas del sitio");
+
+// AC 4: dominio con acentos escrito por el cliente.
+pass(redes, 'href="#"', 'href="https://panadería.mx/"', "Que lleve a panadería.mx");
+pass(redes, 'href="#"', 'href="https://xn--panadera-i2a.mx/menu"', "Que lleve a panadería.mx/menu");
+console.log("✓ AC4: dominios con acentos (IDN)");
+
+// AC 5: otra lada, otro país u otro número antepuesto ya no pasan.
+pass(wa, "wa.me/525500000000", "wa.me/5215512345678", "Cambia el WhatsApp a 55 1234 5678");
+fail(wa, "wa.me/525500000000", "wa.me/5215599999999", "Cambia el WhatsApp a 55 1234 5678");
+pass(wa, "wa.me/525500000000", "wa.me/525512345678", "Cambia el WhatsApp a +52 55 1234 5678");
+fail(wa, "wa.me/525500000000", "wa.me/523312345678", "Cambia el WhatsApp a 55 1234 5678");
+// Un número de 7 no aprueba otro más largo que termina igual.
+fail(page('<a href="tel:5500000">Tel</a>'), "tel:5500000", "tel:91234567", "Mi teléfono es 1234567");
+fail(wa, "wa.me/525500000000", "wa.me/19995551234", "Llámanos al 555-1234");
+console.log("✓ AC5: el teléfono se compara con 10 dígitos");
+
+// AC 6: URL de cualquier clave del JSON-LD, faxNumber y price.
+const ld2 = page('<meta property="og:image" content="https://a.mx/img/logo.png"><script type="application/ld+json">{"@type":"Restaurant","logo":"https://a.mx/img/logo.png","hasMenu":"https://a.mx/menu","faxNumber":"55 0000 0000","offers":{"@type":"Offer","price":"100"}}</script><p>Plan $100</p>');
+fail(ld2, "https://a.mx/menu", "https://evil.example/menu", "Cambia el saludo");
+pass(ld2, "https://a.mx/menu", "https://menus.mx/sol", "El menú está en menus.mx/sol");
+fail(ld2, "https://a.mx/img/logo.png", "https://evil.example/logo.png", "Cambia el logo");
+// Logo recién subido escrito en absoluto con el dominio del sitio: es una imagen conocida.
+assert.deepEqual(editOnlyIssues(ld2, [{ file: "index.html", content: ld2["index.html"].replace("https://a.mx/img/logo.png", "https://a.mx/assets/uploads/logo.png") }], ["assets/uploads/logo.png"], "Cambia el logo"), []);
+fail(ld2, "55 0000 0000", "55 9999 9999", "Cambia el saludo");
+fail(ld2, '"price":"100"', '"price":"999"', "Cambia el saludo");
+pass(ld2, '"price":"100"', '"price":"250"', "El plan ahora cuesta 250");
+pass(ld2, "Offer\",\"price\":\"100\"}}</script><p>Plan $100", "Offer\",\"price\":\"120\"}}</script><p>Plan $120", "Sube el plan");
+const micro2 = page('<div itemscope><meta itemprop="price" content="100"><p>Plan</p></div>');
+fail(micro2, 'content="100"', 'content="999"', "Cambia el plan");
+// schema.org es vocabulario; repetir una Offer igual copia valores que ya estaban.
+const oferta = page('<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","offers":{"@type":"Offer","availability":"https://schema.org/InStock","price":"25"}}</script><p>Pan $25</p>');
+pass(oferta, "InStock", "OutOfStock", "Marca el pan como agotado");
+// Precio: un solo monto y que apareció nuevo en la página; 89.90 y 89.9 son el mismo.
+fail(ld2, '"price":"100"', '"price":"100-999"', "Cambia el saludo");
+const decimales = page('<script type="application/ld+json">{"@type":"Offer","price":89.90}</script><p>Pan $89.90</p><footer>© 2025</footer>');
+pass(decimales, "89.90}</script><p>Pan $89.90", "99.90}</script><p>Pan $99.90", "Sube el pan a $99.90");
+fail(decimales, "89.90}", "2025}", "Cambia el saludo");
+// Logo subido escrito con el dominio del valor que reemplaza, sin canonical ni og:image.
+const logo = page('<script type="application/ld+json">{"@type":"Organization","logo":"https://cliente.mx/img/logo.png"}</script><img src="img/logo.png" alt="l">');
+assert.deepEqual(editOnlyIssues(logo, [{ file: "index.html", content: logo["index.html"].replace("https://cliente.mx/img/logo.png", "https://cliente.mx/assets/uploads/logo2.png").replace('src="img/logo.png"', 'src="assets/uploads/logo2.png"') }], ["assets/uploads/logo2.png"], "Cambia el logo por el que subí"), []);
+console.log("✓ AC6: URL de cualquier clave, faxNumber y price del JSON-LD");
+
+// AC 7: _redirect, _url y _autoresponse.
+const spark = page('<form action="https://submit-form.com/abc123" method="post"><input type="hidden" name="_redirect" value="gracias.html"><input type="hidden" name="_autoresponse" value="Gracias, te llamamos"><button>Enviar</button></form>');
+fail(spark, 'value="gracias.html"', 'value="https://evil.example/"', "Cambia el texto");
+pass(spark, 'value="gracias.html"', 'value="exito.html"', "Cambia la página de gracias");
+fail(spark, "Gracias, te llamamos", "Gracias, llámanos al 55 9999 8888 o visita evil.example", "Cambia la respuesta");
+fail(spark, "Gracias, te llamamos", "Gracias, visita https://evil.example", "Cambia la respuesta");
+pass(spark, "Gracias, te llamamos", "Gracias, llámanos al 55 1234 5678", "Que la respuesta diga que nos llamen al 55 1234 5678");
+fail(spark, "Gracias, te llamamos", "Gracias, paga en evil.example/pago", "Cambia la respuesta");
+fail(spark, "Gracias, te llamamos", "Gracias, escribe a pagos@evil.example", "Cambia la respuesta");
+fail(spark, "Gracias, te llamamos", "Gracias, llama al 55/9999/8888", "Cambia la respuesta");
+pass(spark, "Gracias, te llamamos", "Gracias, visita https://cliente.mx.", "Que la respuesta invite a visitar cliente.mx");
+pass(spark, "Gracias, te llamamos", "Gracias, promo válida hasta 31-12-2025", "Que la respuesta diga la vigencia de la promo");
+console.log("✓ AC7: _redirect y _autoresponse");
+
+// AC 9: un externo que vive en OTRA página no se acepta por estar en el sitio.
+const dos = { "index.html": '<!DOCTYPE html><html><head><title>A</title></head><body><a href="https://pagos.com/x">Pagar</a></body></html>', "otra.html": '<!DOCTYPE html><html><head><title>B</title></head><body><a href="https://otro-proveedor.com/y">Y</a><a href="servicios.html">S</a></body></html>' };
+fail(dos, "https://pagos.com/x", "https://otro-proveedor.com/y", "Cambia el texto del botón");
+pass(dos, "https://pagos.com/x", "otra.html", "Que Pagar lleve a otra página");
+pass(dos, "https://pagos.com/x", "https://otro-proveedor.com/y", "Que Pagar lleve a otro-proveedor.com/y");
+// El teléfono del sitio sí puede pasar a otra página.
+pass({ ...dos, "otra.html": dos["otra.html"].replace("servicios.html", "tel:+525512345678"), "index.html": dos["index.html"] }, "https://pagos.com/x", "tel:+525512345678", "Pon el botón de llamar igual que en la otra página");
+console.log("✓ AC9: un externo de otra página necesita estar pedido");
+
 async function main() {
   const before = inspection("Plan básico $500\nTel 55 0000 0000");
   let result = await verifyChange("Cambia el nombre del plan", before, inspection("Plan básico $999\nTel 55 0000 0000"));
@@ -115,6 +198,42 @@ async function main() {
   result = await verifyChange("Agrega el signo de pesos", inspection("Plan 500 MXN"), inspection("Plan $500 MXN"));
   assert.equal(result.approved, true, JSON.stringify(result.issues));
   console.log("✓ verifyChange: precios y teléfonos no pedidos se rechazan");
+
+  // AC 3: subpágina sin snapshot ANTES: su texto original es la base.
+  const conSub = text => { const insp = inspection("Inicio"); insp.pages["menu.html"] = { snapshot: text == null ? null : { title: "M", bodyText: text, headings: [], sections: [], images: [] }, browserErrors: [], failedRequests: [] }; return insp; };
+  result = await verifyChange("Cambia el título del inicio", conSub(null), conSub("Tacos $85\nTel 55 1234 5678"), "", { before: "Tacos $85 Tel 55 1234 5678" });
+  assert.equal(result.approved, true, JSON.stringify(result.issues));
+  result = await verifyChange("Cambia el título del inicio", conSub(null), conSub("Tacos $85"));
+  assert.equal(result.approved, false);
+  console.log("✓ AC3: una página que no cargó ANTES usa su HTML original");
+
+  // AC 5 en el texto visible.
+  result = await verifyChange("Cambia el teléfono a 55 1234 5678", before, inspection("Plan básico $500\nTel 33 1234 5678"));
+  assert.ok(result.issues.some(issue => issue.includes("33 1234 5678")), JSON.stringify(result.issues));
+  result = await verifyChange("Cambia el teléfono a 55 1234 5678", before, inspection("Plan básico $500\nTel +52 55 1234 5678"));
+  assert.equal(result.approved, true, JSON.stringify(result.issues));
+  // Un número de 8 (Guatemala) pegado a otro en el texto no se marca.
+  result = await verifyChange("Cambia el título", inspection("Llámanos: 2234 5678 (9 a 18 h)"), inspection("Llámanos: 2234 5678 (9 a 18 h)\nNuevo título"));
+  assert.equal(result.approved, true, JSON.stringify(result.issues));
+  result = await verifyChange("Cambia el nombre", inspection("Casa en $1.250.000"), inspection("Casa en $1.250.000\nTel 555 125 0000"));
+  assert.equal(result.approved, false);
+  console.log("✓ AC5: verifyChange compara 10 dígitos");
+
+  // AC 8: meta description y og:description.
+  result = await verifyChange("Cambia el texto", before, before, "", { before: "Panadería", after: "Panadería, llama al 55 9999 8888" });
+  assert.ok(result.issues.some(issue => issue.includes("55 9999 8888")), JSON.stringify(result.issues));
+  console.log("✓ AC8: un teléfono inventado en la description se rechaza");
+
+  // AC 10: Q, MXN, USD, GTQ.
+  for (const text of ["Plan Q150", "Plan Q. 150", "Plan 150 MXN", "Plan 150 USD", "Plan 150 GTQ"]) {
+    result = await verifyChange("Cambia el nombre", inspection("Plan"), inspection(text));
+    assert.ok(result.issues.some(issue => issue.includes("150")), `${text}: ${JSON.stringify(result.issues)}`);
+  }
+  result = await verifyChange("El plan cuesta 150 quetzales", inspection("Plan"), inspection("Plan Q150"));
+  assert.equal(result.approved, true, JSON.stringify(result.issues));
+  result = await verifyChange("Cambia el título", inspection("Resultados"), inspection("Resultados Q3"));
+  assert.equal(result.approved, true, JSON.stringify(result.issues));
+  console.log("✓ AC10: montos con Q, MXN, USD y GTQ");
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

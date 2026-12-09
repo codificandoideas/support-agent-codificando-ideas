@@ -363,7 +363,8 @@ function unrequestedTextIssues(instruction, before, after) {
 // Teléfonos (8+ dígitos con espacios o guiones) y montos con $ o € nuevos en el texto visible que no salen de la solicitud
 // ni del contenido del cliente: gemma los inventa y la vista previa no avisa.
 // shortcut: compara contra todo el sitio ANTES, no por página; un monto movido de una página a otra no se marca.
-function inventedDataIssues(instruction, before, after, clientContent = "") {
+// extra: { before, after } texto que el navegador no da (meta description y og:description, páginas que no cargaron ANTES).
+function inventedDataIssues(instruction, before, after, clientContent = "", extra = {}) {
     const visible = pages => Object.values(pages).map(page => `${page?.snapshot?.title || ""}\n${page?.snapshot?.bodyText || ""}`).join("\n");
     const allowed = `${clientRequest(instruction)}\n${clientContent}`;
     // Fechas y temporadas ("12-03-2025", "2025-03-15", "2025 - 2026") no son teléfonos.
@@ -371,18 +372,21 @@ function inventedDataIssues(instruction, before, after, clientContent = "") {
     const phones = text => (text.match(/\d(?:[ -]*\d){7,}/g) || []).filter(raw => !DATE.test(raw.trim())).map(raw => [raw, raw.replace(/\D/g, "")]);
     // En lo permitido también "(55) 1234.5678" o "55 1234 - 5678"; cada número por separado.
     const numbers = text => (text.match(/\d(?:[\s().-]{0,3}\d)*/g) || []).map(run => run.replace(/\D/g, ""));
-    // "$1,200.00", "1 200 €" y "1200" son el mismo monto: solo dígitos y sin centavos en cero.
-    const amount = raw => raw.replace(/[.,]00(?!\d)/, "").replace(/\D/g, "");
-    const NUMBER = String.raw`\d{1,3}(?:[ .,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
-    const money = text => (text.match(new RegExp(String.raw`[$€]\s?(?:${NUMBER})|(?:${NUMBER})\s?€`, "g")) || []).map(raw => [raw.trim(), amount(raw)]);
-    const textBefore = visible(before), textAfter = visible(after);
+    // Con Q (quetzales) y MXN/USD/GTQ también.
+    // "Q3" o "Q5 Ultra" no son quetzales: tras Q, 2+ dígitos o decimales.
+    const money = text => (text.match(new RegExp(String.raw`(?:[$€]|\bQ\.?(?=\s?(?:\d{2}|\d[.,]\d)))\s?(?:${NUMBER})|(?:${NUMBER})(?:\s?€|\s?(?:MXN|USD|GTQ)\b)`, "g")) || []).map(raw => [raw.trim(), amount(raw)]);
+    const textBefore = `${visible(before)}\n${extra.before || ""}`, textAfter = `${visible(after)}\n${extra.after || ""}`;
     const knownNumbers = [...numbers(textBefore), ...numbers(allowed)];
     // Cualquier número de antes o de lo permitido ("500 MXN" → "$500 MXN"; "15 mil" → $15,000).
-    const amounts = text => (text.replace(/(\d+)\s*mil\b/gi, "$1000").match(new RegExp(NUMBER, "g")) || []).map(amount);
-    const knownAmounts = new Set([...amounts(textBefore), ...amounts(allowed)]);
+    const knownAmounts = new Set([...amountsIn(textBefore), ...amountsIn(allowed)]);
     const issues = [];
+    // Igual que sameNumber de server.js: los últimos min(10, ambos largos) dígitos; con 7, el número completo.
+    const sameNumber = (digits, run) => {
+        const k = Math.min(10, digits.length, run.length);
+        return k >= 8 ? run.includes(digits.slice(-k)) : k >= 7 && digits === run;
+    };
     for (const [raw, digits] of phones(textAfter)) {
-        if (!knownNumbers.some(run => run.includes(digits.slice(-8)))) issues.push(`Apareció el teléfono "${raw}", que no estaba en el sitio ni en la solicitud ni en el contenido del cliente: no inventes teléfonos.`);
+        if (!knownNumbers.some(run => sameNumber(digits, run))) issues.push(`Apareció el teléfono "${raw}", que no estaba en el sitio ni en la solicitud ni en el contenido del cliente: no inventes teléfonos.`);
     }
     for (const [raw, value] of money(textAfter)) {
         if (!knownAmounts.has(value)) issues.push(`Apareció el monto "${raw}", que no estaba en el sitio ni en la solicitud ni en el contenido del cliente: no inventes precios.`);
@@ -390,7 +394,18 @@ function inventedDataIssues(instruction, before, after, clientContent = "") {
     return [...new Set(issues)];
 }
 
-async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "") {
+// "$1,200.00", "1 200 €" y "1200" son el mismo monto, y "99.90" y 99.9 también: como número. Un separador seguido de
+// 1 o 2 dígitos al final es decimal; los demás, de miles.
+const amount = raw => {
+    const digits = raw.replace(/[^\d.,]/g, "").replace(/[.,]+$/, "");
+    const cents = /[.,](\d{1,2})$/.exec(digits);
+    return String(Number(`${(cents ? digits.slice(0, cents.index) : digits).replace(/\D/g, "")}.${cents?.[1] || 0}`));
+};
+const NUMBER = String.raw`\d{1,3}(?:[ .,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
+// Todos los montos de un texto, normalizados ("15 mil" → 15000).
+const amountsIn = text => (String(text).replace(/(\d+)\s*mil\b/gi, "$1000").match(new RegExp(NUMBER, "g")) || []).map(amount);
+
+async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "", extraText = {}) {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
     }
@@ -521,7 +536,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
         }
 
         const sharedIssues = [...sharedSectionIssues(instruction, before, after), ...replacementIssues(instruction, before, after),
-            ...unrequestedTextIssues(instruction, before, after), ...inventedDataIssues(instruction, before, after, clientContent)];
+            ...unrequestedTextIssues(instruction, before, after), ...inventedDataIssues(instruction, before, after, clientContent, extraText)];
         if (sharedIssues.length) {
             result.approved = false;
             result.issues.push(...sharedIssues);
@@ -656,6 +671,7 @@ module.exports = {
     MAX_INSPECTION_CHARS,
     normalize,
     MODEL,
-    OLLAMA_URL
+    OLLAMA_URL,
+    amountsIn
 };
 

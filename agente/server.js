@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync, spawn } = require("node:child_process");
+const { domainToUnicode } = require("node:url");
 
 const { inspectSite } = require("./browser");
 const { pick } = require("./concepts");
@@ -19,7 +20,8 @@ const {
   IMAGE_HINT,
   normalize,
   MODEL,
-  OLLAMA_URL
+  OLLAMA_URL,
+  amountsIn
 } = require("./changeVerifier");
 const { verifyFileIntegrity, hashSiteFiles, verifyOtherFiles } = require("./changeIntegrity");
 const { restoreOriginalFiles: restoreFiles } = require("./restoration");
@@ -805,6 +807,8 @@ function safeHref(href, extraProtocols = []) {
 }
 
 const safeDecode = text => { try { return decodeURIComponent(text); } catch { return text; } };
+// Texto de una página sin etiquetas, scripts ni estilos (base cuando el navegador no la pudo leer).
+const htmlText = html => html.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->/gi, " ").replace(/<[^>]*>/g, " ").replace(/[ \t]+/g, " ");
 
 // Destinos que el cliente escribió (solicitud + contenido.md): la vista previa no muestra a dónde lleva un enlace, formulario o iframe.
 // null sin allowedText (otros llamadores): no se exige nada.
@@ -817,16 +821,20 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
   // Con letras no ASCII y "+": "tienda@gmail.com" no está en "juan+tienda@gmail.com" ni "ana.com" en "mañana.com".
   const mentioned = value => Boolean(value) && new RegExp(`(?<![\\p{L}\\p{N}_.@/+%=~-])${escape(value.toLowerCase())}(?![\\p{L}\\p{N}_@-]|\\.[\\p{L}\\p{N}])`, "u").test(text);
   // Un dominio solo cuenta si el cliente lo escribió suelto: dentro de una URL ("docs.google.com/forms/d/X") no aprueba otra ruta del mismo host.
-  const mentionedBare = host => mentioned(host) && new RegExp(`(?<![\\p{L}\\p{N}_.@/+%=~-])${escape(host)}(?![\\p{L}\\p{N}_@/?#-]|\\.[\\p{L}\\p{N}])`, "u").test(text);
+  const bare = host => mentioned(host) && new RegExp(`(?<![\\p{L}\\p{N}_.@/+%=~-])${escape(host)}(?![\\p{L}\\p{N}_@/?#-]|\\.[\\p{L}\\p{N}])`, "u").test(text);
+  // El cliente escribe "panadería.mx"; la URL la trae en punycode (xn--panadera-...).
+  const mentionedBare = host => bare(host) || bare(domainToUnicode(host));
   // Teléfonos escritos con espacios, guiones, puntos o paréntesis: cada número por separado (no se pegan dos números distintos).
   const numbers = (allowedText.match(/\d(?:[\s().-]{0,3}\d)*/g) || []).map(run => run.replace(/\D/g, ""));
-  // Los últimos 8 dígitos toleran el prefijo de país (wa.me/52... vs "55 1234 5678"); uno corto debe estar completo.
-  const phone = digits => digits.length >= 7 ? numbers.some(run => run.includes(digits.slice(-8))) : numbers.includes(digits);
-  const urlText = url => safeDecode(url.host.replace(/^www\./, "") + url.pathname.replace(/\/+$/, ""));
+  // Los últimos 10 dígitos (o el número del cliente completo si es más corto) toleran solo el prefijo de país:
+  // otra lada u otro número antepuesto ya no pasan. Uno corto debe estar completo.
+  const phone = digits => digits.length >= 7 ? numbers.some(run => sameNumber(digits, run)) : numbers.includes(digits);
+  const urlText = (url, host = url.host) => safeDecode(host.replace(/^www\./, "") + url.pathname.replace(/\/+$/, ""));
   // La URL tal cual, o su ruta con cada valor largo de la query también escrito: el id de PayPal (?hosted_button_id=)
   // o de Google Calendar (?src=) va ahí; "?embedded=true" que agrega el modelo no cuenta.
-  const urlMentioned = url => mentioned(safeDecode(urlText(url) + url.search + url.hash)) ||
-    (mentioned(urlText(url)) && [...url.searchParams.values()].every(value => value.length < 6 || text.includes(value.toLowerCase())));
+  const urlMentioned = url => [url.host, domainToUnicode(url.hostname) + (url.port && `:${url.port}`)].some(host =>
+    mentioned(safeDecode(urlText(url, host) + url.search + url.hash)) ||
+    (mentioned(urlText(url, host)) && [...url.searchParams.values()].every(value => value.length < 6 || text.includes(value.toLowerCase()))));
   return {
     mentioned,
     phone,
@@ -836,8 +844,6 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
       let url;
       try { url = new URL(href, "https://sitio.local/"); } catch { return false; }
       const host = url.host.replace(/^www\./, "");
-      // El dominio propio (canonical, og:url) es el mismo sitio escrito en absoluto.
-      if (/^https?:$/.test(url.protocol) && (url.host === "sitio.local" || ownHosts.has(host))) return true;
       const web = /^https?:$/.test(url.protocol);
       // ?phone= solo lo usan api.whatsapp.com y whatsapp:; en tel:, sms: y wa.me se marca el número de la ruta.
       const byParam = url.protocol === "whatsapp:" || (web && host === "api.whatsapp.com");
@@ -849,6 +855,11 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
       if (url.protocol === "mailto:") {
         try { const addresses = mailAddresses(url); return addresses.length > 0 && addresses.every(mentioned); } catch { return false; }
       }
+      // El dominio propio (canonical, og:url) es el mismo sitio escrito en absoluto. Después del teléfono y el correo.
+      if (web && (url.host === "sitio.local" || ownHosts.has(host))) return true;
+      // Perfil de red social pedido como "@usuario" (instagram.com/usuario, youtube.com/@la-panaderia); una publicación no.
+      const handle = web && socialDomain(host) && /^\/@?([\w.-]+)\/?$/.exec(url.pathname)?.[1];
+      if (handle && mentioned(`@${handle}`)) return true;
       // wa.me/message/X y demás: la URL completa o el dominio escrito suelto.
       if (web) return urlMentioned(url) || mentionedBare(host);
       return mentioned(href.trim());
@@ -856,6 +867,28 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
     // iframe o formulario: la dirección completa (sin protocolo), no basta el dominio.
     exact: src => { try { return urlMentioned(new URL(src, "https://sitio.local/")); } catch { return false; } }
   };
+}
+
+// Mismo teléfono: los últimos k = min(10, ambos largos) dígitos de digits están en run. Con k < 8 (número de 7) debe ser
+// el mismo número completo: "555-1234" no aprueba 1 999 555 1234 ni un precio "1.250.000" un teléfono que termina igual.
+const sameNumber = (digits, run) => {
+  const k = Math.min(10, digits.length, run.length);
+  return k >= 8 ? run.includes(digits.slice(-k)) : k >= 7 && digits === run;
+};
+
+// _autoresponse es el texto del correo al visitante: sus URL, dominios, correos y teléfonos deben venir del cliente o
+// ya estar en el texto anterior. Las fechas ("31-12-2025") no son teléfonos.
+// shortcut: "gracias.Te llamamos" (sin espacio) se lee como dominio; separar por palabras si molesta.
+function autoresponseOk(value, previous, requested, knownLinks) {
+  const emails = value.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) || [];
+  const rest = emails.reduce((text, email) => text.replace(email, " "), value);
+  const urls = (rest.match(/(?:https?:\/\/)?(?:[\p{L}\d-]+\.)+\p{L}{2,}(?::\d+)?(?:\/[^\s"'<>]*)?/gu) || []).map(url => url.replace(/[.,;:!?)]+$/, ""));
+  const DATE = /^(?:\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}|\d{4}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2})$/;
+  const oldNumbers = (previous.match(/\d(?:[^\p{L}\d]{0,3}\d)*/gu) || []).map(run => run.replace(/\D/g, ""));
+  const phones = (value.match(/\d(?:[^\p{L}\d]{0,3}\d){7,}/gu) || []).filter(raw => !DATE.test(raw.trim())).map(raw => raw.replace(/\D/g, ""));
+  return emails.every(email => requested.mentioned(email) || previous.includes(email)) &&
+    urls.every(url => previous.includes(url) || requested.target(/^https?:/i.test(url) ? url : `https://${url}`, knownLinks)) &&
+    phones.every(digits => requested.phone(digits) || oldNumbers.some(run => sameNumber(digits, run)));
 }
 
 // Lo que quedó en "now" y no estaba en "was" (como multiconjunto), emparejado con lo que desapareció: [nuevo, viejo|undefined].
@@ -870,8 +903,9 @@ function changedValues(was, now) {
   return added.map((value, i) => [value, unmatched[i]]);
 }
 
-// url, sameAs, telephone y email del JSON-LD y del microdata (Google los muestra como datos del negocio): "clave\nvalor".
-const DATA_KEYS = ["url", "sameAs", "telephone", "email"];
+// url, sameAs, telephone, faxNumber, email y price del JSON-LD y del microdata (Google los muestra como datos del negocio),
+// y cualquier string con forma de URL del JSON-LD (logo, hasMenu, urlTemplate...): "clave\nvalor".
+const DATA_KEYS = ["url", "sameAs", "telephone", "faxNumber", "email", "price"];
 function jsonLdTargets(html) {
   // Microdata: <meta itemprop="telephone" content="..."> es editable (ITEMPROP_TEXT) y no se ve.
   const found = tagsOf(html).filter(tag => DATA_KEYS.includes(attrOf(tag, "itemprop")) && attrOf(tag, "content") != null)
@@ -880,7 +914,8 @@ function jsonLdTargets(html) {
     if (Array.isArray(value)) value.forEach(item => walk(item, key));
     else if (value && typeof value === "object") Object.entries(value).forEach(([child, item]) => walk(item, child));
     // También números: el esqueleto deja cambiar "telephone":"55..." por 5599....
-    else if (["string", "number"].includes(typeof value) && DATA_KEYS.includes(key)) found.push(`${key}\n${value}`);
+    // Los valores de schema.org (@context, availability: InStock) son vocabulario, no destinos.
+    else if (["string", "number"].includes(typeof value) && (DATA_KEYS.includes(key) || (/^(?:https?:)?\/\//i.test(value) && !/^(?:https?:)?\/\/(?:www\.)?schema\.org(?:\/|$)/i.test(value)))) found.push(`${key}\n${value}`);
   };
   for (const [, json] of html.matchAll(/<script\b[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
     try { walk(JSON.parse(json)); } catch { /* un JSON-LD roto lo compara el esqueleto tal cual */ }
@@ -888,9 +923,9 @@ function jsonLdTargets(html) {
   return found;
 }
 
-// Valores de los campos ocultos _next, _webhook y _cc de FormSubmit/Formspree: [nombre, valor].
+// Valores de los campos ocultos de FormSubmit/Formspree/Formspark que llevan a un destino: "nombre\nvalor".
 const hiddenFormTargets = html => tagsOf(html).filter(tag => tag.name === "input" && /^hidden$/i.test(attrOf(tag, "type") || "") &&
-  ["_next", "_webhook", "_cc"].includes(attrOf(tag, "name"))).map(tag => `${attrOf(tag, "name")}\n${attrOf(tag, "value") ?? ""}`);
+  ["_next", "_redirect", "_url", "_webhook", "_cc", "_autoresponse"].includes(attrOf(tag, "name"))).map(tag => `${attrOf(tag, "name")}\n${attrOf(tag, "value") ?? ""}`);
 
 // La misma imagen escrita distinto ("../img/a.png" desde css/, "/img/a.png", "img/a.png?v=2") → una sola ruta.
 function resolveImage(file, ref) {
@@ -1045,7 +1080,18 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
     tag.name === "link" && /(?:^|\s)canonical(?:\s|$)/i.test(attrOf(tag, "rel") || "") ? attrOf(tag, "href") : metaKey(tag) === "og:url" ? attrOf(tag, "content") : null))
     .filter(Boolean);
   const knownDomains = new Set([...knownLinks, ...ownUrls].flatMap(href => linkDomains(href) || []));
-  const requested = requestedTargets(allowedText, new Set(ownUrls.flatMap(href => linkDomains(href) || [])));
+  // También el host de un enlace absoluto del original a una de sus propias páginas (https://misitio.com/servicios.html):
+  // solo enlaces del original, para que un href nuevo a otro dominio con la misma ruta no cuente como propio.
+  // La raíz "/" sola no cuenta (https://www.paypal.com/ es un enlace a otro sitio), ni redes, formularios o WhatsApp.
+  const ownPage = href => {
+    try {
+      const url = new URL(href);
+      const host = url.host.replace(/^www\./, "");
+      return /^https?:$/.test(url.protocol) && Object.hasOwn(originalFiles, safeDecode(url.pathname.slice(1))) &&
+        !socialDomain(host) && !FORM_SERVICES.has(host) && host !== "api.whatsapp.com";
+    } catch { return false; }
+  };
+  const requested = requestedTargets(allowedText, new Set([...ownUrls, ...[...knownLinks].filter(ownPage)].flatMap(href => linkDomains(href) || [])));
   const knownEmbeds = new Set(Object.values(originalFiles).flatMap(iframeSources));
   // Un iframe que el sitio ya tenía (Spotify, Google Forms, Calendar) puede cambiar de contenido dentro del mismo servicio: mismo host y primer segmento.
   const embedBase = src => { try { const url = new URL(src); return url.protocol === "https:" && !url.username && !url.password && url.host + "/" + url.pathname.split("/")[1]; } catch { return false; } };
@@ -1162,8 +1208,13 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
         ? `${file}: ${what} nuevo "${now}" lleva a un destino que no aparece en la solicitud ni en el contenido del cliente.`
         : `${file}: ${what} cambió de "${old}" a "${now}" y ese destino no aparece en la solicitud ni en el contenido del cliente.`;
       // Por multiconjunto: repetir un bloque copia un href que ya estaba (conocido) y no cuenta como cambio.
+      // Un externo de otra página no se acepta por estar en el sitio ("Pagar" → el enlace del proveedor de otra página):
+      // solo los del mismo archivo; las rutas internas y el dominio propio los acepta target igual.
+      const fileLinks = new Set(linkTargets(original));
       for (const [now, old] of changedValues(anchorHrefs(original), anchorHrefs(content))) {
-        if (!requested.target(now, knownLinks)) issues.push(notRequested(old, now));
+        // El teléfono, correo o WhatsApp del sitio sí pueden pasar a otra página (botón "Llamar" en contacto).
+        const external = /^\s*https?:/i.test(now) && !/^\s*https?:\/\/(?:www\.)?(?:wa\.me|api\.whatsapp\.com)(?:[/?#]|$)/i.test(now);
+        if (!requested.target(now, external ? fileLinks : knownLinks)) issues.push(notRequested(old, now));
       }
       for (const [now, old] of changedValues(formActions(original), formActions(content))) {
         const domains = linkDomains(now);
@@ -1177,16 +1228,27 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
       for (const [now, old] of changedValues(hiddenFormTargets(original), hiddenFormTargets(content))) {
         const [[field, value], previous] = [now.split("\n"), old?.split("\n")[1]];
         const domains = linkDomains(value);
-        const ok = field === "_cc"
-          ? value.split(",").map(address => address.trim()).filter(Boolean).every(requested.mentioned)
+        // _autoresponse es el texto del correo al visitante: sus URL y teléfonos también deben venir del cliente.
+        const ok = field === "_cc" ? value.split(",").map(address => address.trim()).filter(Boolean).every(requested.mentioned)
+          : field === "_autoresponse" ? autoresponseOk(value, previous ?? "", requested, knownLinks)
           : (domains && domains.every(domain => knownDomains.has(domain))) || requested.target(value, knownLinks);
         if (!ok) issues.push(notRequested(previous, value, `el campo oculto ${field} del formulario`));
       }
+      const fileData = new Set(jsonLdTargets(original));
       for (const [now, old] of changedValues(jsonLdTargets(original), jsonLdTargets(content))) {
         const [key, value] = now.split("\n");
+        // Repetir un bloque del JSON-LD (otra Offer igual) copia un valor que el archivo ya tenía.
+        if (fileData.has(now)) continue;
+        const oldUrl = (() => { try { return new URL(old?.split("\n")[1]); } catch { return null; } })();
+        const newUrl = (() => { try { return new URL(value); } catch { return null; } })();
         // Una extensión ("ext. 12") no es parte del número que se compara.
-        const ok = key === "telephone" ? requested.target(`tel:${value.split(/\s*(?:ext\.?|x)\s*\d/i)[0]}`, knownLinks)
-          : key === "email" ? requested.target(`mailto:${value}`, knownLinks) : requested.target(value, knownLinks);
+        const ok = ["telephone", "faxNumber"].includes(key) ? requested.target(`tel:${value.split(/\s*(?:ext\.?|x)\s*\d/i)[0]}`, knownLinks)
+          : key === "email" ? requested.target(`mailto:${value}`, knownLinks)
+          // El precio, un solo monto, puede salir de lo pedido o de un monto que apareció en el texto de la página ("$250" en la tarjeta).
+          : key === "price" ? amountsIn(value).length === 1 && [...amountsIn(allowedText), ...changedValues(amountsIn(htmlText(original)), amountsIn(htmlText(content))).map(([amount]) => amount)].includes(amountsIn(value)[0])
+          // Un logo o imagen recién subidos (o del sitio) son imágenes conocidas, también en el dominio del valor que reemplaza.
+          : requested.target(value, knownLinks) || isKnown(resolveImage("", value)) ||
+            (Boolean(oldUrl && newUrl) && oldUrl.host === newUrl.host && isKnown(resolveImage("", newUrl.pathname)));
         if (!ok) issues.push(notRequested(old?.split("\n")[1], value, `el ${key} de los datos para Google (JSON-LD o itemprop)`));
       }
     }
@@ -1862,6 +1924,23 @@ async function runChange(instruction, siteDir, uploadedImages) {
   if (!beforeInspection?.snapshot) {
     throw new Error("No se pudo inspeccionar el sitio antes del cambio.");
   }
+  // Una subpágina que no cargó ANTES haría pasar sus precios y teléfonos de siempre por inventados: se reintenta una vez
+  // y, si sigue sin cargar, inventedDataIssues usa el texto de su HTML original.
+  const notLoaded = Object.keys(beforeInspection.pages || {}).filter(file => !beforeInspection.pages[file].snapshot);
+  if (notLoaded.length) {
+    // La primera página va primero porque inspectSite lanza si falla la primera; una que vuelve a fallar queda sin snapshot.
+    const retry = await inspectSite("before-retry", { siteDir, pages: [pages[0], ...notLoaded] }).catch(() => null);
+    for (const file of notLoaded) {
+      if (!retry?.pages?.[file]?.snapshot) continue;
+      beforeInspection.pages[file] = retry.pages[file];
+      beforeInspection.failedRequests = [...(beforeInspection.failedRequests || []), ...retry.pages[file].failedRequests.map(request => ({ ...request, page: file }))];
+    }
+  }
+  // Texto que la inspección no da: meta description y og:description (Google y WhatsApp las muestran) y las páginas sin snapshot.
+  const descriptions = files => htmlFiles(files).flatMap(file => tagsOf(files[file]).filter(tag => ["description", "og:description"].includes(metaKey(tag)))
+    .map(tag => attrOf(tag, "content") || "")).join("\n");
+  const extraBefore = [descriptions(originalFiles), ...Object.keys(beforeInspection.pages || {})
+    .filter(file => !beforeInspection.pages[file].snapshot && originalFiles[file] != null).map(file => htmlText(originalFiles[file]))].join("\n");
 
   // 2. Solicitar una propuesta a Ollama. Solo puede devolver archivos que vio (contextFiles);
   // respaldo, integridad y restauración siguen usando originalFiles completo.
@@ -2088,7 +2167,8 @@ let repairAttempts = 0;
         instruction,
         beforeInspection,
         afterInspection,
-        clientContent
+        clientContent,
+        { before: extraBefore, after: descriptions(actualFiles) }
       );
 
       lastVerification = verification;
