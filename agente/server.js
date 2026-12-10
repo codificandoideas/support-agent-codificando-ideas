@@ -2049,7 +2049,9 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // shortcut: solo usa el último texto entre comillas ("…", “…” o «…»); un pedido sin comillas sigue dependiendo del modelo.
   if (!review && changes.length === 0) {
     const squash = text => decodeNumeric(text).replace(/&([a-z]+);/gi, (raw, name) => entity(name) ?? raw).replace(/\s+/g, " ").trim();
-    const quoted = [...clientRequest(instruction).matchAll(/"([^"]+)"|“([^”]+)”|«([^»]+)»/g)].at(-1);
+    // Al quitar o reemplazar ("en lugar de"), el texto entre comillas es el que sale: que no esté no pide repararlo.
+    const removing = /\b(quita|quitar|elimina|eliminar|borra|borrar|remueve|saca)\b|\ben (lugar|vez) de\b/i.test(clientRequest(instruction));
+    const quoted = !removing && [...clientRequest(instruction).matchAll(/"([^"]+)"|“([^”]+)”|«([^»]+)»/g)].at(-1);
     const wanted = quoted && squash(quoted.slice(1).find(Boolean));
     // En el HTML tal cual (title, alt) o sin etiquetas: "Hola <strong>mundo</strong>" ya dice "Hola mundo".
     if (wanted && !Object.values(originalFiles).some(content => [content, htmlText(content)].some(text => squash(text).includes(wanted)))) {

@@ -292,6 +292,16 @@ const edit = (file, from, to) => {
     assert.equal(result.status, "already_satisfied", JSON.stringify(result));
     assert.equal(prompts.repair.length, 0);
     console.log("✓ Con el título ya puesto o sin comillas, sigue saliendo 'ya cumplido'.");
+    // Quitar o "en lugar de": el texto entre comillas es el que sale; ausente, decide el modelo como antes.
+    for (const request of ['Quita "Envío gratis"', 'Pon "Hola" en lugar de "Adiós"']) {
+      resetSite();
+      scenario = { plan: sameEdit(OLD_TITLE) };
+      result = await handleChange(request);
+      assert.equal(result.status, "already_satisfied", `${request}: ${JSON.stringify(result)}`);
+      assert.equal(prompts.repair.length, 0, request);
+      assert.equal(prompts.current.length, 1, request);
+    }
+    console.log("✓ Quitar o 'en lugar de' con el texto ausente no va a reparación.");
 
     console.log("\n--- Sitio grande: selección de contexto ---");
     resetSite();
