@@ -1,0 +1,67 @@
+// Limpieza de tickets/correos y filtros de inglés y pedido vago (funciones puras, sin Ollama).
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { cleanTicket, isEnglish, vagueRequest } = require("../agente/ticket");
+
+assert.equal(isEnglish("Change the phone number only on the contact page to 555-1234"), true);
+assert.equal(isEnglish('cambia el botón a "Book now"'), false);
+assert.equal(isEnglish('pon "Welcome to our home" en el título'), false);
+assert.equal(isEnglish("cambia el header please"), false);
+
+assert.ok(vagueRequest("mejora la portada", false)?.example);
+assert.ok(vagueRequest("hazla más bonita", false)?.message);
+assert.equal(vagueRequest("mejora el título: pon \"Hola\"", false), null);
+assert.equal(vagueRequest("cambia el color del botón a azul", false), null);
+assert.equal(vagueRequest("mejora la portada", true), null);
+
+const email = [
+  "Hola Ana,",
+  "",
+  "Cambia el teléfono del pie de página a 555-9876.",
+  "",
+  "Saludos,",
+  "Juan Pérez",
+  "",
+  "El lun, 1 dic 2025 a las 10:00, X escribió:",
+  "> Hola Juan, ¿qué necesitas?",
+  "> Ana"
+].join("\n");
+assert.deepEqual(cleanTicket(email), { text: "Cambia el teléfono del pie de página a 555-9876.", cleaned: true });
+assert.equal(cleanTicket("Cambia el color a rojo\n\nGracias, y cambia el título a \"Hola\"").cleaned, false);
+assert.equal(cleanTicket("Cambia el color a rojo\n-- \nJuan\nTel 555").text, "Cambia el color a rojo");
+assert.equal(cleanTicket("Pon el logo nuevo\n-----Original Message-----\nFrom: x").text, "Pon el logo nuevo");
+assert.equal(cleanTicket("Pon el logo nuevo\nDe: Ana <a@b.c>\nEnviado: lunes\nAsunto: x").text, "Pon el logo nuevo");
+assert.equal(cleanTicket("Pon el logo nuevo\nEnviado desde mi iPhone").text, "Pon el logo nuevo");
+assert.equal(cleanTicket("Cambia el teléfono a 555-1234.\r\n\r\nDe: Ana <a@x.com>\r\nEnviado el: lunes, 1 de diciembre de 2025 10:00\r\nPara: soporte\r\n\r\nPon el horario de 9 a 18.").text, "Cambia el teléfono a 555-1234.");
+assert.equal(cleanTicket("Cambia el teléfono a 555-1234.\n\nEl lun, 1 dic 2025 a las 10:00, Juan Pérez Gómez (<juan.perez@empresa.com>)\nescribió:\n\n> viejo").text, "Cambia el teléfono a 555-1234.");
+assert.equal(vagueRequest("Agrega la sección 'Mejora tu hogar' debajo del hero", false), null);
+assert.equal(vagueRequest("Agrega la sección ‘Mejora tu hogar’ debajo del hero", false), null);
+assert.equal(vagueRequest("Agrega el link a aloika.com/precios y mejora el texto del botón", false), null);
+assert.deepEqual(cleanTicket("Saludos"), { text: "Saludos", cleaned: false });
+
+// Las instrucciones reales de las pruebas no deben cambiar ni bloquearse. Se leen del texto: cargar benchGemma.js arrancaría el bench real.
+const literal = source => JSON.parse(`"${source}"`);
+const benchText = fs.readFileSync(path.join(__dirname, "benchGemma.js"), "utf8");
+const casesBlock = benchText.slice(benchText.indexOf("const CASES = ["), benchText.indexOf("\n];", benchText.indexOf("const CASES = [")));
+const bench = [...casesBlock.matchAll(/^\s*\["((?:[^"\\]|\\.)*)"/gm)].map(match => literal(match[1]));
+assert.equal(bench.length, 16);
+
+const CALL = /(?:instruction:\s*|\b(?:handleChange|performChange|runChange|startChange|verifyChange|singlePageRequest|prepare|namedPages|selectContext|strip|check)\(\s*)"((?:[^"\\]|\\.)*)"/g;
+const existing = new Set();
+for (const file of fs.readdirSync(__dirname).filter(name => /^test.*\.js$/.test(name) && name !== "testTicket.js")) {
+  const source = fs.readFileSync(path.join(__dirname, file), "utf8");
+  for (const match of source.matchAll(CALL)) existing.add(literal(match[1]));
+  // Pedidos que llegan por otros caminos (page.fill, pass/fail, for-of de testEncoding): todo literal que empieza con verbo de pedido.
+  for (const match of source.matchAll(/"((?:Cambia|Pon|Quita|Agrega|Añade|Reemplaza|Elimina|Aumenta|En (?:la|el|servicios))\b(?:[^"\\\n]|\\.)*)"/g)) existing.add(literal(match[1]));
+}
+console.log(`Instrucciones revisadas: benchGemma.js = ${bench.length}, pruebas existentes = ${existing.size} (únicas)`);
+assert.ok(existing.size > 150, "se esperaban más instrucciones en las pruebas existentes");
+
+for (const instruction of [...bench, ...existing]) {
+  assert.deepEqual(cleanTicket(instruction), { text: instruction, cleaned: false }, instruction);
+  assert.equal(isEnglish(instruction), false, instruction);
+  assert.equal(vagueRequest(instruction, false), null, instruction);
+}
+
+console.log("OK testTicket");

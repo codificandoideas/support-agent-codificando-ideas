@@ -33,6 +33,7 @@ const tests = [
   "tests/testFindTolerance.js",
   "tests/testVerifierMultiPart.js",
   "tests/testConcepts.js",
+  "tests/testTicket.js",
   "tests/testVerifierRules.js",
   "tests/testReaction.js",
   "tests/testTitleToH1.js",
