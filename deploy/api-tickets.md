@@ -1,0 +1,148 @@
+# API para sistemas de tickets
+
+Cómo un sistema de tickets (o n8n, Make, Zapier) pide cambios al agente y se entera de cómo terminan.
+Todo sale de `agente/server.js`; si algo no coincide, manda el código.
+
+Regla de oro: **los webhooks son un aviso, no la fuente de verdad**. Si un aviso no llega (o llega tarde),
+consulta `GET /api/change/<id>` cada minuto o dos hasta que el estado sea final
+(`approved`, `rejected`, `finished`, `failed` o `expired`).
+
+## Autenticación
+
+`Authorization: Bearer <AGENT_TOKEN>` en `POST /api/change`, `POST /api/publish` y `GET /api/health`
+(sin token: `401 { "error": "Falta la contraseña del agente." }`). Si el agente no tiene `AGENT_TOKEN`, solo
+acepta acceso local. `GET /api/change/<id>` y aprobar/rechazar no lo piden (los protege el id secreto), pero
+sin token `result` y `diff` vienen en `null`.
+
+Un `POST` con cabecera `Origin` distinta del propio agente recibe `403`; un `Host` desconocido, también `403`.
+
+## POST /api/change
+
+Cuerpo JSON:
+
+| Campo | Obligatorio | Regla |
+|---|---|---|
+| `instruction` | sí | texto no vacío de hasta 3000 caracteres |
+| `images` | no | lista de hasta 6 imágenes `{ "base64": "...", "name": "logo.png" }` (forma antigua: `image: {...}`) |
+| `ref` | no | id del ticket: texto de 1 a 200 caracteres sin caracteres de control |
+
+Imágenes: `base64` puro (sin el prefijo `data:...;base64,`), hasta 2 MB (2 097 152 bytes) cada una ya
+decodificada. El tipo sale de los primeros bytes, no del nombre: PNG, JPG, GIF, WEBP, AVIF, ICO o SVG (un SVG
+con scripts, eventos, enlaces externos o con otro encoding que UTF-8 se rechaza). `name` solo orienta al modelo.
+La solicitud entera puede pesar hasta 16 790 418 bytes.
+
+Respuestas:
+
+- `202 { "id", "statusUrl" }`: aceptado; el cambio corre en segundo plano (2-5 min en CPU).
+- `200 { "id", "statusUrl", "duplicate": true }`: ya hay un cambio con ese `ref` pendiente, aprobado o
+  terminado con éxito (y sin caducar). Un `ref` cuyo cambio falló, no se pudo, fue rechazado o caducó crea uno nuevo.
+- `400 { "error" }` (las de imágenes traen además `success: false, applied: false`) con uno de estos mensajes:
+  - `El cuerpo debe ser JSON válido.`
+  - `Envía una instrucción de texto de hasta 3000 caracteres.`
+  - `ref debe ser texto de hasta 200 caracteres.`
+  - `Envía hasta 6 imágenes en "images".`
+  - `Cada imagen debe traer base64 en texto.`
+  - `Cada imagen debe pesar menos de 2 MB.`
+  - `Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG.`
+  - `El SVG trae scripts, eventos o enlaces externos; expórtalo como dibujo simple o súbelo como PNG.`
+- `409 { "success": false, "applied": false, "code": "CHANGE_IN_PROGRESS", "error": "Ya hay un cambio en curso." }`
+  con cabecera `Retry-After: 60`: el agente hace un cambio a la vez; reintenta pasado ese tiempo.
+  **Reenviar el mismo `ref` mientras corre su propio cambio también da este 409, no `duplicate`**: reintenta tras
+  `Retry-After` y entonces sí recibirás `duplicate: true`.
+- Otros `409 { "success": false, "applied": false, "error" }`, **sin** `Retry-After` (los arregla el operador,
+  reintentar no sirve): el repo del sitio tiene cambios sin commit, está con HEAD separado, o el sitio no tiene repo git.
+- `413 { "error": "La solicitud es demasiado grande." }`.
+- `500 { "success": false, "applied": false, "error" }`: error interno (p. ej. `estado.json` dañado).
+
+## GET /api/change/<id>
+
+`200` con `{ id, status, instruction, ref, explanation, modifiedFiles, reason, result, expiresAt, diff }`, o
+`404 { "error": "Cambio no encontrado." }`. Los cambios decididos se borran a los 30 días.
+
+`status`:
+
+| status | Significa | ¿Final? |
+|---|---|---|
+| `running` | el agente está trabajando (`result` es `null`) | no |
+| `pending` | vista previa lista; espera que el cliente apruebe o rechace (`expiresAt` dice hasta cuándo) | no |
+| `approved` | aprobado y unido a main (publicado si hay `AGENT_PUBLISH_CMD`) | sí |
+| `rejected` | rechazado; `reason` trae el motivo | sí |
+| `finished` | terminó sin vista previa: ya cumplido, modo directo o "no se pudo" (mira `result.success`) | sí |
+| `failed` | error técnico; `result.error` trae el detalle | sí |
+| `expired` | la vista previa caducó sin decisión (1 h por defecto, `AGENT_PENDING_TTL_MS`) | sí |
+
+`result` (con token) es lo que antes devolvía el POST: `success`, `applied`, `status`, `message`/`error`,
+`previewUrl`, `reviewUrl`, `expiresAt` (si quedó pendiente), `direct` (modo directo), `seconds` y `httpStatus`
+(200 éxito, 422 "no se pudo", 4xx/500 error). `result.status`:
+
+- `pending_approval`: quedó en vista previa.
+- `already_satisfied`: el sitio ya cumplía el pedido; no se cambió nada (`success: true`).
+- `not_satisfied`: el modelo no logró hacer lo pedido.
+- `model_loop`: el modelo se repitió sin avanzar.
+- `not_utf8`: el archivo a cambiar no está en UTF-8.
+- sin `status`: otro "no se pudo" (revisión o verificación rechazada, plan inválido...) o un fallo técnico.
+- En el aviso `change.finished` un éxito sin `status` llega como `applied` (modo directo).
+
+## Aprobar o rechazar
+
+Lo hace normalmente el cliente desde `reviewUrl`. Por API: `POST /api/change/<id>/approve` o
+`POST /api/change/<id>/reject` con `{ "reason": "..." }` opcional (hasta 1000 caracteres; cuerpo de más de
+4000 bytes: 413). Responde `200 { success, id, status, published }`; `404` si no existe; `409` si caducó, ya
+se decidió, el sitio cambió (pedirlo de nuevo), la vista previa se actualizó sobre el sitio nuevo (revisarla y
+volver a aceptar), el repo del sitio está sucio o con HEAD separado, o hay un cambio en curso (este último con
+`Retry-After: 60`); `500` si git falla.
+
+## Webhooks
+
+Con `AGENT_NOTIFY_URL`, el agente manda `POST` con JSON `{ "event", "id", "at", ...campos }`. `ref` va en
+todos los de un cambio (`null` si no se envió). Los textos (`error`, `message`) van recortados a la primera
+frase, sin rutas del servidor; el detalle está en `GET /api/change/<id>`.
+
+| event | Campos | Cuándo |
+|---|---|---|
+| `change.pending` | `instruction`, `explanation`, `reviewUrl`, `previewUrl`, `expiresAt` | la vista previa está lista: manda `reviewUrl` al cliente |
+| `change.pending` + `rebased: true` | los mismos | al aprobar, main había avanzado: la vista previa se rehízo sobre el sitio actual, el plazo se renovó y el cliente debe volver a revisarla y aceptar |
+| `change.finished` | `instruction`, `status` (`already_satisfied`, `applied`...), `message` | terminó con éxito sin vista previa |
+| `change.not_possible` | `instruction`, `message`, `code` (`result.status` o `not_possible`) | el agente no pudo hacer el cambio |
+| `change.failed` | `instruction`, `error`, `code` | error técnico (para el operador) |
+| `change.expired` | `instruction` | la vista previa caducó sin decisión |
+| `change.approved` | `published` (`true`, `false`, o `null` sin `AGENT_PUBLISH_CMD`) | aprobado; sale **después** de intentar publicar |
+| `change.rejected` | `reason` | rechazado |
+| `change.approve_failed` | `code`, `message` | aprobar falló y el cambio sigue `pending` |
+| `publish.ok` | `commit` | se subió al hosting |
+| `publish.failed` | `commit`, `error`, `code` (solo `publish_interrupted`) | falló la subida al hosting; el cambio sigue aprobado |
+
+`publish.ok`/`publish.failed` salen antes que su `change.approved` (y también tras un reintento con
+`POST /api/publish`, con el id del último aprobado). Un `publish.failed` con `code: "publish_interrupted"` sale al
+arrancar el agente si un reinicio cortó la publicación (junto con su `change.approved { published: false }`, salvo si lo cortado era un reintento con `POST /api/publish`: ese
+`change.approved` ya salió al aprobar).
+
+`change.expired` lo manda la limpieza, que corre cada minuto: `GET /api/change/<id>` ya dice `expired` en cuanto vence.
+
+Códigos:
+
+| code | Evento | Significa |
+|---|---|---|
+| `OLLAMA_DOWN` | `change.failed` | el modelo no responde; reencola y reintenta en unos minutos |
+| `DISK_FULL` | `change.failed` | el servidor se quedó sin disco; si fue al guardar el resultado llega después de su `change.pending`, `change.finished` o `change.not_possible` y manda sobre ellos (el estado se queda en `running`: pídelo de nuevo) |
+| `interrupted` | `change.failed` | el agente se reinició a mitad del cambio; pídelo de nuevo |
+| `failed` | `change.failed` | cualquier otro error técnico (también puede llegar otro `code` de sistema) |
+| `not_possible`, `not_satisfied`, `model_loop`, `not_utf8` | `change.not_possible` | por qué no se pudo |
+| `site_uncommitted` | `change.approve_failed` | el repo del sitio tiene cambios sin commit |
+| `detached_head` | `change.approve_failed` | el repo del sitio no está en una rama |
+| `site_changed` | `change.approve_failed` | main tocó los mismos archivos: rechazarlo y pedirlo de nuevo |
+| `git_error` | `change.approve_failed` | git falló al aprobar |
+| `publish_interrupted` | `publish.failed` | un reinicio cortó la subida al hosting |
+
+### Firma, reintento y duplicados
+
+- Con `AGENT_NOTIFY_SECRET`, cada aviso lleva `X-Agente-Firma: sha256=<hex>`: HMAC-SHA256 del cuerpo crudo
+  (tal cual llegó, antes de `JSON.parse`) con ese secreto. Compárala en tiempo constante (ejemplo en
+  `deploy/agente.env.ejemplo`).
+- Cada intento espera hasta 10 s. Si falla (red o respuesta no 2xx) hay **un solo** reintento a los
+  `AGENT_NOTIFY_RETRY_MS` (30 s por defecto); si también falla queda `notify_failed` en `historial.jsonl` y el
+  cambio sigue igual.
+- El reintento repite el mismo cuerpo (mismo `at`) aunque el primero sí haya llegado: descarta duplicados por
+  `event` + `id` + `at`. Responde enseguida y procesa después.
+- El orden de llegada no está garantizado y un aviso puede perderse: ante la duda, `GET /api/change/<id>`
+  hasta un estado final.
