@@ -2481,11 +2481,12 @@ function cleanOrphanPreviews() {
 
 function assertSiteCommitted() {
   if (git(SITE_DIR, "status", "--porcelain")) {
-    throw httpError(409, "El sitio tiene cambios sin commit. Haz commit en el repo del sitio antes de continuar.");
+    // code: el aviso change.approve_failed dice al integrador qué arreglar sin parsear el texto.
+    throw Object.assign(httpError(409, "El sitio tiene cambios sin commit. Haz commit en el repo del sitio antes de continuar."), { code: "site_uncommitted" });
   }
   // Con HEAD separado, aprobar o publicar moverían un commit suelto, no main.
   try { git(SITE_DIR, "symbolic-ref", "-q", "HEAD"); } catch {
-    throw httpError(409, "El sitio no está en una rama (HEAD separado). Vuelve a main antes de continuar.");
+    throw Object.assign(httpError(409, "El sitio no está en una rama (HEAD separado). Vuelve a main antes de continuar."), { code: "detached_head" });
   }
 }
 
@@ -2596,7 +2597,7 @@ function publishBranch(id, branch) {
   const base = git(SITE_DIR, "merge-base", head, branch);
   const touched = range => git(SITE_DIR, "diff", "--name-only", "--no-renames", range).split("\n").filter(Boolean);
   const ours = new Set(touched(`${base}..${branch}`));
-  if (touched(`${base}..${head}`).some(file => ours.has(file))) throw httpError(409, SITE_CHANGED);
+  if (touched(`${base}..${head}`).some(file => ours.has(file))) throw Object.assign(httpError(409, SITE_CHANGED), { code: "site_changed" });
 
   const worktree = path.join(PREVIEW_DIR, id);
   try {
@@ -2606,7 +2607,7 @@ function publishBranch(id, branch) {
     let conflict = false;
     try { conflict = git(worktree, "diff", "--name-only", "--diff-filter=U") !== ""; } catch {}
     try { git(worktree, "rebase", "--abort"); } catch {}
-    if (conflict) throw httpError(409, SITE_CHANGED);
+    if (conflict) throw Object.assign(httpError(409, SITE_CHANGED), { code: "site_changed" });
     throw error;
   }
   throw httpError(409, SITE_REBASED);
@@ -2629,8 +2630,14 @@ async function decideChange(id, action, reason = "") {
       publishBranch(id, entry.branch);
     } catch (error) {
       console.error(`No se pudo aprobar ${id}:`, error.stderr?.toString().trim() || error.message);
+      if (error.message === SITE_REBASED) {
+        // La vista previa cambió: se renueva el plazo y se reenvía el enlace para que el cliente vuelva a revisarla.
+        // Sin estado.json escribible el 409 "revísala" sigue saliendo igual; solo no se renueva el plazo.
+        try { saveState(id, {}); } catch (stateError) { console.error(`No se pudo renovar el plazo de ${id}: ${stateError.message}`); }
+        notify("change.pending", { id, ref: entry.ref ?? null, instruction: entry.instruction, explanation: entry.explanation || "", reviewUrl: entry.result?.reviewUrl, previewUrl: entry.result?.previewUrl, expiresAt: new Date(Date.now() + PENDING_TTL_MS).toISOString(), rebased: true });
+      }
       if (error.status === 409) throw error;
-      throw httpError(500, `No se pudo publicar el cambio: ${error.stderr?.toString().trim() || error.message}`);
+      throw Object.assign(httpError(500, `No se pudo publicar el cambio: ${error.stderr?.toString().trim() || error.message}`), { code: "git_error" });
     }
   }
 
@@ -3293,6 +3300,14 @@ const server = http.createServer(async (req, res) => {
       const status = error.status >= 400 && error.status < 600 ? error.status : (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
       // Los 4xx los muestra review.html; un 5xx sin contraseña solo dice que falló.
       if (status >= 500) console.error(error);
+      // Aprobar falló pero el cambio sigue pendiente: sin este aviso el integrador no sabría que debe actuar.
+      if (decision[2] === "approve" && (["site_uncommitted", "detached_head", "site_changed"].includes(error.code) || status >= 500)) {
+        // Solo si sigue pendiente: un 500 tras el merge o con estado.json corrupto no es "aprobar falló".
+        try {
+          const entry = loadState()[decision[1]];
+          if (entry?.status === "pending") notify("change.approve_failed", { id: decision[1], ref: entry.ref ?? null, code: status >= 500 ? "git_error" : error.code, message: brief(error.message) });
+        } catch {}
+      }
       return send(res, status, { success: false, error: status >= 500 && !authorized(req) ? "Error interno." : error.message }, busy(error));
     }
   }

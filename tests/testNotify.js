@@ -356,6 +356,53 @@ async function main() {
   assert.equal(events("publish.failed", "reintento-1")[0].body.code, "publish_interrupted");
   assert.equal(events("change.approved", "reintento-1").length, 0, "el reintento no repite change.approved");
   console.log("✓ Un reintento de publicación cortado avisa publish.failed pero no repite change.approved.");
+
+  console.log("\n--- change.approve_failed y change.pending rebasado ---");
+  title = "Aprobar";
+  const toApprove = (await postChange(base, { instruction: "Cambia el título a Aprobar", ref: "T-10" }, auth)).entry.id;
+  fs.writeFileSync(path.join(siteDir, "suelto.txt"), "sin commit");
+  const dirty = await decide(toApprove, "approve");
+  assert.equal(dirty.status, 409);
+  await until(() => events("change.approve_failed", toApprove).length, "change.approve_failed");
+  const failedApprove = events("change.approve_failed", toApprove)[0].body;
+  assert.equal(failedApprove.code, "site_uncommitted");
+  assert.equal(failedApprove.ref, "T-10");
+  assert.equal(failedApprove.message, dirty.json.error);
+  assert.equal((await (await originalFetch(`${base}/api/change/${toApprove}`)).json()).status, "pending", "sigue pendiente");
+  fs.rmSync(path.join(siteDir, "suelto.txt"));
+  // main avanza en otro archivo: aprobar rebasa la vista previa y la reenvía para revisar.
+  fs.writeFileSync(path.join(siteDir, "otro.html"), html("Otro"));
+  git("add", "-A");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "otro");
+  const pendingBefore = events("change.pending", toApprove).length;
+  const rebased = await decide(toApprove, "approve");
+  assert.equal(rebased.status, 409);
+  assert.match(rebased.json.error, /revísala/);
+  await until(() => events("change.pending", toApprove).length > pendingBefore, "change.pending rebasado");
+  const renewed = events("change.pending", toApprove).at(-1).body;
+  assert.equal(renewed.rebased, true);
+  assert.equal(renewed.ref, "T-10");
+  assert.equal(renewed.reviewUrl, `https://agente.ejemplo.com/review/${toApprove}`);
+  assert.equal(renewed.previewUrl, `https://agente.ejemplo.com/preview/${toApprove}/`);
+  assert.ok(Date.parse(renewed.expiresAt) > Date.now());
+  assert.equal(events("change.approve_failed", toApprove).length, 1, "SITE_REBASED no es approve_failed");
+  assert.equal((await decide(toApprove, "approve")).status, 200);
+  console.log("✓ approve_failed con site_uncommitted deja el cambio pendiente; SITE_REBASED reenvía change.pending con rebased.");
+
+  assert.equal((await decide(toApprove, "approve")).status, 409, "ya aprobado");
+  assert.equal(events("change.approve_failed", toApprove).length, 1, "ya decidido no es approve_failed");
+  title = "Choque";
+  const clash = (await postChange(base, { instruction: "Cambia el título a Choque", ref: "T-11" }, auth)).entry.id;
+  // main toca el mismo archivo que el cambio: no se puede rebasar.
+  fs.writeFileSync(path.join(siteDir, "index.html"), html("Main"));
+  git("add", "-A");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main");
+  const clashed = await decide(clash, "approve");
+  assert.equal(clashed.status, 409);
+  await until(() => events("change.approve_failed", clash).length, "change.approve_failed site_changed");
+  assert.equal(events("change.approve_failed", clash)[0].body.code, "site_changed");
+  assert.equal(events("change.approve_failed", clash)[0].body.ref, "T-11");
+  console.log("✓ site_changed avisa approve_failed; aprobar un cambio ya decidido no.");
 }
 
 main()
