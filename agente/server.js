@@ -2694,21 +2694,28 @@ function runPublish(id) {
 // Publicación en curso ({ id, at }): shutdown la anota como interrumpida.
 let publishing = null;
 
-async function publishSite(id) {
+async function publishSite(id, retry = false) {
   if (!process.env.AGENT_PUBLISH_CMD) return null;
   publishing = { id, at: new Date().toISOString() };
   try {
     // Sin saveState (ver abajo). Si el proceso muere a mitad, queda esto y no el resultado anterior.
     const state = loadState();
-    if (id && state[id]) writeState({ ...state, [id]: { ...state[id], publish: { ok: false, error: "Publicación interrumpida", at: publishing.at } } });
+    // commit: el aviso de arranque dice qué versión quedó sin subir.
+    let commit = "";
+    try { commit = git(SITE_DIR, "rev-parse", "HEAD"); } catch {}
+    if (id && state[id]) writeState({ ...state, [id]: { ...state[id], publish: { ok: false, error: "Publicación interrumpida", at: publishing.at, commit, ...(retry && { retry: true }) } } });
   } catch (error) {
     console.error(`No se pudo anotar el inicio de la publicación de ${id || "main"}: ${error.message}`);
   }
   const publish = await runPublish(id);
   publishing = null;
-  if (!publish.ok) {
+  let ref = null;
+  // ref solo enriquece el aviso: un estado.json ilegible no debe impedir avisar.
+  try { ref = loadState()[id]?.ref ?? null; } catch {}
+  if (publish.ok) notify("publish.ok", { id, ref, commit: publish.commit });
+  else {
     console.error(`No se pudo publicar ${id || "main"} en el hosting: ${publish.error}`);
-    notify("publish.failed", { id, commit: publish.commit, error: brief(publish.error) });
+    notify("publish.failed", { id, ref, commit: publish.commit, error: brief(publish.error) });
   }
   try {
     // Sin saveState: renovaría updatedAt y un reintento sobre un aprobado viejo lo metería en last24h y atrasaría su limpieza.
@@ -2719,6 +2726,22 @@ async function publishSite(id) {
     console.error(`No se pudo anotar la publicación de ${id || "main"}: ${error.message}`);
   }
   return publish;
+}
+
+// Una publicación cortada por un reinicio nunca avisó: change.approved salía después de publishSite. Se avisa una vez al arrancar.
+function notifyInterruptedPublishes() {
+  const state = loadState();
+  const ids = Object.keys(state).filter(id => state[id].status === "approved" && state[id].publish?.error === "Publicación interrumpida" && !state[id].publish.notified);
+  for (const id of ids) {
+    const ref = state[id].ref ?? null;
+    // Un reintento cortado ya tuvo su change.approved al aprobarse: no se repite.
+    if (!state[id].publish.retry) notify("change.approved", { id, ref, published: false });
+    notify("publish.failed", { id, ref, commit: state[id].publish.commit ?? null, error: "Publicación interrumpida", code: "publish_interrupted" });
+    state[id] = { ...state[id], publish: { ...state[id].publish, notified: true } };
+  }
+  // Sin saveState: renovaría updatedAt y atrasaría la limpieza del aprobado.
+  if (ids.length) writeState(state);
+  return ids;
 }
 
 // El reintento se anota en el último aprobado: es el que está en main.
@@ -3281,7 +3304,7 @@ const server = http.createServer(async (req, res) => {
       // Bajo el candado: no sube un main a mitad de una aprobación ni ediciones a mano sin commit.
       const publish = await withLock(async () => {
         if (isGitRoot(SITE_DIR)) assertSiteCommitted();
-        return publishSite(lastApprovedId());
+        return publishSite(lastApprovedId(), true);
       });
       return send(res, publish.ok ? 200 : 502, { success: publish.ok, published: publish.ok, error: publish.error, output: publish.output });
     } catch (error) {
@@ -3446,6 +3469,7 @@ if (require.main === module) {
   try {
     const interrupted = failInterruptedChanges();
     if (interrupted.length) console.log(`Cambios interrumpidos marcados como fallidos: ${interrupted.join(", ")}`);
+    notifyInterruptedPublishes();
     const orphans = cleanOrphanPreviews();
     if (orphans.length) console.log(`Ramas huérfanas eliminadas: ${orphans.join(", ")}`);
   } catch (error) {
@@ -3469,6 +3493,7 @@ module.exports = {
   limitToNamedPages,
   handleChange,
   failInterruptedChanges,
+  notifyInterruptedPublishes,
   collectSiteFiles,
   pruneBackups,
   claimPidFile,

@@ -309,6 +309,53 @@ async function main() {
   assert.equal(expired.instruction, "Cambia el título a Caduca");
   assert.equal(JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"))["caduca-1"].status, "expired");
   console.log("✓ change.expired una sola vez al caducar.");
+
+  console.log("\n--- publish.ok y publicación interrumpida al arrancar ---");
+  process.env.AGENT_PUBLISH_CMD = "true";
+  try {
+    title = "Publicado";
+    const published = (await postChange(base, { instruction: "Cambia el título a Publicado", ref: "T-7" }, auth)).entry.id;
+    assert.equal((await decide(published, "approve")).json.published, true);
+    await until(() => events("publish.ok", published).length, "publish.ok");
+    const ok = events("publish.ok", published)[0].body;
+    assert.equal(ok.ref, "T-7");
+    assert.equal(ok.commit, git("rev-parse", "HEAD"));
+    assert.equal(events("change.approved", published)[0].body.published, true);
+  } finally {
+    delete process.env.AGENT_PUBLISH_CMD;
+  }
+  const cutAt = "2026-01-01T00:00:00.000Z";
+  fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), "cortada-1": {
+    status: "approved", instruction: "x", ref: "T-8", updatedAt: cutAt,
+    publish: { ok: false, error: "Publicación interrumpida", at: cutAt, commit: "abc123" }
+  } }));
+  assert.deepEqual(server.notifyInterruptedPublishes(), ["cortada-1"]);
+  assert.deepEqual(server.notifyInterruptedPublishes(), [], "el segundo arranque no repite");
+  await until(() => events("publish.failed", "cortada-1").length && events("change.approved", "cortada-1").length, "avisos de publicación interrumpida");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(events("change.approved", "cortada-1").length, 1);
+  assert.deepEqual(events("change.approved", "cortada-1")[0].body, { ...events("change.approved", "cortada-1")[0].body, ref: "T-8", published: false });
+  assert.equal(events("publish.failed", "cortada-1").length, 1);
+  const cut = events("publish.failed", "cortada-1")[0].body;
+  assert.equal(cut.code, "publish_interrupted");
+  assert.equal(cut.ref, "T-8");
+  assert.equal(cut.commit, "abc123");
+  assert.equal(cut.error, "Publicación interrumpida");
+  const cutEntry = JSON.parse(fs.readFileSync(stateFile, "utf8"))["cortada-1"];
+  assert.equal(cutEntry.updatedAt, cutAt, "writeState, no saveState");
+  assert.equal(cutEntry.publish.notified, true);
+  console.log("✓ publish.ok con ref y commit; la publicación interrumpida se avisa una sola vez al arrancar.");
+
+  fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), "reintento-1": {
+    status: "approved", instruction: "x", ref: "T-9", updatedAt: cutAt,
+    publish: { ok: false, error: "Publicación interrumpida", at: cutAt, commit: "def456", retry: true }
+  } }));
+  assert.deepEqual(server.notifyInterruptedPublishes(), ["reintento-1"]);
+  await until(() => events("publish.failed", "reintento-1").length, "publish.failed del reintento cortado");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(events("publish.failed", "reintento-1")[0].body.code, "publish_interrupted");
+  assert.equal(events("change.approved", "reintento-1").length, 0, "el reintento no repite change.approved");
+  console.log("✓ Un reintento de publicación cortado avisa publish.failed pero no repite change.approved.");
 }
 
 main()
