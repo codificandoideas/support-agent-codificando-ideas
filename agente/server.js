@@ -3067,12 +3067,12 @@ function startChange(instruction, images, base, ref, rawInstruction, skippedNote
     if (!result.success) logFailure(id, instruction, result.error || result.message || "", took);
     // Antes de saveState para no perder el aviso si estado.json falla; el fetch sale después igual (es asíncrono).
     if (result.status === "pending_approval") {
-      notify("change.pending", { id, ref: ref ?? null, instruction, explanation: result.explanation || "", reviewUrl: result.reviewUrl, previewUrl: result.previewUrl, expiresAt: result.expiresAt });
+      notify("change.pending", { id, ref: ref ?? null, instruction, explanation: result.explanation || "", reviewUrl: result.reviewUrl, previewUrl: result.previewUrl, expiresAt: result.expiresAt, limitations: result.limitations || [], completedTasks: result.completedTasks || [] });
     } else if (!result.success) {
-      notify("change.not_possible", { id, ref: ref ?? null, instruction, message: brief(result.message || result.error), code: result.status || "not_possible" });
+      notify("change.not_possible", { id, ref: ref ?? null, instruction, message: brief(result.message || result.error), code: result.status || "not_possible", limitations: result.limitations || [], completedTasks: result.completedTasks || [] });
     } else {
       // Ya cumplido o modo directo: sin este aviso el integrador nunca sabría que terminó.
-      notify("change.finished", { id, ref: ref ?? null, instruction, status: result.status || (result.direct ? "applied" : "finished"), message: brief(result.message || "") });
+      notify("change.finished", { id, ref: ref ?? null, instruction, status: result.status || (result.direct ? "applied" : "finished"), message: brief(result.message || ""), limitations: result.limitations || [], completedTasks: result.completedTasks || [] });
     }
     saveState(id, { ...(result.status === "pending_approval" ? {} : { status: "finished" }), finishedAt: new Date().toISOString(), result: { ...result, seconds: took, httpStatus: result.success ? 200 : 422 } });
   }, error => {
@@ -3300,6 +3300,9 @@ const server = http.createServer(async (req, res) => {
         explanation: entry.explanation || "",
         modifiedFiles: entry.modifiedFiles || [],
         reason: entry.reason || null,
+        // Lo no hecho también para el cliente (sin contraseña): result solo lo ve el equipo.
+        limitations: entry.result?.limitations || [],
+        completedTasks: entry.result?.completedTasks || [],
         // Lo que antes devolvía POST /api/change (previewUrl, reviewUrl, error...); null mientras está "running".
         result: authorized(req) ? entry.result || null : null,
         expiresAt: status === "pending" ? new Date(Date.parse(entry.updatedAt) + PENDING_TTL_MS).toISOString() : null,

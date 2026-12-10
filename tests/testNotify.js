@@ -591,6 +591,27 @@ async function main() {
       assert.equal(better.status, 202, JSON.stringify(better.json));
       assert.notEqual(better.json.id, vague.json.id, "el mismo ref con un pedido concreto crea otro cambio");
       await until(() => events("change.pending", better.json.id).length, "change.pending del pedido concreto");
+      const pendingBody = events("change.pending", better.json.id)[0].body;
+      assert.deepEqual(pendingBody.limitations, ["agregar secciones no se puede"]);
+      assert.ok(Array.isArray(pendingBody.completedTasks));
+      const betterEntry = await getChange(better.json.id);
+      assert.deepEqual(betterEntry.limitations, pendingBody.limitations);
+      assert.deepEqual(betterEntry.completedTasks, betterEntry.result.completedTasks);
+      assert.deepEqual(betterEntry.result.limitations, pendingBody.limitations, "siguen también en result");
+      const publicEntry = await (await originalFetch(`${base}/api/change/${better.json.id}`)).json();
+      assert.deepEqual(publicEntry.limitations, pendingBody.limitations, "sin contraseña también se ven");
+      assert.equal((await decide(better.json.id, "reject", { reason: "prueba" })).status, 200);
+      console.log("✓ limitations y completedTasks llegan en change.pending y en GET /api/change/:id.");
+
+      // Un PDF falso más una imagen válida: la nota del PDF llega en el webhook change.pending.
+      title = "Adjunto";
+      const validPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16, 7)]).toString("base64");
+      const withPdf = await post({ instruction: "Cambia el título a Adjunto", images: [{ name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n%falso\n").toString("base64") }, { name: "logo.png", base64: validPng }] });
+      assert.equal(withPdf.status, 202, JSON.stringify(withPdf.json));
+      await until(() => events("change.pending", withPdf.json.id).length, "change.pending con PDF saltado");
+      assert.equal(events("change.pending", withPdf.json.id)[0].body.limitations[0], "El adjunto factura.pdf no se usó: solo se aceptan imágenes (PNG, JPG, GIF, WebP, AVIF, ICO o SVG) de hasta 2 MB.");
+      assert.equal((await decide(withPdf.json.id, "reject", { reason: "prueba" })).status, 200);
+      console.log("✓ La nota del PDF saltado llega en el webhook change.pending.");
     } finally {
       global.fetch = beforeTicket;
     }
