@@ -2345,10 +2345,11 @@ let repairAttempts = 0;
 
     // No repetir una restauración que ya se intentó.
     if (restorationAttempted) {
-      throw new Error(
+      // El code (OLLAMA_DOWN, ENOSPC) sobrevive al envoltorio para que change.failed lo lleve.
+      throw Object.assign(new Error(
         `El proceso falló y la restauración no pudo completarse: ${error.message}. ` +
         `Revisa el respaldo en ${backupPath}`
-      );
+      ), { code: error.code });
     }
 
     // Intentar recuperar el sitio si todavía no se había intentado.
@@ -2358,16 +2359,16 @@ let repairAttempts = 0;
     try {
       ({ note = "" } = restoreOriginalFiles(backupPath, originalFiles, siteDir));
     } catch (restoreError) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Error durante el proceso: ${error.message}. ` +
         `También falló la restauración: ${restoreError.message}. ` +
         `Revisa el respaldo en ${backupPath}`
-      );
+      ), { code: error.code });
     }
 
-    throw new Error(
+    throw Object.assign(new Error(
       `${error.message}. Se restauraron los archivos originales.${note}`
-    );
+    ), { code: error.code });
   }
 }
 
@@ -3019,6 +3020,8 @@ function startChange(instruction, images, base, ref) {
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
   saveState(id, { status: "running", instruction, ref });
+  // Para no repetir DISK_FULL si el manejador de error ya lo mandó y luego falla también el saveState final.
+  let diskFullSent = false;
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
   handleChange(instruction, images, id).then(result => {
     if (result.previewPath) {
@@ -3043,9 +3046,15 @@ function startChange(instruction, images, base, ref) {
     if (!error.status) console.error(error);
     const took = seconds();
     logFailure(id, instruction, error.message, took);
-    notify("change.failed", { id, ref: ref ?? null, instruction, error: brief(error.message), code: error.code || "failed" });
+    diskFullSent = error.code === "ENOSPC";
+    // Disco lleno a mitad del cambio (estado, respaldo, vista previa): un code estable en vez del ENOSPC de Node.
+    notify("change.failed", { id, ref: ref ?? null, instruction, error: brief(error.message), code: diskFullSent ? "DISK_FULL" : error.code || "failed" });
     saveState(id, { status: "failed", finishedAt: new Date().toISOString(), result: { success: false, applied: false, error: error.message, seconds: took, httpStatus: error.status || 500 } });
-  }).catch(error => console.error(`No se pudo guardar el resultado del cambio ${id}: ${error.message}`));
+  }).catch(error => {
+    console.error(`No se pudo guardar el resultado del cambio ${id}: ${error.message}`);
+    // shortcut: tras un change.pending/finished/not_possible llega un segundo evento final; el estado quedaría "running" sin él. Guardar el final fuera de estado.json si estorba.
+    if (error.code === "ENOSPC" && !diskFullSent) notify("change.failed", { id, ref: ref ?? null, instruction, error: "Sin espacio en disco.", code: "DISK_FULL" });
+  });
   return id;
 }
 
@@ -3097,6 +3106,9 @@ const STUCK_CHANGE_MS = 20 * 60 * 1000;
 // Uno o dos fallos pueden ser la solicitud; tres seguidos suelen ser el agente o Ollama.
 const MAX_CONSECUTIVE_FAILURES = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// 1 GB por defecto; configurable para máquinas (CI, laptops) con poco /tmp.
+const MIN_FREE_BYTES = Number(process.env.AGENT_MIN_FREE_BYTES) || 1024 ** 3;
 
 // Para un monitor externo: solo /api/tags (nunca gemma) y como mucho ~3 s.
 async function healthReport() {
@@ -3158,9 +3170,17 @@ async function healthReport() {
   try { retired = fs.readdirSync(BACKUP_DIR).filter(name => fs.existsSync(path.join(BACKUP_DIR, name, ".retirados"))).length; } catch { /* sin carpeta de respaldos aún */ }
   const backups = { withRetired: retired };
 
+  // Sin disco, estado.json, respaldos y vistas previas fallan a mitad de un cambio; si statfs no está, se omite el chequeo.
+  let disk;
+  try {
+    const { bavail, bsize } = fs.statfsSync(SITE_DIR);
+    disk = { freeBytes: bavail * bsize };
+    if (disk.freeBytes < MIN_FREE_BYTES) disk.error = "Queda poco espacio en disco";
+  } catch { /* carpeta del sitio ausente: ya lo marca checks.site */ }
+
   const stuck = change.running && change.seconds * 1000 > STUCK_CHANGE_MS;
-  const ok = ollama.ok && site.ok && !change.error && !stuck && last24h.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
-  return { ok, model: MODEL, siteDirectory: SITE_DIR, editOnly: EDIT_ONLY, checks: { ollama, site, change, publish, backups }, last24h };
+  const ok = ollama.ok && site.ok && !change.error && !disk?.error && !stuck && last24h.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
+  return { ok, model: MODEL, siteDirectory: SITE_DIR, editOnly: EDIT_ONLY, checks: { ollama, site, change, publish, backups, ...(disk && { disk }) }, last24h };
 }
 
 // Contraseña del operador: Basic (el navegador la pide sola en el chat) o Bearer (el sistema de tickets).
@@ -3376,7 +3396,8 @@ const server = http.createServer(async (req, res) => {
     // Reenvío del mismo ticket (reintento del integrador): devuelve el cambio vivo o hecho; fallido, caducado o rechazado se repite.
     const state = ref === undefined ? {} : loadState();
     // Un "finished" sin éxito (not_possible) se puede reintentar igual que un failed.
-    const previous = Object.keys(state).find(key => state[key].ref === ref && ["running", "pending", "approved", "finished"].includes(state[key].status) && (state[key].status !== "finished" || state[key].result?.success) && !isExpired(state[key]));
+    // Un "running" sin candado es un cambio cuyo estado final no se pudo guardar: no debe bloquear el ref.
+    const previous = Object.keys(state).find(key => state[key].ref === ref && ["running", "pending", "approved", "finished"].includes(state[key].status) && (state[key].status !== "finished" || state[key].result?.success) && (state[key].status !== "running" || changeInProgress) && !isExpired(state[key]));
     if (previous) return send(res, 200, { id: previous, statusUrl: `/api/change/${previous}`, duplicate: true });
     const id = startChange(data.instruction.trim(), images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });

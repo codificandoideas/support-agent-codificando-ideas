@@ -403,6 +403,112 @@ async function main() {
   assert.equal(events("change.approve_failed", clash)[0].body.code, "site_changed");
   assert.equal(events("change.approve_failed", clash)[0].body.ref, "T-11");
   console.log("✓ site_changed avisa approve_failed; aprobar un cambio ya decidido no.");
+
+  {
+    console.log("\n--- Ollama apagado y disco lleno ---");
+    // Ollama de verdad apagado: un puerto que se abrió y se cerró (ECONNREFUSED real, sin mock de la respuesta).
+    const closedPort = http.createServer();
+    await new Promise(resolve => closedPort.listen(0, "127.0.0.1", resolve));
+    const closedUrl = `http://127.0.0.1:${closedPort.address().port}/api/chat`;
+    await new Promise(resolve => closedPort.close(resolve));
+    let diskFull = false;
+    const beforeDown = global.fetch;
+    global.fetch = (url, options) => {
+      if (!String(url).startsWith("http://127.0.0.1:1/")) return beforeDown(url, options);
+      if (mode === "lleno") diskFull = true;
+      return mode === "apagado" ? originalFetch(closedUrl, options) : beforeDown(url, options);
+    };
+    mode = "apagado";
+    const startedDown = Date.now();
+    const down = (await postChange(base, { instruction: "Cambia el título a Apagado", ref: "T-12" }, auth)).entry.id;
+    await until(() => events("change.failed", down).length, "change.failed OLLAMA_DOWN");
+    assert.equal(events("change.failed", down)[0].body.code, "OLLAMA_DOWN");
+    assert.match(events("change.failed", down)[0].body.error, /no está disponible/);
+    assert.ok(Date.now() - startedDown < 10000, "sin reintentos ni esperas");
+    console.log("✓ Ollama apagado: change.failed con code OLLAMA_DOWN.");
+
+    // El disco se llena con el modelo ya en marcha: falla el saveState "pending" de changeInBranch y también el final.
+    const realWrite = fs.writeFileSync;
+    fs.writeFileSync = (file, ...rest) => {
+      if (diskFull && String(file).endsWith("estado.json.tmp")) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      return realWrite(file, ...rest);
+    };
+    mode = "lleno";
+    title = "Lleno";
+    try {
+      // Sin postChange: el estado queda en running (nunca se guardó el final) y waitChange esperaría para siempre.
+      const full = (await post({ instruction: "Cambia el título a Lleno", ref: "T-13" })).json.id;
+      await until(() => events("change.failed", full).length, "change.failed DISK_FULL");
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const failed = events("change.failed", full);
+      assert.equal(failed.length, 1, "un solo evento final aunque el saveState final también falle");
+      assert.equal(failed[0].body.code, "DISK_FULL");
+      assert.equal(failed[0].body.ref, "T-13");
+      assert.equal(events("change.pending", full).length, 0);
+    } finally {
+      fs.writeFileSync = realWrite;
+      global.fetch = beforeDown;
+      mode = "ok";
+    }
+    // El fallo de Ollama apagado (saveState final sano) tampoco tuvo un segundo change.failed.
+    assert.equal(events("change.failed", down).length, 1);
+    console.log("✓ Disco lleno a mitad del cambio: un solo change.failed con code DISK_FULL.");
+  }
+
+  {
+    console.log("\n--- Disco lleno solo al guardar el final y Ollama caído al verificar ---");
+    // Solo falla el saveState final (el que trae finishedAt): el aviso not_possible ya salió y el estado queda "running".
+    const realWrite = fs.writeFileSync;
+    fs.writeFileSync = (file, content, ...rest) => {
+      if (String(file).endsWith("estado.json.tmp") && Object.values(JSON.parse(content)).some(entry => entry.ref === "T-14" && entry.finishedAt)) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return realWrite(file, content, ...rest);
+    };
+    mode = "nada";
+    let stuck;
+    try {
+      stuck = (await post({ instruction: "Agrega una sección", ref: "T-14" })).json.id;
+      await until(() => events("change.failed", stuck).length, "change.failed DISK_FULL del saveState final");
+    } finally {
+      fs.writeFileSync = realWrite;
+      mode = "ok";
+    }
+    assert.equal(events("change.not_possible", stuck).length, 1);
+    const [{ body: full }] = events("change.failed", stuck);
+    assert.equal(full.code, "DISK_FULL");
+    assert.equal(full.error, "Sin espacio en disco.");
+    assert.equal(full.ref, "T-14");
+    // El "running" atascado no bloquea el ticket: reenviarlo arranca un cambio nuevo.
+    title = "Otra vez";
+    const again = await post({ instruction: "Cambia el título a Otra vez", ref: "T-14" });
+    assert.equal(again.status, 202, JSON.stringify(again.json));
+    assert.notEqual(again.json.id, stuck);
+    await until(() => events("change.pending", again.json.id).length, "change.pending del reenvío");
+    console.log("✓ ENOSPC en el saveState final: change.failed DISK_FULL y el ref queda libre.");
+
+    // Ollama se cae con el cambio ya aplicado (en la verificación): el envoltorio de performChange conserva OLLAMA_DOWN.
+    const closedPort = http.createServer();
+    await new Promise(resolve => closedPort.listen(0, "127.0.0.1", resolve));
+    const closedUrl = `http://127.0.0.1:${closedPort.address().port}/api/chat`;
+    await new Promise(resolve => closedPort.close(resolve));
+    const beforeVerify = global.fetch;
+    global.fetch = (url, options) => {
+      if (String(url).startsWith("http://127.0.0.1:1/") && /verificador/.test(JSON.parse(options.body).messages[0].content)) return originalFetch(closedUrl, options);
+      return beforeVerify(url, options);
+    };
+    title = "Verificando";
+    try {
+      const down = (await post({ instruction: "Cambia el título a Verificando", ref: "T-15" })).json.id;
+      await until(() => events("change.failed", down).length, "change.failed OLLAMA_DOWN al verificar");
+      const [{ body: failed }] = events("change.failed", down);
+      assert.equal(failed.code, "OLLAMA_DOWN");
+      assert.match(failed.error, /Se restauraron los archivos originales/);
+    } finally {
+      global.fetch = beforeVerify;
+    }
+    console.log("✓ Ollama caído al verificar: change.failed conserva OLLAMA_DOWN.");
+  }
 }
 
 main()

@@ -87,6 +87,13 @@ async function chatOllama(messages) {
                 body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: true, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
                 signal: controller.signal,
                 dispatcher: ollamaAgent
+            }).catch(error => {
+                // Ollama apagado o inalcanzable: reintentar no sirve y el integrador necesita un código para reencolar.
+                // shortcut: si cae a mitad de una reparación, performChange lo cuenta como intento fallido (no OLLAMA_DOWN); relanzarlo ahí si pasa seguido.
+                if (["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH"].includes(error.cause?.code) || (error.message === "fetch failed" && error.name !== "AbortError")) {
+                    throw Object.assign(new Error("El modelo no está disponible ahora; reintenta en unos minutos."), { code: "OLLAMA_DOWN" });
+                }
+                throw error;
             });
 
             if (!response.ok) {

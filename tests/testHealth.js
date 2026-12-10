@@ -187,6 +187,12 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     assert.equal(fs.statSync(path.join(previewDir, "historial.jsonl")).mode & 0o777, 0o600);
     console.log("✓ Un cambio fallido deja una línea failed con seconds en historial.jsonl (estado e historial en 0600).");
 
+    // Espacio libre en la carpeta del sitio (statfs).
+    const disk = (await health()).json.checks.disk;
+    assert.equal(typeof disk.freeBytes, "number");
+    assert.equal(disk.error === undefined, disk.freeBytes >= 1024 ** 3);
+    console.log("✓ checks.disk.freeBytes con el espacio libre del sitio.");
+
     console.log("\nRESULTADO: PASS");
   } finally {
     global.fetch = originalFetch;
