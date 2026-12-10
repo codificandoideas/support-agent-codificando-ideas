@@ -1661,6 +1661,14 @@ function limitToNamedPages(changes, originalFiles, instruction, proposal) {
   if (!named.length || /menu|\bnav\b|enlace|boton|header|footer|encabezado del sitio|\bpie\b/.test(normalize(clientRequest(instruction)))) return changes;
   const kept = changes.filter(change => path.extname(change.file).toLowerCase() !== ".html" || named.includes(change.file));
   if (changes.length && !kept.length) throw new Error(`La solicitud solo nombra ${named.join(", ")}: edita ahí y no toques otras páginas.`);
+  // Lo descartado se avisa: antes se perdía sin que el cliente lo supiera. Lo que propagateShared vuelve a copiar sí cambia: no se avisa.
+  const restored = propagateShared(kept, originalFiles, instruction).map(change => change.file);
+  for (const { file } of changes.filter(change => !kept.includes(change) && !restored.includes(change.file))) {
+    const note = `No se cambió ${file}: la solicitud no nombra esa página.`;
+    if (proposal && typeof proposal === "object") {
+      proposal.limitations = [...[].concat(proposal.limitations ?? []).filter(text => text !== note), note];
+    }
+  }
   for (const { file } of kept.filter(change => path.extname(change.file).toLowerCase() === ".css")) {
     const others = pages.filter(page => !named.includes(page) && linkedCss(page, originalFiles[page]).includes(file));
     const note = `El cambio en ${file} también afecta a: ${others.join(", ")}.`;

@@ -170,8 +170,11 @@ function namedPages(instruction, pages) {
     const request = normalize(clientRequest(instruction));
     if (EVERYWHERE.test(request)) return [];
     const htmlPages = pages.filter(file => /\.html?$/i.test(file));
+    // "en contacto" / "en la contacto" solo cuenta si es exactamente una página existente que no es index ("en negrita" no);
+    // no dentro de un texto citado ni en la locución "en contacto con".
+    const others = new Set(htmlPages.map(pageName).filter(name => name !== "index"));
     const names = new Set([
-
+        ...[...request.replace(/["“”«»'][^"“”«»']*["“”«»']/g, " ").matchAll(/(?:^|[\s(])en (?:la |el )?([a-z0-9_-]+)(?![\w/-])(?! con\b)/g)].map(match => match[1]).filter(name => others.has(name)),
         ...[...request.matchAll(/(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)].map(match => match[1])
     ]);
     // "en blog/index.html" es esa ruta; "en index.html" es la de la raíz si existe, y si no cualquier index.html.

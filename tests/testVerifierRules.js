@@ -103,6 +103,15 @@ async function main() {
   for (const text of ["En el menú agrega un enlace a la página de inicio", "Agrega un enlace a la portada en el footer"]) {
     assert.deepEqual(namedPages(text, PAGES), [], text);
   }
+  assert.deepEqual(namedPages("cambia el título de la portada a X y en contacto pon el teléfono 555", ["index.html", "contacto.html", "servicios.html"]), ["index.html", "contacto.html"]);
+  assert.deepEqual(namedPages("Cambia el horario en la contacto", PAGES), ["contacto.html"]);
+  // Un texto citado o "en contacto con" no nombra una página.
+  for (const text of ['Cambia el texto "Ponte en contacto con nosotros" por "Escríbenos"', "Cambia “Especialistas en servicios de limpieza” por “Hola”", "Ponte en contacto con nosotros: cambia el titulo"]) {
+    assert.deepEqual(namedPages(text, ["index.html", "contacto.html", "servicios.html"]), [], text);
+  }
+  for (const text of ["pon el texto en negrita", "Cambia el título en index", "Cambia el título en blog/post.html", "cambia el texto en contactos"]) {
+    assert.deepEqual(namedPages(text, ["index.html", "contacto.html", "blog.html"]), [], text);
+  }
   console.log("✓ namedPages con carpetas y con la portada como destino de enlace");
 
   const CASES = [

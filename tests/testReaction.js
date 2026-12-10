@@ -115,6 +115,21 @@ const mock = http.createServer((req, res) => {
     assert.deepEqual(home.map(change => change.file), ["index.html"]);
     assert.throws(() => prepare("En la portada cambia el h1 por Hola",
       [{ file: "contacto.html", edits: [{ find: "<h1>Contacto</h1>", replace: "<h1>Hola</h1>" }] }]), /La solicitud solo nombra index\.html/);
+    // "en contacto" nombra la página; lo descartado se avisa en limitations, una sola vez.
+    const both = { limitations: ["No se cambió servicios.html: la solicitud no nombra esa página."] };
+    const mixed = prepare("Cambia el título de la portada a Hola y en contacto pon el teléfono 555-0000", ["index.html", "contacto.html", "servicios.html"].map(file =>
+      ({ file, edits: [{ find: /<h1>[\s\S]*?<\/h1>/.exec(files[file])[0], replace: "<h1>Hola</h1>" }] })), both);
+    assert.deepEqual(mixed.map(change => change.file), ["index.html", "contacto.html"]);
+    assert.deepEqual(both.limitations, ["No se cambió servicios.html: la solicitud no nombra esa página."]);
+    const dropped = {};
+    prepare("En la portada cambia el h1 por Hola", ["index.html", "contacto.html"].map(file =>
+      ({ file, edits: [{ find: /<h1>[\s\S]*?<\/h1>/.exec(files[file])[0], replace: "<h1>Hola</h1>" }] })), dropped);
+    assert.deepEqual(dropped.limitations, ["No se cambió contacto.html: la solicitud no nombra esa página."]);
+    // Footer: propagateShared vuelve a copiar el cambio a index.html, así que no se avisa que no cambió.
+    const footer = {};
+    prepare("En contacto cambia el teléfono 555-1234 por 555-9876", ["contacto.html", "index.html"].map(file =>
+      ({ file, edits: [{ find: "555-1234", replace: "555-9876" }] })), footer);
+    assert.equal(footer.limitations, undefined);
     console.log("✓ Solo quedan las páginas nombradas.");
 
     console.log("\n--- Find copiado de otra página ---");
