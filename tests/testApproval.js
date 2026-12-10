@@ -61,6 +61,7 @@ global.fetch = async (url, options) => {
 
 const server = require("../agente/server");
 const { waitChange } = require("./changeResult");
+const { postChange } = require("./changeResult");
 let base;
 
 async function request(what, extra = {}) {
@@ -206,6 +207,32 @@ async function main() {
   assert.equal(branches(), "");
   assert.equal(mainFile("css/styles.css"), css("teal"));
   console.log("✓ Si no se puede guardar el estado, la rama sigue y reaprobar termina bien.");
+
+  console.log("\n--- Adjuntos que no son imagen e imágenes sin usar ---");
+  const pdf = { name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n%falso\n").toString("base64") };
+  const withPdf = await request({ title: "Con PDF" }, { images: [pdf, { name: "logo.png", base64: png.toString("base64") }] });
+  const pdfEntry = (await waitChange(base, withPdf)).entry;
+  assert.equal(pdfEntry.status, "pending");
+  assert.equal(pdfEntry.result.limitations[0], "El adjunto factura.pdf no se usó: solo se aceptan imágenes (PNG, JPG, GIF, WebP, AVIF, ICO o SVG) de hasta 2 MB.");
+  const usedUpload = /assets\/uploads\/[a-f0-9]+\.png/.exec(fs.readFileSync(path.join(previewDir, withPdf, "index.html"), "utf8"))?.[0];
+  assert.ok(usedUpload && fs.existsSync(path.join(previewDir, withPdf, usedUpload)), "la imagen válida se usa y se queda");
+  assert.equal((await decide(withPdf, "reject")).status, 200);
+  next = { title: "Teléfono" };
+  const phone = await postChange(base, { instruction: "cambia el teléfono a 555-1234", images: [pdf] });
+  assert.equal(phone.status, 200, JSON.stringify(phone.body));
+  assert.match(phone.body.limitations[0], /^El adjunto factura\.pdf no se usó/);
+  assert.equal((await decide(phone.entry.id, "reject")).status, 200);
+  const logoOnlyPdf = await postChange(base, { instruction: "cambia el logo por esta imagen", images: [pdf] });
+  assert.equal(logoOnlyPdf.status, 400);
+  assert.equal(logoOnlyPdf.body.error, "Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG.");
+  console.log("✓ Un PDF se salta con una nota en limitations; si era la única imagen de un pedido de imagen, el 400 de siempre.");
+
+  const unusedImage = await request({ color: "orange" }, { images: [{ name: "foto.png", base64: png.toString("base64") }] });
+  // main ya trae la imagen aprobada en la primera prueba: la rama no debe sumar ninguna.
+  assert.equal(git("ls-tree", "-r", "--name-only", `cambio/${unusedImage}`, "--", "assets/uploads"), git("ls-tree", "-r", "--name-only", "main", "--", "assets/uploads"), "la imagen sin usar no entra a la rama");
+  assert.deepEqual(fs.readdirSync(path.join(previewDir, unusedImage, "assets", "uploads")), [path.basename(uploaded)]);
+  assert.equal((await decide(unusedImage, "reject")).status, 200);
+  console.log("✓ Una imagen subida que el plan no usa no queda en la rama de la vista previa.");
 }
 
 main()

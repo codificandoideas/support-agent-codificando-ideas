@@ -25,4 +25,7 @@ function pick(request) {
   return CONCEPTS.filter(([, pattern]) => pattern.test(text)).map(([, , help]) => help).join("\n");
 }
 
-module.exports = { pick };
+// El mismo criterio de "habla de una imagen" que IMAGEN, para decidir si un adjunto que no es imagen era el pedido.
+const mentionsImage = request => CONCEPTS.find(([name]) => name === "IMAGEN")[1].test(normalize(request || ""));
+
+module.exports = { pick, mentionsImage };

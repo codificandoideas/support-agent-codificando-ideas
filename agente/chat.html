@@ -97,8 +97,11 @@
         ? `La vista previa caduca el ${new Date(result.expiresAt).toLocaleString("es", { dateStyle: "long", timeStyle: "short" })}.`
         : "";
       // Fuera de alcance (sección nueva, botones, rediseño): no es un error, lo atiende el equipo.
-      const limits = !result.applied && result.limitations?.length
-        ? `El agente solo cambia textos, imágenes, enlaces y colores. Esto lo revisará el equipo:\n• ${result.limitations.join("\n• ")}`
+      // Las notas de adjuntos saltados se muestran siempre y no tapan el error real.
+      const skipped = (result.limitations || []).filter(note => note.startsWith("El adjunto "));
+      const others = (result.limitations || []).filter(note => !note.startsWith("El adjunto "));
+      const limits = !result.applied && others.length
+        ? `El agente solo cambia textos, imágenes, enlaces y colores. Esto lo revisará el equipo:\n• ${others.join("\n• ")}`
         : "";
       const direct = result.applied && result.direct ? "Cambio publicado directamente, sin aprobación." : "";
       // JSON crudo o un stack (p. ej. "Ollama respondió 500: {...}") no se muestran: el detalle queda en la consola.
@@ -106,7 +109,7 @@
       if (raw && /\{\s*"|\n\s*at /.test(raw)) console.error(raw);
       const error = raw && /\{\s*"|\n\s*at /.test(raw) ? "Ocurrió un error interno del agente. Intenta de nuevo; si sigue pasando, revisa el registro del servidor." : raw;
       const example = result.status === "needs_details" && result.example ? `Por ejemplo: ${result.example}` : "";
-      const text = [direct, limits || error, example, result.explanation, pages, expires].filter(Boolean).join("\n");
+      const text = [direct, limits || error, ...skipped, example, result.explanation, pages, expires].filter(Boolean).join("\n");
       const kind = result.success ? "agente" : limits ? "aviso" : "error";
       say(kind, text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
       if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }

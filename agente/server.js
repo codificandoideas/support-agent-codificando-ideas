@@ -6,7 +6,7 @@ const { execFileSync, spawn } = require("node:child_process");
 const { domainToUnicode } = require("node:url");
 
 const { inspectSite } = require("./browser");
-const { pick } = require("./concepts");
+const { pick, mentionsImage } = require("./concepts");
 const { cleanTicket, isEnglish, vagueRequest } = require("./ticket");
 const {
   verifyChange,
@@ -1923,8 +1923,8 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   });
 
   // Las imágenes subidas solo se conservan si el cambio queda aplicado.
-  const removeUploads = () => {
-    for (const upload of uploadedImages) fs.rmSync(path.join(siteDir, upload), { force: true });
+  const removeUploads = (uploads = uploadedImages) => {
+    for (const upload of uploads) fs.rmSync(path.join(siteDir, upload), { force: true });
     // Las carpetas solo se borran si quedaron vacías (rmdir falla si no).
     for (const dir of ["assets/uploads", "assets"]) try { fs.rmdirSync(path.join(siteDir, dir)); } catch {}
   };
@@ -1936,6 +1936,12 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   try {
     const result = await runChange(instruction, siteDir, uploadedImages);
     if (!result.applied) removeUploads();
+    else {
+      // Una imagen subida que el plan no usó no debe quedar en el sitio (ni en la rama de la vista previa).
+      const siteText = collectSiteFiles(siteDir).map(file => fs.readFileSync(path.join(siteDir, file), "latin1")).join("\n");
+      const unused = uploadedImages.filter(upload => !siteText.includes(path.posix.basename(upload)));
+      if (unused.length) removeUploads(unused);
+    }
     return result;
   } catch (error) {
     removeUploads();
@@ -2935,7 +2941,7 @@ function parseImage(image) {
 
   const buffer = Buffer.from(image.base64, "base64");
   if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) {
-    throw httpError(400, `Cada imagen debe pesar menos de ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+    throw Object.assign(httpError(400, `Cada imagen debe pesar menos de ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`), { skippable: true });
   }
 
   const head = buffer.subarray(0, 12);
@@ -2960,19 +2966,44 @@ function parseImage(image) {
     ext = "svg";
   }
 
-  if (!ext) throw httpError(400, "Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG.");
-  // El nombre original solo orienta al agente ("logo.png"): se limpia para que no altere el prompt.
-  const name = typeof image.name === "string" ? image.name.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 60) : "";
-  return { buffer, ext, name, size: imageSize(buffer, ext) };
+  if (!ext) throw Object.assign(httpError(400, "Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG."), { skippable: true });
+  return { buffer, ext, name: attachmentName(image), size: imageSize(buffer, ext) };
 }
+
+// El nombre original solo orienta al agente ("logo.png"): se limpia para que no altere el prompt.
+const attachmentName = image => typeof image?.name === "string" ? image.name.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 60) : "";
 
 // Acepta "images": [...] (hasta MAX_IMAGES) o la forma antigua "image": {...}.
 function parseImages(data) {
+  return imageList(data).map(parseImage);
+}
+
+function imageList(data) {
   const list = data.images ?? (data.image == null ? [] : [data.image]);
   if (!Array.isArray(list) || list.length > MAX_IMAGES) {
     throw httpError(400, `Envía hasta ${MAX_IMAGES} imágenes en "images".`);
   }
-  return list.map(parseImage);
+  return list;
+}
+
+// Un correo trae el PDF o el Word junto a la foto: lo que no es imagen (o pesa de más) se salta con una nota en vez de
+// rechazar el pedido; solo si no quedó ninguna y el pedido habla de una imagen sigue el 400 de siempre.
+function parseAttachments(data, instruction) {
+  const images = [];
+  const skipped = [];
+  let firstError = null;
+  imageList(data).forEach((image, i) => {
+    try {
+      images.push(parseImage(image));
+    } catch (error) {
+      // Sin nombre no es un adjunto de correo sino "la imagen" que manda la integración: sigue el 400 de siempre (testBranchPreview).
+      if (!error.skippable || typeof image?.name !== "string") throw error;
+      firstError ??= error;
+      skipped.push(`El adjunto ${attachmentName(image) || i + 1} no se usó: solo se aceptan imágenes (PNG, JPG, GIF, WebP, AVIF, ICO o SVG) de hasta 2 MB.`);
+    }
+  });
+  if (!images.length && firstError && mentionsImage(instruction)) throw firstError;
+  return { images, skipped };
 }
 
 
@@ -3010,7 +3041,7 @@ function handleChange(instruction, images = [], id = undefined) {
 // Lo que puede fallar antes de empezar falla aquí (mismo código de siempre); el resto corre en segundo plano y su
 // resultado (lo que antes devolvía POST, con httpStatus) queda en estado.json para GET /api/change/<id>.
 // Un proxy o túnel corta a los 60-100 s y el flujo tarda minutos.
-function startChange(instruction, images, base, ref, rawInstruction) {
+function startChange(instruction, images, base, ref, rawInstruction, skippedNotes = []) {
   if (changeInProgress) {
     throw Object.assign(new Error("Ya hay un cambio en curso."), { code: "CHANGE_IN_PROGRESS" });
   }
@@ -3025,6 +3056,7 @@ function startChange(instruction, images, base, ref, rawInstruction) {
   let diskFullSent = false;
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
   handleChange(instruction, images, id).then(result => {
+    if (skippedNotes.length) result.limitations = [...skippedNotes, ...(result.limitations || [])];
     if (result.previewPath) {
       result.previewUrl = `${base}${result.previewPath}`;
       result.reviewUrl = `${base}${result.reviewPath}`;
@@ -3399,7 +3431,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: "ref debe ser texto de hasta 200 caracteres." });
     }
 
-    const images = parseImages(data);
+    const { images, skipped } = parseAttachments(data, instruction);
     // Reenvío del mismo ticket (reintento del integrador): devuelve el cambio vivo o hecho; fallido, caducado o rechazado se repite.
     const state = ref === undefined ? {} : loadState();
     // Un "finished" sin éxito (not_possible) se puede reintentar igual que un failed.
@@ -3418,7 +3450,7 @@ const server = http.createServer(async (req, res) => {
       else notify("change.not_possible", { id, ref: ref ?? null, instruction, message, code: "not_spanish" });
       return send(res, 202, { id, statusUrl: `/api/change/${id}` });
     }
-    const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction);
+    const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction, skipped);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });
   } catch (error) {
     if (error.code === "CHANGE_IN_PROGRESS") {
@@ -3559,6 +3591,7 @@ module.exports = {
   cleanOrphanPreviews,
   parseImage,
   parseImages,
+  parseAttachments,
   completeTruncatedCss,
   validateChanges,
   fixUploadPaths,
