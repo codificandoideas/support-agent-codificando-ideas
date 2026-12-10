@@ -260,6 +260,39 @@ const edit = (file, from, to) => {
     assert.match(prompts.current[0], /"servicios\.html":\{"snapshot"/, "la página nombrada va completa");
     console.log("✓ Un fallo de blog/post.html no bloquea un pedido sobre servicios.html.");
 
+    console.log("\n--- Plan sin cambios (find == replace) con el texto pedido ausente ---");
+    const OLD_TITLE = "<title>Servicios | Mi Empresa</title>";
+    const NEW_TITLE = "<title>Servicios | Mi Empresa Monterrey</title>";
+    const sameEdit = title => [{ file: "servicios.html", edits: [{ find: title, replace: title }] }];
+    const quotedRequest = 'Cambia el título de la pestaña de la página de servicios a "Servicios | Mi Empresa Monterrey"';
+    resetSite();
+    scenario = { plan: sameEdit(OLD_TITLE), repair: [{ file: "servicios.html", edits: [{ find: OLD_TITLE, replace: NEW_TITLE }] }] };
+    result = await handleChange(quotedRequest);
+    assert.equal(result.applied, true, JSON.stringify(result));
+    assert.ok(read("servicios.html").includes(NEW_TITLE));
+    assert.equal(prompts.current.length, 0, "no se pregunta si ya está cumplido");
+    assert.match(prompts.repair[0], /el texto pedido \\?"Servicios \| Mi Empresa Monterrey\\?" no está en el sitio/);
+    console.log("✓ El texto entre comillas que no está en el sitio va a reparación, no a 'ya cumplido'.");
+
+    // Ya puesto (también con entidades, espacios distintos o partido por etiquetas): ya cumplido, igual que antes.
+    for (const [title, request] of [[NEW_TITLE, quotedRequest], ["<title>Servicios &#124; Mi Empresa\n      Monterrey</title>", quotedRequest],
+      ["<title>Dise&ntilde;o &amp; Web</title>", "Cambia el título de servicios a “Diseño & Web”"],
+      ["<title>Servicios</title><b>Hola <strong>mundo</strong></b>", "Que servicios diga «Hola mundo»"]]) {
+      resetSite();
+      fs.writeFileSync(path.join(siteDir, "servicios.html"), original["servicios.html"].replace(OLD_TITLE, title));
+      scenario = { plan: sameEdit(title) };
+      result = await handleChange(request);
+      assert.equal(result.status, "already_satisfied", `${title}: ${JSON.stringify(result)}`);
+      assert.equal(prompts.repair.length, 0);
+    }
+    // Sin comillas: decide el modelo, igual que antes.
+    resetSite();
+    scenario = { plan: sameEdit(OLD_TITLE) };
+    result = await handleChange("Cambia el título de la pestaña de la página de servicios a Servicios | Mi Empresa Monterrey");
+    assert.equal(result.status, "already_satisfied", JSON.stringify(result));
+    assert.equal(prompts.repair.length, 0);
+    console.log("✓ Con el título ya puesto o sin comillas, sigue saliendo 'ya cumplido'.");
+
     console.log("\n--- Sitio grande: selección de contexto ---");
     resetSite();
     fs.mkdirSync(path.join(siteDir, "pages"));

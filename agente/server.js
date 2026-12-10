@@ -2044,7 +2044,19 @@ async function runChange(instruction, siteDir, uploadedImages) {
     review = { approved: false, issues: [error.message], review: "El plan del agente no tiene una forma válida." };
   }
 
-  
+  // Un plan sin cambios (gemma a veces propone find == replace) no está "ya cumplido" si el texto pedido no está en el sitio:
+  // el modelo verificador lo daba por bueno. Se repara como cualquier otro problema.
+  // shortcut: solo usa el último texto entre comillas ("…", “…” o «…»); un pedido sin comillas sigue dependiendo del modelo.
+  if (!review && changes.length === 0) {
+    const squash = text => decodeNumeric(text).replace(/&([a-z]+);/gi, (raw, name) => entity(name) ?? raw).replace(/\s+/g, " ").trim();
+    const quoted = [...clientRequest(instruction).matchAll(/"([^"]+)"|“([^”]+)”|«([^»]+)»/g)].at(-1);
+    const wanted = quoted && squash(quoted.slice(1).find(Boolean));
+    // En el HTML tal cual (title, alt) o sin etiquetas: "Hola <strong>mundo</strong>" ya dice "Hola mundo".
+    if (wanted && !Object.values(originalFiles).some(content => [content, htmlText(content)].some(text => squash(text).includes(wanted)))) {
+      review = { approved: false, issues: [`El plan no cambia nada y el texto pedido "${wanted}" no está en el sitio: haz el cambio para que aparezca exactamente.`], review: "Plan sin cambios." };
+    }
+  }
+
 if (!review && changes.length === 0) {
   // Comprobar si el sitio ya cumple la solicitud.
   const currentVerification = await verifyCurrentState(
