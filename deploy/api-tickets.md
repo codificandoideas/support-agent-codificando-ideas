@@ -22,20 +22,36 @@ Cuerpo JSON:
 
 | Campo | Obligatorio | Regla |
 |---|---|---|
-| `instruction` | sí | texto no vacío de hasta 3000 caracteres |
+| `instruction` | sí | texto no vacío de hasta 10000 caracteres crudos y 3000 ya limpio (ver abajo) |
 | `images` | no | lista de hasta 6 imágenes `{ "base64": "...", "name": "logo.png" }` (forma antigua: `image: {...}`) |
 | `ref` | no | id del ticket: texto de 1 a 200 caracteres sin caracteres de control |
+
+Limpieza del ticket: el pedido puede llegar tal cual del correo. Antes de usarlo se quitan las líneas citadas
+(`> ...`), todo desde el hilo anterior (`El ... escribió:`, `On ... wrote:`, `-----Original Message-----`,
+`----- Mensaje original -----` o un par `De:`/`From:` + `Enviado:`/`Sent:`/`Fecha:`/`Date:`), desde una línea de
+firma `--`, desde una línea que sea solo una despedida (`Saludos`, `Un saludo`, `Atte.`, `Atentamente`,
+`Cordialmente`, `Gracias`, `Muchas gracias`, `Enviado desde mi ...`, con el nombre detrás) y la primera línea si es
+solo un saludo (`Hola Ana,`, `Buenos días`, `Estimados:`). Si se quitó algo, el estado guarda el texto original en
+`rawInstruction`; `instruction` (en el estado y en los avisos) es siempre el pedido limpio. Más de 10000
+caracteres crudos, o más de 3000 ya limpio, da el mismo `400` de instrucción.
 
 Imágenes: `base64` puro (sin el prefijo `data:...;base64,`), hasta 2 MB (2 097 152 bytes) cada una ya
 decodificada. El tipo sale de los primeros bytes, no del nombre: PNG, JPG, GIF, WEBP, AVIF, ICO o SVG (un SVG
 con scripts, eventos, enlaces externos o con otro encoding que UTF-8 se rechaza). `name` solo orienta al modelo.
 La solicitud entera puede pesar hasta 16 790 418 bytes.
+Adjuntos de correo: un adjunto **con `name`** que no es imagen (PDF, Word...) o pesa más de 2 MB no rechaza el
+pedido: se salta y su nota (`El adjunto <nombre> no se usó: ...`) va al inicio de `limitations`. Solo si se
+saltaron todos y el pedido habla de una imagen ("cambia el logo por esta imagen") sale el `400` de siempre. Sin
+`name`, o con los demás errores de imagen, el `400` es el de siempre. Una imagen subida que el cambio no usó no
+queda en el sitio.
 
 Respuestas:
 
 - `202 { "id", "statusUrl" }`: aceptado; el cambio corre en segundo plano (2-5 min en CPU).
 - `200 { "id", "statusUrl", "duplicate": true }`: ya hay un cambio con ese `ref` pendiente, aprobado o
-  terminado con éxito (y sin caducar). Un `ref` cuyo cambio falló, no se pudo, fue rechazado o caducó crea uno nuevo.
+  terminado con éxito (y sin caducar). Un `ref` cuyo cambio falló, no se pudo (incluidos `not_spanish` y
+  `needs_details`), fue rechazado o caducó crea uno nuevo. Los cambios decididos se borran a los 30 días: después,
+  el mismo `ref` también crea uno nuevo.
 - `400 { "error" }` (las de imágenes traen además `success: false, applied: false`) con uno de estos mensajes:
   - `El cuerpo debe ser JSON válido.`
   - `Envía una instrucción de texto de hasta 3000 caracteres.`
@@ -56,8 +72,10 @@ Respuestas:
 
 ## GET /api/change/<id>
 
-`200` con `{ id, status, instruction, ref, explanation, modifiedFiles, reason, result, expiresAt, diff }`, o
-`404 { "error": "Cambio no encontrado." }`. Los cambios decididos se borran a los 30 días.
+`200` con `{ id, status, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, diff }`, o
+`404 { "error": "Cambio no encontrado." }`. Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
+`limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
+no hay; van sin token. `rawInstruction` (solo si se limpió el ticket) está en el estado, no en esta respuesta.
 
 `status`:
 
@@ -80,6 +98,9 @@ Respuestas:
 - `not_satisfied`: el modelo no logró hacer lo pedido.
 - `model_loop`: el modelo se repitió sin avanzar.
 - `not_utf8`: el archivo a cambiar no está en UTF-8.
+- `not_spanish`: el pedido está en inglés; `message` pide escribirlo en español. No se intentó nada.
+- `needs_details`: el pedido es vago ("mejora la portada") y no trae ningún dato concreto; `message` pide detalles
+  y `example` muestra un pedido bueno. No se intentó nada.
 - sin `status`: otro "no se pudo" (revisión o verificación rechazada, plan inválido...) o un fallo técnico.
 - En el aviso `change.finished` un éxito sin `status` llega como `applied` (modo directo).
 
@@ -100,10 +121,11 @@ frase, sin rutas del servidor; el detalle está en `GET /api/change/<id>`.
 
 | event | Campos | Cuándo |
 |---|---|---|
-| `change.pending` | `instruction`, `explanation`, `reviewUrl`, `previewUrl`, `expiresAt` | la vista previa está lista: manda `reviewUrl` al cliente |
-| `change.pending` + `rebased: true` | los mismos | al aprobar, main había avanzado: la vista previa se rehízo sobre el sitio actual, el plazo se renovó y el cliente debe volver a revisarla y aceptar |
-| `change.finished` | `instruction`, `status` (`already_satisfied`, `applied`...), `message` | terminó con éxito sin vista previa |
-| `change.not_possible` | `instruction`, `message`, `code` (`result.status` o `not_possible`) | el agente no pudo hacer el cambio |
+| `change.pending` | `instruction`, `explanation`, `reviewUrl`, `previewUrl`, `expiresAt`, `limitations`, `completedTasks` | la vista previa está lista: manda `reviewUrl` al cliente |
+| `change.pending` + `rebased: true` | los mismos salvo `limitations` y `completedTasks` | al aprobar, main había avanzado: la vista previa se rehízo sobre el sitio actual, el plazo se renovó (si no se pudo guardar, `expiresAt` es el plazo anterior) y el cliente debe volver a revisarla y aceptar |
+| `change.finished` | `instruction`, `status` (`already_satisfied`, `applied`...), `message`, `limitations`, `completedTasks` | terminó con éxito sin vista previa |
+| `change.not_possible` | `instruction`, `message`, `code` (`result.status` o `not_possible`), `limitations`, `completedTasks` (estos dos no van con `not_spanish`) | el agente no pudo hacer el cambio, o el pedido llegó en inglés (`code: "not_spanish"`) |
+| `change.needs_details` | `instruction`, `message`, `example` | el pedido es vago: pide al cliente detalles (`example` es un pedido bueno) |
 | `change.failed` | `instruction`, `error`, `code` | error técnico (para el operador) |
 | `change.expired` | `instruction` | la vista previa caducó sin decisión |
 | `change.approved` | `published` (`true`, `false`, o `null` sin `AGENT_PUBLISH_CMD`) | aprobado; sale **después** de intentar publicar |
@@ -126,13 +148,16 @@ Códigos:
 | `OLLAMA_DOWN` | `change.failed` | el modelo no responde; reencola y reintenta en unos minutos |
 | `DISK_FULL` | `change.failed` | el servidor se quedó sin disco; si fue al guardar el resultado llega después de su `change.pending`, `change.finished` o `change.not_possible` y manda sobre ellos (el estado se queda en `running`: pídelo de nuevo) |
 | `interrupted` | `change.failed` | el agente se reinició a mitad del cambio; pídelo de nuevo |
-| `failed` | `change.failed` | cualquier otro error técnico (también puede llegar otro `code` de sistema) |
-| `not_possible`, `not_satisfied`, `model_loop`, `not_utf8` | `change.not_possible` | por qué no se pudo |
+| `failed` | `change.failed` | cualquier otro error técnico |
+| `not_possible`, `not_satisfied`, `model_loop`, `not_utf8`, `not_spanish` | `change.not_possible` | por qué no se pudo |
 | `site_uncommitted` | `change.approve_failed` | el repo del sitio tiene cambios sin commit |
 | `detached_head` | `change.approve_failed` | el repo del sitio no está en una rama |
 | `site_changed` | `change.approve_failed` | main tocó los mismos archivos: rechazarlo y pedirlo de nuevo |
 | `git_error` | `change.approve_failed` | git falló al aprobar |
 | `publish_interrupted` | `publish.failed` | un reinicio cortó la subida al hosting |
+
+`code` en `change.failed` puede traer otros valores además de los listados: códigos de error del sistema
+(p. ej. `ENOENT`, `EACCES`). Trátalos como `failed`.
 
 ### Firma, reintento y duplicados
 

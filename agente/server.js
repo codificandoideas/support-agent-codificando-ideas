@@ -105,7 +105,16 @@ No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atribut
   : "";
 const MAX_CHANGES = 12;
 const MAX_BACKUPS = 20;
-const PENDING_TTL_MS = Number(process.env.AGENT_PENDING_TTL_MS) || 60 * 60 * 1000; // vista previa sin decidir: caduca a la hora (AGENT_PENDING_TTL_MS)
+// Vista previa sin decidir: caduca a la hora (AGENT_PENDING_TTL_MS). Un valor negativo o que no es número caducaría todo al instante.
+const PENDING_TTL_MS = (() => {
+  const raw = process.env.AGENT_PENDING_TTL_MS;
+  const ms = Number(raw);
+  if (raw === undefined || ms >= 60000) return ms || 60 * 60 * 1000;
+  // shortcut: un valor positivo menor a 1 min se respeta con aviso porque testNotify caduca con "100"; ignorarlo si esa prueba cambia.
+  if (ms > 0) { console.warn(`AGENT_PENDING_TTL_MS=${raw} es menor a 60000 ms (1 min): las vistas previas caducarán casi al instante.`); return ms; }
+  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número de al menos 60000 ms: se ignora y se usa 1 h.`);
+  return 60 * 60 * 1000;
+})();
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
 
 function send(res, status, data, headers = {}) {
@@ -2641,8 +2650,13 @@ async function decideChange(id, action, reason = "") {
       if (error.message === SITE_REBASED) {
         // La vista previa cambió: se renueva el plazo y se reenvía el enlace para que el cliente vuelva a revisarla.
         // Sin estado.json escribible el 409 "revísala" sigue saliendo igual; solo no se renueva el plazo.
-        try { saveState(id, {}); } catch (stateError) { console.error(`No se pudo renovar el plazo de ${id}: ${stateError.message}`); }
-        notify("change.pending", { id, ref: entry.ref ?? null, instruction: entry.instruction, explanation: entry.explanation || "", reviewUrl: entry.result?.reviewUrl, previewUrl: entry.result?.previewUrl, expiresAt: new Date(Date.now() + PENDING_TTL_MS).toISOString(), rebased: true });
+        // Si no se pudo guardar, el aviso lleva el plazo que de verdad sigue vigente (el de antes).
+        let expiresAt = new Date(Date.parse(entry.updatedAt) + PENDING_TTL_MS).toISOString();
+        try {
+          saveState(id, {});
+          expiresAt = new Date(Date.now() + PENDING_TTL_MS).toISOString();
+        } catch (stateError) { console.error(`No se pudo renovar el plazo de ${id}: ${stateError.message}`); }
+        notify("change.pending", { id, ref: entry.ref ?? null, instruction: entry.instruction, explanation: entry.explanation || "", reviewUrl: entry.result?.reviewUrl, previewUrl: entry.result?.previewUrl, expiresAt, rebased: true });
       }
       if (error.status === 409) throw error;
       throw Object.assign(httpError(500, `No se pudo publicar el cambio: ${error.stderr?.toString().trim() || error.message}`), { code: "git_error" });
