@@ -7,6 +7,7 @@ const { domainToUnicode } = require("node:url");
 
 const { inspectSite } = require("./browser");
 const { pick } = require("./concepts");
+const { cleanTicket, isEnglish, vagueRequest } = require("./ticket");
 const {
   verifyChange,
   verifyCurrentState,
@@ -3009,7 +3010,7 @@ function handleChange(instruction, images = [], id = undefined) {
 // Lo que puede fallar antes de empezar falla aquí (mismo código de siempre); el resto corre en segundo plano y su
 // resultado (lo que antes devolvía POST, con httpStatus) queda en estado.json para GET /api/change/<id>.
 // Un proxy o túnel corta a los 60-100 s y el flujo tarda minutos.
-function startChange(instruction, images, base, ref) {
+function startChange(instruction, images, base, ref, rawInstruction) {
   if (changeInProgress) {
     throw Object.assign(new Error("Ya hay un cambio en curso."), { code: "CHANGE_IN_PROGRESS" });
   }
@@ -3019,7 +3020,7 @@ function startChange(instruction, images, base, ref) {
   const id = newChangeId();
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
-  saveState(id, { status: "running", instruction, ref });
+  saveState(id, { status: "running", instruction, ref, ...(rawInstruction ? { rawInstruction } : {}) });
   // Para no repetir DISK_FULL si el manejador de error ya lo mandó y luego falla también el saveState final.
   let diskFullSent = false;
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
@@ -3379,13 +3380,19 @@ const server = http.createServer(async (req, res) => {
     } catch {
       return send(res, 400, { error: "El cuerpo debe ser JSON válido." });
     }
+    const badInstruction = { error: "Envía una instrucción de texto de hasta 3000 caracteres." };
+    // Tope crudo más alto: un correo trae saludo, firma e hilo citado; los 3000 se aplican al pedido ya limpio.
     if (
       typeof data?.instruction !== "string" ||
       !data.instruction.trim() ||
-      data.instruction.length > 3000
+      data.instruction.length > 10000
     ) {
-      return send(res, 400, { error: "Envía una instrucción de texto de hasta 3000 caracteres." });
+      return send(res, 400, badInstruction);
     }
+    const ticket = cleanTicket(data.instruction);
+    const instruction = ticket.text.trim();
+    if (instruction.length > 3000) return send(res, 400, badInstruction);
+    const rawInstruction = ticket.cleaned ? data.instruction : undefined;
 
     const ref = data.ref;
     if (ref !== undefined && (typeof ref !== "string" || !ref || ref.length > 200 || /[\u0000-\u001f\u007f]/.test(ref))) {
@@ -3399,7 +3406,19 @@ const server = http.createServer(async (req, res) => {
     // Un "running" sin candado es un cambio cuyo estado final no se pudo guardar: no debe bloquear el ref.
     const previous = Object.keys(state).find(key => state[key].ref === ref && ["running", "pending", "approved", "finished"].includes(state[key].status) && (state[key].status !== "finished" || state[key].result?.success) && (state[key].status !== "running" || changeInProgress) && !isExpired(state[key]));
     if (previous) return send(res, 200, { id: previous, statusUrl: `/api/change/${previous}`, duplicate: true });
-    const id = startChange(data.instruction.trim(), images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref);
+    // Se responde sin tomar el candado ni anotar fallo (no cuenta en health); como "finished" sin éxito, el mismo ref se puede reenviar.
+    const english = isEnglish(instruction);
+    const vague = english ? null : vagueRequest(instruction, images.length > 0);
+    if (english || vague) {
+      const id = newChangeId();
+      const message = vague ? vague.message : "Escribe el pedido en español, por favor.";
+      const status = vague ? "needs_details" : "not_spanish";
+      saveState(id, { status: "finished", instruction, ref, ...(rawInstruction ? { rawInstruction } : {}), finishedAt: new Date().toISOString(), result: { success: false, applied: false, status, message, ...(vague ? { example: vague.example } : {}), httpStatus: 422 } });
+      if (vague) notify("change.needs_details", { id, ref: ref ?? null, instruction, message, example: vague.example });
+      else notify("change.not_possible", { id, ref: ref ?? null, instruction, message, code: "not_spanish" });
+      return send(res, 202, { id, statusUrl: `/api/change/${id}` });
+    }
+    const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });
   } catch (error) {
     if (error.code === "CHANGE_IN_PROGRESS") {

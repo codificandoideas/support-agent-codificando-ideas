@@ -509,6 +509,93 @@ async function main() {
     }
     console.log("✓ Ollama caído al verificar: change.failed conserva OLLAMA_DOWN.");
   }
+
+  {
+    console.log("\n--- Tickets de correo: limpieza, inglés y pedido vago ---");
+    const post = async body => {
+      const response = await originalFetch(`${base}/api/change`, { method: "POST", headers: { "Content-Type": "application/json", ...auth }, body: JSON.stringify(body) });
+      return { status: response.status, json: await response.json() };
+    };
+    const stateFile = path.join(previewDir, "estado.json");
+    const quote = "El lun, 1 dic 2025 a las 10:00, X escribió:\n";
+    const email = `Hola Ana,\n\nCambia el título a Correo\n\nSaludos,\nJuan Pérez\n\n${quote}> Cambia el título a Viejo\n> Gracias`;
+    title = "Correo";
+    const mail = (await postChange(base, { instruction: email, ref: "T-20" }, auth)).entry;
+    assert.equal(mail.status, "pending");
+    assert.equal(mail.instruction, "Cambia el título a Correo");
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"))[mail.id];
+    assert.equal(saved.instruction, "Cambia el título a Correo");
+    assert.equal(saved.rawInstruction, email);
+    await until(() => events("change.pending", mail.id).length, "change.pending del correo");
+    assert.equal(events("change.pending", mail.id)[0].body.instruction, "Cambia el título a Correo");
+    assert.equal((await decide(mail.id, "reject", { reason: "prueba" })).status, 200);
+    console.log("✓ Correo completo: el estado guarda rawInstruction y el pedido limpio; el aviso lleva el limpio.");
+
+    title = "Hilo";
+    const thread = len => `Cambia el título a Hilo\n\n${quote}${"> texto citado del hilo anterior\n".repeat(400)}`.slice(0, len);
+    const longThread = await postChange(base, { instruction: thread(5000) }, auth);
+    assert.equal(longThread.status, 200, JSON.stringify(longThread.body));
+    assert.equal(longThread.entry.instruction, "Cambia el título a Hilo");
+    assert.equal((await decide(longThread.entry.id, "reject", { reason: "prueba" })).status, 200);
+    const tooLong = await post({ instruction: thread(11000) });
+    assert.equal(thread(11000).length, 11000);
+    assert.equal(tooLong.status, 400);
+    assert.deepEqual(tooLong.json, { error: "Envía una instrucción de texto de hasta 3000 caracteres." });
+    console.log("✓ Hilo de 5000 caracteres con pedido de 1 línea pasa; 11000 crudos dan el 400 de siempre.");
+
+    let modelCalls = 0;
+    const beforeTicket = global.fetch;
+    global.fetch = (url, options) => {
+      if (String(url).startsWith("http://127.0.0.1:1/")) modelCalls++;
+      return beforeTicket(url, options);
+    };
+    try {
+      // En variables: testTicket.js lee los literales `instruction: "..."` como pedidos que deben pasar sin cambios.
+      const englishText = "Change the phone number only on the contact page to 555-1234";
+      const vagueText = "Hola,\n\nmejora la portada\n\nGracias";
+      const english = await post({ instruction: englishText, ref: "T-21" });
+      assert.equal(english.status, 202, JSON.stringify(english.json));
+      // El candado sigue libre: otro pedido entra enseguida (con el candado tomado sería 409).
+      title = "Libre";
+      const free = await post({ instruction: "Cambia el título a Libre" });
+      assert.equal(free.status, 202, "el pedido en inglés no tomó el candado");
+      const englishEntry = await getChange(english.json.id);
+      assert.equal(englishEntry.status, "finished");
+      assert.equal(englishEntry.result.status, "not_spanish");
+      assert.equal(englishEntry.result.message, "Escribe el pedido en español, por favor.");
+      await until(() => events("change.not_possible", english.json.id).length, "change.not_possible not_spanish");
+      const notSpanish = events("change.not_possible", english.json.id)[0].body;
+      assert.equal(notSpanish.code, "not_spanish");
+      assert.equal(notSpanish.ref, "T-21");
+      assert.equal(notSpanish.message, "Escribe el pedido en español, por favor.");
+      assert.ok(!history().some(line => line.id === english.json.id), "no cuenta como fallo");
+      await waitChange(base, free.json.id, auth);
+      assert.equal((await decide(free.json.id, "reject", { reason: "prueba" })).status, 200);
+      const callsBefore = modelCalls;
+
+      const vague = await post({ instruction: vagueText, ref: "T-22" });
+      assert.equal(vague.status, 202, JSON.stringify(vague.json));
+      await until(() => events("change.needs_details", vague.json.id).length, "change.needs_details");
+      const details = events("change.needs_details", vague.json.id)[0].body;
+      assert.equal(details.ref, "T-22");
+      assert.equal(details.instruction, "mejora la portada");
+      assert.match(details.message, /Necesitamos más detalles/);
+      assert.match(details.example, /Bienvenidos a Casa Ana/);
+      assert.equal(modelCalls, callsBefore, "el pedido vago no llama al modelo");
+      const vagueEntry = await getChange(vague.json.id);
+      assert.equal(vagueEntry.result.status, "needs_details");
+      assert.equal(vagueEntry.result.example, details.example);
+      assert.ok(!history().some(line => line.id === vague.json.id), "no cuenta como fallo");
+      title = "Concreto";
+      const better = await post({ instruction: "Cambia el título a Concreto", ref: "T-22" });
+      assert.equal(better.status, 202, JSON.stringify(better.json));
+      assert.notEqual(better.json.id, vague.json.id, "el mismo ref con un pedido concreto crea otro cambio");
+      await until(() => events("change.pending", better.json.id).length, "change.pending del pedido concreto");
+    } finally {
+      global.fetch = beforeTicket;
+    }
+    console.log("✓ Inglés: not_spanish sin candado ni fallo; vago: change.needs_details con example y el mismo ref crea otro id.");
+  }
 }
 
 main()

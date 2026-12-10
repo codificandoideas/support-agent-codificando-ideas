@@ -105,7 +105,8 @@
       const raw = result.message || result.error;
       if (raw && /\{\s*"|\n\s*at /.test(raw)) console.error(raw);
       const error = raw && /\{\s*"|\n\s*at /.test(raw) ? "Ocurrió un error interno del agente. Intenta de nuevo; si sigue pasando, revisa el registro del servidor." : raw;
-      const text = [direct, limits || error, result.explanation, pages, expires].filter(Boolean).join("\n");
+      const example = result.status === "needs_details" && result.example ? `Por ejemplo: ${result.example}` : "";
+      const text = [direct, limits || error, example, result.explanation, pages, expires].filter(Boolean).join("\n");
       const kind = result.success ? "agente" : limits ? "aviso" : "error";
       say(kind, text || (result.success ? "Listo." : "No se pudo hacer el cambio."), result.reviewPath);
       if (result.success) { $("#instruction").value = ""; $("#image").value = ""; }
