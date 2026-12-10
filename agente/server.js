@@ -104,7 +104,7 @@ No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atribut
   : "";
 const MAX_CHANGES = 12;
 const MAX_BACKUPS = 20;
-const PENDING_TTL_MS = 60 * 60 * 1000;            // vista previa sin decidir: caduca a la hora
+const PENDING_TTL_MS = Number(process.env.AGENT_PENDING_TTL_MS) || 60 * 60 * 1000; // vista previa sin decidir: caduca a la hora (AGENT_PENDING_TTL_MS)
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
 
 function send(res, status, data, headers = {}) {
@@ -2454,20 +2454,24 @@ function cleanOrphanPreviews() {
   const branchIds = git(SITE_DIR, "branch", "--list", "--format=%(refname:short)", "cambio/*")
     .split("\n").filter(Boolean).map(branch => branch.slice("cambio/".length));
 
-  // Huérfanos: sin estado pendiente, o pendientes que nadie decidió en 7 días.
+  // Huérfanos: sin estado pendiente, o pendientes que nadie decidió en PENDING_TTL_MS.
   const orphans = [...new Set([...folders, ...branchIds])]
     .filter(id => state[id]?.status !== "pending" || ageMs(state[id]) > PENDING_TTL_MS);
   orphans.forEach(removePreview);
 
   const now = new Date().toISOString();
+  const expired = [];
   for (const [id, entry] of Object.entries(state)) {
     if (entry.status === "pending" && orphans.includes(id)) {
       state[id] = { ...entry, status: "expired", updatedAt: now };
+      expired.push(id);
     } else if (entry.status !== "pending" && ageMs(entry) > STATE_TTL_MS) {
       delete state[id];
     }
   }
   if (fs.existsSync(STATE_FILE)) writeState(state);
+  // Solo tras guardar y solo los que pasaron de pending a expired en esta pasada: así no se avisa dos veces.
+  for (const id of expired) notify("change.expired", { id, ref: state[id].ref ?? null, instruction: state[id].instruction });
 
   // Las imágenes de cambios rechazados se quedan como objetos sueltos en sitio/.git.
   if (orphans.length) try { git(SITE_DIR, "prune", "--expire=2.days.ago"); } catch {}

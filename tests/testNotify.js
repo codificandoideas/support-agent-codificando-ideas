@@ -282,6 +282,33 @@ async function main() {
   assert.equal(events("change.failed", "muerto-1")[0].body.code, "interrupted");
   assert.equal(events("change.failed", "muerto-1")[0].body.ref, "T-5");
   console.log("✓ code en change.not_possible/change.failed y change.finished en ya cumplido.");
+
+  console.log("\n--- change.expired con AGENT_PENDING_TTL_MS corto ---");
+  // El TTL se lee al cargar el módulo: otro proceso con su propio sitio y previews, para no caducar los de esta prueba.
+  const ttlRoot = path.join(tempRoot, "ttl");
+  const ttlSite = path.join(ttlRoot, "site");
+  const ttlPreviews = path.join(ttlRoot, "previews");
+  fs.mkdirSync(ttlSite, { recursive: true });
+  fs.mkdirSync(path.join(ttlPreviews, "caduca-1"), { recursive: true });
+  execFileSync("git", ["-C", ttlSite, "init", "-q", "-b", "main"]);
+  fs.writeFileSync(path.join(ttlSite, "index.html"), html("TTL"));
+  execFileSync("git", ["-C", ttlSite, "add", "-A"]);
+  execFileSync("git", ["-C", ttlSite, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+  fs.writeFileSync(path.join(ttlPreviews, "estado.json"), JSON.stringify({
+    "caduca-1": { status: "pending", instruction: "Cambia el título a Caduca", ref: "T-6", updatedAt: new Date().toISOString() }
+  }));
+  const child = `const s = require(${JSON.stringify(path.join(__dirname, "../agente/server"))});
+    setTimeout(() => { s.cleanOrphanPreviews(); s.cleanOrphanPreviews(); setTimeout(() => process.exit(0), 1500); }, 300);`;
+  await new Promise((resolve, reject) => require("node:child_process").execFile(process.execPath, ["-e", child], {
+    env: { ...process.env, AGENT_SITE_DIR: ttlSite, AGENT_PREVIEW_DIR: ttlPreviews, AGENT_BACKUP_DIR: path.join(ttlRoot, "backups"), AGENT_PENDING_TTL_MS: "100" }
+  }, error => error ? reject(error) : resolve()));
+  await until(() => events("change.expired", "caduca-1").length, "change.expired");
+  assert.equal(events("change.expired", "caduca-1").length, 1, "una sola vez en dos pasadas");
+  const expired = events("change.expired", "caduca-1")[0].body;
+  assert.equal(expired.ref, "T-6");
+  assert.equal(expired.instruction, "Cambia el título a Caduca");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"))["caduca-1"].status, "expired");
+  console.log("✓ change.expired una sola vez al caducar.");
 }
 
 main()
