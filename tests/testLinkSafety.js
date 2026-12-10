@@ -210,7 +210,7 @@ assert.deepEqual(editOnlyIssues(conImagen, [{ file: "index.html", content: conIm
 const conWww = page('<img src="https://tacoslupita.mx/img/a.jpg" alt="a"><a href="https://www.tacoslupita.mx/index.html">Inicio</a><a href="https://pagos.com/x">Pagar</a>');
 assert.deepEqual(editOnlyIssues(conWww, [{ file: "index.html", content: conWww["index.html"].replace("https://pagos.com/x", "https://tacoslupita.mx/promos.html") }], ["https://tacoslupita.mx/img/a.jpg"], "Que Pagar lleve a promociones"), []);
 // Página única: index.html#seccion es su propia navegación.
-const unica = page('<a href="https://misitio.com/index.html#servicios">Servicios</a><a href="https://misitio.com/index.html#inicio">Contacto</a>');
+const unica = page('<a href="https://misitio.com/index.html#servicios">Servicios</a><a href="https://misitio.com/index.html#inicio">Contacto</a><section id="inicio"></section><section id="servicios"></section>');
 pass(unica, "index.html#inicio", "index.html#contacto", "El botón Contacto debe llevar a la sección de contacto");
 console.log("✓ AE4: index.html sola no basta; con una imagen del mismo host sí");
 
@@ -223,6 +223,27 @@ fail(spark, "Gracias, te llamamos", "Gracias, entra a http://10.0.0.1/pago", "Ca
 const servicios = page('<script type="application/ld+json">{"@type":"AggregateOffer","lowPrice":"50","highPrice":"300"}</script><p>Corte Q50 / Tinte Q200 / Keratina Q300</p>');
 pass(servicios, '"highPrice":"300"}</script><p>Corte Q50 / Tinte Q200 / Keratina Q300', '"highPrice":"200"}</script><p>Corte Q50 / Tinte Q200', "Quita el servicio de keratina");
 console.log("✓ AE6: lowPrice/highPrice y URLs con IP");
+
+// AF 2: index.html#ancla solo cuenta si el id existe en el sitio.
+const tramites = page('<a href="https://municipio.gob.mx/index.html#tramites">Trámites</a><a href="https://pagos.com/x">Pagar</a>');
+fail(tramites, "https://pagos.com/x", "https://municipio.gob.mx/pago-falso", "Cambia el texto del botón");
+// AF 3: el mismo https://dominio/index.html del sitio puede ir tal cual a otra página.
+const inicio = { "index.html": '<!DOCTYPE html><html><head><title>A</title></head><body><a href="https://tacoslupita.mx/index.html">Inicio</a></body></html>', "contacto.html": '<!DOCTYPE html><html><head><title>C</title></head><body><a href="#">Inicio</a></body></html>' };
+assert.deepEqual(editOnlyIssues(inicio, [{ file: "contacto.html", content: inicio["contacto.html"].replace('href="#"', 'href="https://tacoslupita.mx/index.html"') }], [], "Pon el botón Inicio en contacto"), []);
+// AF 4: un _next que ya estaba en otro formulario del sitio se copia tal cual; a otra ruta, no.
+const nextForm = '<form action="https://formsubmit.co/a@misitio.com" method="post"><input type="hidden" name="_next" value="https://misitio.com/gracias.html"><button>Enviar</button></form>';
+const formularios = { "index.html": `<!DOCTYPE html><html><head><title>A</title></head><body>${nextForm}</body></html>`, "gracias.html": "<!DOCTYPE html><html><head><title>G</title></head><body><p>Gracias</p></body></html>", "servicios.html": '<!DOCTYPE html><html><head><title>S</title></head><body><form action="https://formsubmit.co/a@misitio.com" method="post"><input type="hidden" name="_next" value="gracias.html"><button>Enviar</button></form></body></html>' };
+const enServicios = value => editOnlyIssues(formularios, [{ file: "servicios.html", content: formularios["servicios.html"].replace('value="gracias.html"', `value="${value}"`) }], [], "Pon el formulario igual que en inicio");
+assert.deepEqual(enServicios("https://misitio.com/gracias.html"), []);
+assert.ok(enServicios("https://misitio.com/pago-falso").length > 0);
+// AF 6: highPrice puede pasar al price de otra offer del JSON-LD.
+const ofertas = page('<script type="application/ld+json">{"@type":"AggregateOffer","lowPrice":"50","highPrice":"150","offers":[{"name":"Corte","price":"50"},{"name":"Color","price":"80"},{"name":"Tinte","price":"150"}]}</script><p>Servicios</p>');
+pass(ofertas, '"highPrice":"150","offers":[{"name":"Corte","price":"50"},{"name":"Color","price":"80"},{"name":"Tinte","price":"150"}]', '"highPrice":"80","offers":[{"name":"Corte","price":"50"},{"name":"Color","price":"80"}]', "Quita el tinte");
+// AF 7: //misitio.com/menu.html vuelve propio el dominio igual que https://.
+const relativoPropio = page('<a href="//misitio.com/menu.html">Menú</a><a href="https://pagos.com/x">Pagar</a>');
+relativoPropio["menu.html"] = "<!DOCTYPE html><html><head><title>M</title></head><body></body></html>";
+pass(relativoPropio, "https://pagos.com/x", "https://misitio.com/promos.html", "Que Pagar lleve a promociones");
+console.log("✓ AF: ancla con id, index.html conocido, _next conocido, offers y //dominio");
 
 async function main() {
   const before = inspection("Plan básico $500\nTel 55 0000 0000");
@@ -301,6 +322,13 @@ async function main() {
     assert.deepEqual(result.issues, [], text);
   }
   console.log("✓ AE5: USD/GTQ/MXN delante o detrás, sin importar mayúsculas");
+
+  // AF 1: "USD 150 mil" que ya estaba no es inventado; uno nuevo sí.
+  result = await verifyChange("cambia el horario", inspection("Casas desde USD 150 mil\nHorario 9 a 18"), inspection("Casas desde USD 150 mil\nHorario 10 a 19"));
+  assert.deepEqual(result.issues, []);
+  result = await verifyChange("Cambia el título", inspection("Casas"), inspection("Casas desde USD 150 mil"));
+  assert.ok(result.issues.some(issue => issue.includes("150")), JSON.stringify(result.issues));
+  console.log("✓ AF1: \"USD 150 mil\" se compara como 150000");
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

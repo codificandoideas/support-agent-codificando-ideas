@@ -110,6 +110,14 @@ const latinIntact = () => assert.ok(fs.readFileSync(path.join(siteDir, "latin.ht
     assert.equal(prompts.length, 0, "No debió llamarse al modelo.");
     console.log("✓ «latin.html», (latin.html) y “latin.html” se rechazan antes del modelo.");
 
+    // 4c. Con el host sin esquema delante o con "../" también.
+    for (const instruction of ["Cambia misitio.com/latin.html", "Cambia www.misitio.com/latin.html", "Cambia el título de ../latin.html"]) {
+      result = await handleChange(instruction);
+      assert.equal(result.status, "not_utf8", instruction);
+    }
+    assert.equal(prompts.length, 0, "No debió llamarse al modelo.");
+    console.log("✓ misitio.com/latin.html y ../latin.html se rechazan antes del modelo.");
+
     // 5. Pedido en todas las páginas: se aplica y avisa que latin.html quedó sin cambiar.
     result = await handleChange("Cambia el encabezado en todas las páginas");
     assert.equal(result.success, true, JSON.stringify(result));

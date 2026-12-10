@@ -377,7 +377,8 @@ function inventedDataIssues(instruction, before, after, clientContent = "", extr
     // Código delante o detrás, en mayúsculas o no ("USD 150", "150 usd").
     // Solo los códigos ignoran mayúsculas: "q12" en minúscula no son quetzales.
     const CODE = String.raw`(?:[Mm][Xx][Nn]|[Uu][Ss][Dd]|[Gg][Tt][Qq])`;
-    const money = text => (text.match(new RegExp(String.raw`(?:[$€]|\bQ\.?(?=\s?(?:\d{2}|\d[.,]\d))|\b${CODE})\s?(?:${NUMBER})|(?:${NUMBER})(?:\s?€|\s?${CODE}\b)`, "g")) || []).map(raw => [raw.trim(), amount(raw)]);
+    // "USD 150 mil" se lee como amountsIn (150000): si no, el mismo monto de antes sale como inventado.
+    const money = text => (text.replace(/(\d+)\s*mil\b/gi, "$1000").match(new RegExp(String.raw`(?:[$€]|\bQ\.?(?=\s?(?:\d{2}|\d[.,]\d))|\b${CODE})\s?(?:${NUMBER})|(?:${NUMBER})(?:\s?€|\s?${CODE}\b)`, "g")) || []).map(raw => [raw.trim(), amount(raw)]);
     const textBefore = `${visible(before)}\n${extra.before || ""}`, textAfter = `${visible(after)}\n${extra.after || ""}`;
     const knownNumbers = [...numbers(textBefore), ...numbers(allowed)];
     // Cualquier número de antes o de lo permitido ("500 MXN" → "$500 MXN"; "15 mil" → $15,000).

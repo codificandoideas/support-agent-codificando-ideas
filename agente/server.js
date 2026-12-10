@@ -1090,15 +1090,18 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
   // También el host de un enlace absoluto del original a una de sus propias páginas (https://misitio.com/servicios.html):
   // solo enlaces del original, para que un href nuevo a otro dominio con la misma ruta no cuente como propio.
   // La raíz "/" sola no cuenta (https://www.paypal.com/ es un enlace a otro sitio), ni redes, formularios o WhatsApp.
+  // El #ancla solo prueba página única si ese id existe en el sitio: municipio.gob.mx/index.html#tramites no.
+  const anchorIds = new Set(Object.values(originalFiles).flatMap(html => tagsOf(html).map(tag => attrOf(tag, "id")).filter(Boolean)));
   const ownPage = href => {
     try {
-      const url = new URL(href);
+      // "//misitio.com/menu.html" cuenta igual que https://.
+      const url = new URL(href, href.startsWith("//") ? "https://x.invalid/" : undefined);
       const host = url.host.replace(/^www\./, "");
       const page = safeDecode(url.pathname.slice(1));
       // index.html solo no basta (municipio.gob.mx/index.html es otro sitio): otra página del sitio, el host de una imagen
       // absoluta del sitio, o index.html#seccion (la navegación de una página única).
       return /^https?:$/.test(url.protocol) && Object.hasOwn(originalFiles, page) &&
-        (page !== "index.html" || url.hash.length > 1 || [...siteHosts].some(other => other.replace(/^www\./, "") === host)) &&
+        (page !== "index.html" || (url.hash.length > 1 && anchorIds.has(safeDecode(url.hash.slice(1)))) || [...siteHosts].some(other => other.replace(/^www\./, "") === host)) &&
         !socialDomain(host) && !FORM_SERVICES.has(host) && host !== "api.whatsapp.com";
     } catch { return false; }
   };
@@ -1227,7 +1230,9 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
         // También un perfil de red social del sitio (instagram.com/usuario) puede pasar a otra página; pagos y proveedores no.
         // Solo el dominio base (o www./m.), sin query ni hash y sin .php: l.facebook.com/l.php?u= o youtube.com/redirect?q= redirigen a cualquier sitio.
         const profile = (() => { try { const url = new URL(now, "https://sitio.local/"); return SOCIAL_DOMAINS.includes(url.host.replace(/^(?:www|m)\./, "")) && !url.search && !url.hash && /^\/@?[\w.-]+\/?$/.test(url.pathname) && !/\.php\/?$|^\/(?:redirect|share|sharer|iv|l)\/?$/i.test(url.pathname); } catch { return false; } })();
-        const external = /^\s*(?:https?:)?\/\//i.test(now) && !/^\s*(?:https?:)?\/\/(?:www\.)?(?:wa\.me|api\.whatsapp\.com)(?:[/?#]|$)/i.test(now) && !profile;
+        // El mismo enlace absoluto a una página del sitio (botón Inicio → https://tacoslupita.mx/index.html) puede ir a otra página tal cual.
+        const sitePage = knownLinks.has(now) && (() => { try { return Object.hasOwn(originalFiles, safeDecode(new URL(now, "https://x.invalid/").pathname.slice(1))); } catch { return false; } })();
+        const external = /^\s*(?:https?:)?\/\//i.test(now) && !/^\s*(?:https?:)?\/\/(?:www\.)?(?:wa\.me|api\.whatsapp\.com)(?:[/?#]|$)/i.test(now) && !profile && !sitePage;
         if (!requested.target(now, external ? fileLinks : knownLinks)) issues.push(notRequested(old, now));
       }
       for (const [now, old] of changedValues(formActions(original), formActions(content))) {
@@ -1240,8 +1245,11 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
         if (!ok) issues.push(notRequested(old, now, "el formulario (action)"));
       }
       // _next que ya iba al dominio del sitio puede pasar a otra de sus páginas (gracias.html): mismo host y una página que existe.
+      const knownHidden = new Set(Object.values(originalFiles).flatMap(hiddenFormTargets));
       const samePlace = (previous, value) => { try { const was = new URL(previous), now = new URL(value); return /^https?:$/.test(now.protocol) && was.host === now.host && Object.hasOwn(originalFiles, safeDecode(now.pathname.slice(1))); } catch { return false; } };
       for (const [now, old] of changedValues(hiddenFormTargets(original), hiddenFormTargets(content))) {
+        // El mismo campo con el mismo valor que ya tenía otro formulario del sitio (copiar el _next de index.html).
+        if (knownHidden.has(now)) continue;
         const [[field, value], previous] = [now.split("\n"), old?.split("\n")[1]];
         // _autoresponse es el texto del correo al visitante: sus URL y teléfonos también deben venir del cliente.
         const ok = field === "_cc" ? value.split(",").map(address => address.trim()).filter(Boolean).every(requested.mentioned)
@@ -1263,7 +1271,8 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
           // El precio, un solo monto, puede salir de lo pedido o de un monto que apareció en el texto de la página ("$250" en la tarjeta).
           // lowPrice/highPrice son el mínimo/máximo de precios: al quitar un servicio pasan a otro precio que ya estaba en la página.
           : ["price", "lowPrice", "highPrice"].includes(key) ? amountsIn(value).length === 1 && [...amountsIn(allowedText), ...changedValues(amountsIn(htmlText(original)), amountsIn(htmlText(content))).map(([amount]) => amount),
-            ...(key === "price" ? [] : amountsIn(htmlText(original)))].includes(amountsIn(value)[0])
+            // También los price de las offers del JSON-LD: quitar la de Tinte deja highPrice en otra offer.
+            ...(key === "price" ? [] : [...amountsIn(htmlText(original)), ...jsonLdTargets(original).filter(entry => entry.startsWith("price\n")).flatMap(entry => amountsIn(entry.slice(6)))])].includes(amountsIn(value)[0])
           // Un logo o imagen recién subidos (o del sitio) son imágenes conocidas, también en el dominio del valor que reemplaza.
           : requested.target(value, knownLinks) || isKnown(resolveImage("", value)) ||
             (Boolean(oldUrl && newUrl) && oldUrl.host === newUrl.host && isKnown(resolveImage("", newUrl.pathname)));
@@ -1937,10 +1946,11 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // El modelo nunca ve los no UTF-8: si el pedido nombra uno, editaría otra página; se corta antes de llamarlo.
   const request = clientRequest(instruction).toLowerCase();
   // La ruta completa con límites: "mi-latin.html", "blog/latin.html" o "latin.html5" no son "latin.html"; «latin.html» o (latin.html) sí.
-  // "/latin.html", "./latin.html", "https://misitio.com/latin.html" y "latin.html." (fin de frase) sí son latin.html.
-  const requestPaths = request.replace(/https?:\/\/[^/\s]+/g, " ");
+  // "/latin.html", "./latin.html", "../latin.html", "https://misitio.com/latin.html" y "latin.html." (fin de frase) sí son latin.html.
+  // También el host sin esquema ("misitio.com/latin.html", "www.misitio.com/latin.html").
+  const requestPaths = request.replace(/https?:\/\/[^/\s]+|(?<![\w./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?=\/)/g, " ");
   const notUtf8Named = [...namedPages(instruction, originalFiles.notUtf8), ...originalFiles.notUtf8
-    .filter(file => new RegExp(`(?:^|[^\\w./-])(?:\\.?/)?${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\.?[\\w-])`).test(requestPaths))][0];
+    .filter(file => new RegExp(`(?:^|[^\\w./-])(?:(?:\\.\\.?)?/)?${file.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\.?[\\w-])`).test(requestPaths))][0];
   if (notUtf8Named) {
     return { success: false, applied: false, status: "not_utf8", message: `El archivo ${notUtf8Named} no está en UTF-8; conviértelo antes de pedir cambios en él.`, explanation: "", completedTasks: [], limitations: [] };
   }
