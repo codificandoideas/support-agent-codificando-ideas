@@ -107,13 +107,18 @@ const MAX_BACKUPS = 20;
 const PENDING_TTL_MS = 60 * 60 * 1000;            // vista previa sin decidir: caduca a la hora
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
 
-function send(res, status, data) {
+function send(res, status, data, headers = {}) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    ...headers
   });
   res.end(JSON.stringify(data, null, 2));
 }
+
+// Un cambio tarda 2-5 min: el cliente reintenta en un minuto en vez de martillar.
+const RETRY_AFTER = { "Retry-After": "60" };
+const busy = error => error.code === "CHANGE_IN_PROGRESS" ? RETRY_AFTER : {};
 
 // Las cabeceras se escriben al abrir el archivo: si no se puede abrir (borrado, sin permisos) aún cabe un 500.
 // Sin manejador de 'error' el stream tumbaría el proceso.
@@ -2553,7 +2558,8 @@ function failInterruptedChanges() {
   // Sin seconds: contaría el tiempo que el proceso estuvo caído.
   for (const id of running) {
     logFailure(id, state[id].instruction, state[id].result.error, null);
-    notify("change.failed", { id, instruction: state[id].instruction, error: brief(state[id].result.error) });
+    // code "interrupted": el integrador distingue un reinicio del agente de un fallo del propio cambio.
+    notify("change.failed", { id, ref: state[id].ref ?? null, instruction: state[id].instruction, error: brief(state[id].result.error), code: "interrupted" });
   }
   return running;
 }
@@ -2635,8 +2641,8 @@ async function decideChange(id, action, reason = "") {
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
   const publish = status === "approved" ? await publishSite(id) : null;
-  if (status === "approved") notify("change.approved", { id, published: publish ? publish.ok : null });
-  else notify("change.rejected", { id, reason });
+  if (status === "approved") notify("change.approved", { id, ref: entry.ref ?? null, published: publish ? publish.ok : null });
+  else notify("change.rejected", { id, ref: entry.ref ?? null, reason });
 
   return { success: true, id, status, reason: status === "rejected" ? reason : undefined, published: publish ? publish.ok : null };
 }
@@ -2968,7 +2974,7 @@ function handleChange(instruction, images = [], id = undefined) {
 // Lo que puede fallar antes de empezar falla aquí (mismo código de siempre); el resto corre en segundo plano y su
 // resultado (lo que antes devolvía POST, con httpStatus) queda en estado.json para GET /api/change/<id>.
 // Un proxy o túnel corta a los 60-100 s y el flujo tarda minutos.
-function startChange(instruction, images, base) {
+function startChange(instruction, images, base, ref) {
   if (changeInProgress) {
     throw Object.assign(new Error("Ya hay un cambio en curso."), { code: "CHANGE_IN_PROGRESS" });
   }
@@ -2978,7 +2984,7 @@ function startChange(instruction, images, base) {
   const id = newChangeId();
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
-  saveState(id, { status: "running", instruction });
+  saveState(id, { status: "running", instruction, ref });
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
   handleChange(instruction, images, id).then(result => {
     if (result.previewPath) {
@@ -2991,16 +2997,19 @@ function startChange(instruction, images, base) {
     if (!result.success) logFailure(id, instruction, result.error || result.message || "", took);
     // Antes de saveState para no perder el aviso si estado.json falla; el fetch sale después igual (es asíncrono).
     if (result.status === "pending_approval") {
-      notify("change.pending", { id, instruction, explanation: result.explanation || "", reviewUrl: result.reviewUrl, previewUrl: result.previewUrl, expiresAt: result.expiresAt });
+      notify("change.pending", { id, ref: ref ?? null, instruction, explanation: result.explanation || "", reviewUrl: result.reviewUrl, previewUrl: result.previewUrl, expiresAt: result.expiresAt });
     } else if (!result.success) {
-      notify("change.not_possible", { id, instruction, message: brief(result.message || result.error) });
+      notify("change.not_possible", { id, ref: ref ?? null, instruction, message: brief(result.message || result.error), code: result.status || "not_possible" });
+    } else {
+      // Ya cumplido o modo directo: sin este aviso el integrador nunca sabría que terminó.
+      notify("change.finished", { id, ref: ref ?? null, instruction, status: result.status || (result.direct ? "applied" : "finished"), message: brief(result.message || "") });
     }
     saveState(id, { ...(result.status === "pending_approval" ? {} : { status: "finished" }), finishedAt: new Date().toISOString(), result: { ...result, seconds: took, httpStatus: result.success ? 200 : 422 } });
   }, error => {
     if (!error.status) console.error(error);
     const took = seconds();
     logFailure(id, instruction, error.message, took);
-    notify("change.failed", { id, instruction, error: brief(error.message) });
+    notify("change.failed", { id, ref: ref ?? null, instruction, error: brief(error.message), code: error.code || "failed" });
     saveState(id, { status: "failed", finishedAt: new Date().toISOString(), result: { success: false, applied: false, error: error.message, seconds: took, httpStatus: error.status || 500 } });
   }).catch(error => console.error(`No se pudo guardar el resultado del cambio ${id}: ${error.message}`));
   return id;
@@ -3200,6 +3209,7 @@ const server = http.createServer(async (req, res) => {
         id: changeStatus[1],
         status,
         instruction: entry.instruction,
+        ref: entry.ref ?? null,
         explanation: entry.explanation || "",
         modifiedFiles: entry.modifiedFiles || [],
         reason: entry.reason || null,
@@ -3256,7 +3266,7 @@ const server = http.createServer(async (req, res) => {
       const status = error.status >= 400 && error.status < 600 ? error.status : (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500);
       // Los 4xx los muestra review.html; un 5xx sin contraseña solo dice que falló.
       if (status >= 500) console.error(error);
-      return send(res, status, { success: false, error: status >= 500 && !authorized(req) ? "Error interno." : error.message });
+      return send(res, status, { success: false, error: status >= 500 && !authorized(req) ? "Error interno." : error.message }, busy(error));
     }
   }
 
@@ -3271,7 +3281,7 @@ const server = http.createServer(async (req, res) => {
       });
       return send(res, publish.ok ? 200 : 502, { success: publish.ok, published: publish.ok, error: publish.error, output: publish.output });
     } catch (error) {
-      return send(res, error.status >= 400 && error.status < 600 ? error.status : (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500), { success: false, error: error.message });
+      return send(res, error.status >= 400 && error.status < 600 ? error.status : (error.code === "CHANGE_IN_PROGRESS" ? 409 : 500), { success: false, error: error.message }, busy(error));
     }
   }
 
@@ -3280,9 +3290,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Con el candado tomado no se lee el body (hasta MAX_REQUEST_BYTES de imágenes) para nada; mismo 409 que startChange.
+  // Por eso reenviar un ref mientras corre su propio cambio da este 409 y no { duplicate: true }: basta reintentar tras Retry-After.
   if (changeInProgress) {
     req.resume();
-    return send(res, 409, { success: false, applied: false, code: "CHANGE_IN_PROGRESS", error: "Ya hay un cambio en curso." });
+    return send(res, 409, { success: false, applied: false, code: "CHANGE_IN_PROGRESS", error: "Ya hay un cambio en curso." }, RETRY_AFTER);
   }
   const tooLarge = { error: "La solicitud es demasiado grande." };
   if (Number(req.headers["content-length"]) > MAX_REQUEST_BYTES) return sendTooLarge(req, res, tooLarge);
@@ -3314,8 +3325,18 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: "Envía una instrucción de texto de hasta 3000 caracteres." });
     }
 
+    const ref = data.ref;
+    if (ref !== undefined && (typeof ref !== "string" || !ref || ref.length > 200 || /[\u0000-\u001f\u007f]/.test(ref))) {
+      return send(res, 400, { error: "ref debe ser texto de hasta 200 caracteres." });
+    }
+
     const images = parseImages(data);
-    const id = startChange(data.instruction.trim(), images, PUBLIC_URL?.origin || `http://${req.headers.host}`);
+    // Reenvío del mismo ticket (reintento del integrador): devuelve el cambio vivo o hecho; fallido, caducado o rechazado se repite.
+    const state = ref === undefined ? {} : loadState();
+    // Un "finished" sin éxito (not_possible) se puede reintentar igual que un failed.
+    const previous = Object.keys(state).find(key => state[key].ref === ref && ["running", "pending", "approved", "finished"].includes(state[key].status) && (state[key].status !== "finished" || state[key].result?.success) && !isExpired(state[key]));
+    if (previous) return send(res, 200, { id: previous, statusUrl: `/api/change/${previous}`, duplicate: true });
+    const id = startChange(data.instruction.trim(), images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });
   } catch (error) {
     if (error.code === "CHANGE_IN_PROGRESS") {
@@ -3324,7 +3345,7 @@ const server = http.createServer(async (req, res) => {
         applied: false,
         code: error.code,
         error: error.message
-      });
+      }, RETRY_AFTER);
     }
 
     if (error.status) {

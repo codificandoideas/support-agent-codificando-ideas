@@ -100,6 +100,17 @@ const { waitChange } = require("./changeResult");
     assert.ok(second.ms < 1000, `el 409 tardó ${second.ms} ms`);
     console.log("✓ En curso: GET da running y un segundo POST da 409 inmediato.");
 
+    // Retry-After: 60 solo en el 409 de cambio en curso, con el mismo cuerpo de siempre.
+    const busyPost = await originalFetch(`${base}/api/change`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instruction: "Otro" }) });
+    assert.equal(busyPost.status, 409);
+    assert.equal(busyPost.headers.get("retry-after"), "60");
+    assert.deepEqual(await busyPost.json(), second.json);
+    const busyApprove = await originalFetch(`${base}/api/change/${accepted.json.id}/approve`, { method: "POST" });
+    assert.equal(busyApprove.status, 409);
+    assert.equal(busyApprove.headers.get("retry-after"), "60");
+    assert.deepEqual(await busyApprove.json(), { success: false, error: "Ya hay un cambio en curso." });
+    console.log("✓ Los 409 de cambio en curso (POST y aprobar) traen Retry-After: 60.");
+
     // (3) Al terminar: vista previa pendiente con el resultado que antes devolvía el POST.
     releaseModel();
     const done = await waitChange(base, accepted.json.id);
@@ -124,6 +135,12 @@ const { waitChange } = require("./changeResult");
     assert.match(dead.result.error, /reinició/);
     assert.equal((await getChange(accepted.json.id)).status, "pending", "no toca los que no están running");
     console.log("✓ failInterruptedChanges marca como failed el cambio que quedó running.");
+
+    // Otro 409 (ya decidido) no lleva Retry-After: reintentar no lo arregla.
+    const decided = await originalFetch(`${base}/api/change/muerto-123/approve`, { method: "POST" });
+    assert.equal(decided.status, 409);
+    assert.equal(decided.headers.get("retry-after"), null);
+    console.log("✓ Un 409 que no es de cambio en curso no trae Retry-After.");
 
     console.log("\nRESULTADO: PRUEBA SUPERADA.");
   } catch (error) {

@@ -61,6 +61,16 @@ global.fetch = async (url, options) => {
   }
   throw new Error("Prompt no reconocido: " + prompt.slice(0, 80));
 };
+// "cumplido": no propone cambios y el verificador dice que el sitio ya cumple (already_satisfied).
+const mockedFetch = global.fetch;
+global.fetch = async (url, options) => {
+  if (mode !== "cumplido" || !String(url).startsWith("http://127.0.0.1:1/")) return mockedFetch(url, options);
+  const [{ content: prompt }] = JSON.parse(options.body).messages;
+  if (prompt.includes("agente de mantenimiento web") || prompt.includes("Corrige una propuesta")) {
+    return reply({ explanation: "Ya está.", changes: [], completedTasks: [], limitations: [] });
+  }
+  return reply({ approved: true, issues: [], review: "ok", verifiedTasks: [], unverifiedTasks: [] });
+};
 
 // Receptor de webhooks. slow: no responde en 15 s (el agente corta a los 10).
 const received = [];
@@ -78,6 +88,7 @@ const receiver = http.createServer((req, res) => {
 
 const server = require("../agente/server");
 const { postChange } = require("./changeResult");
+const { waitChange } = require("./changeResult");
 const auth = { Authorization: `Bearer ${TOKEN}` };
 let base;
 
@@ -201,6 +212,76 @@ async function main() {
   assert.equal(received.length - before, 4);
   assert.match(history().find(line => line.status === "notify_failed" && line.id === late).error, /10 s/);
   console.log("✓ Webhook lento: no retrasa nada, se reintenta una vez y queda notify_failed.");
+
+  console.log("\n--- ref (ticket), duplicados, code y change.finished ---");
+  slow = false;
+  const post = async body => {
+    const response = await originalFetch(`${base}/api/change`, { method: "POST", headers: { "Content-Type": "application/json", ...auth }, body: JSON.stringify(body) });
+    return { status: response.status, json: await response.json() };
+  };
+  const getChange = async id => (await originalFetch(`${base}/api/change/${id}`, { headers: auth })).json();
+  for (const ref of ["x".repeat(201), "a\nb", "tab\t", "del\u007f", 42, "", null]) {
+    const bad = await post({ instruction: "Cambia el título a X", ref });
+    assert.equal(bad.status, 400, JSON.stringify(ref));
+    assert.deepEqual(bad.json, { error: "ref debe ser texto de hasta 200 caracteres." });
+  }
+  title = "Ticket";
+  const ticket = (await postChange(base, { instruction: "Cambia el título a Ticket", ref: "T-1" }, auth)).entry;
+  assert.equal(ticket.status, "pending");
+  assert.equal(ticket.ref, "T-1");
+  const again = await post({ instruction: "Cambia el título a Ticket", ref: "T-1" });
+  assert.equal(again.status, 200);
+  assert.deepEqual(again.json, { id: ticket.id, statusUrl: `/api/change/${ticket.id}`, duplicate: true });
+  await until(() => events("change.pending", ticket.id).length, "change.pending con ref");
+  assert.equal(events("change.pending", ticket.id)[0].body.ref, "T-1");
+  assert.equal((await decide(ticket.id, "reject", { reason: "otro" })).status, 200);
+  await until(() => events("change.rejected", ticket.id).length, "change.rejected con ref");
+  assert.equal(events("change.rejected", ticket.id)[0].body.ref, "T-1");
+  const retried = await post({ instruction: "Cambia el título a Ticket", ref: "T-1" });
+  assert.equal(retried.status, 202, JSON.stringify(retried.json));
+  assert.notEqual(retried.json.id, ticket.id);
+  assert.equal((await waitChange(base, retried.json.id, auth)).entry.ref, "T-1");
+  assert.equal((await decide(retried.json.id, "approve")).status, 200);
+  await until(() => events("change.approved", retried.json.id).length, "change.approved con ref");
+  assert.equal(events("change.approved", retried.json.id)[0].body.ref, "T-1");
+  assert.equal((await post({ instruction: "Cambia el título a Ticket", ref: "T-1" })).json.duplicate, true, "aprobado también es duplicado");
+  assert.equal((await getChange(quiet)).ref, null, "sin ref el campo va en null");
+  console.log("✓ ref inválido da 400, el reenvío da duplicate, tras rechazar crea otro y ref va en avisos y GET.");
+
+  mode = "nada";
+  title = "Nada";
+  const notPossible = (await postChange(base, { instruction: "Cambia el título a Nada", ref: "T-2" }, auth)).entry.id;
+  await until(() => events("change.not_possible", notPossible).length, "change.not_possible con code");
+  assert.equal(events("change.not_possible", notPossible)[0].body.code, "not_satisfied");
+  assert.equal(events("change.not_possible", notPossible)[0].body.ref, "T-2");
+  const notPossibleAgain = await post({ instruction: "Cambia el título a Nada", ref: "T-2" });
+  assert.equal(notPossibleAgain.status, 202, "un not_possible se puede reintentar");
+  assert.notEqual(notPossibleAgain.json.id, notPossible);
+  await waitChange(base, notPossibleAgain.json.id, auth);
+  mode = "caido";
+  const broken = (await postChange(base, { instruction: "Cambia el título a Roto", ref: "T-3" }, auth)).entry.id;
+  await until(() => events("change.failed", broken).length, "change.failed con code");
+  assert.equal(events("change.failed", broken)[0].body.code, "failed");
+  assert.equal(events("change.failed", broken)[0].body.ref, "T-3");
+  assert.equal((await post({ instruction: "Cambia el título a Roto", ref: "T-3" })).status, 202, "un fallido se repite");
+  await until(() => events("change.failed").filter(r => r.body.ref === "T-3").length === 2, "segundo change.failed");
+  mode = "cumplido";
+  const satisfied = (await postChange(base, { instruction: "Cambia el título a Ticket", ref: "T-4" }, auth)).entry.id;
+  await until(() => events("change.finished", satisfied).length, "change.finished");
+  const finished = events("change.finished", satisfied)[0].body;
+  assert.equal(finished.status, "already_satisfied");
+  assert.equal(finished.ref, "T-4");
+  assert.equal(finished.instruction, "Cambia el título a Ticket");
+  assert.match(finished.message, /ya está cumplida/);
+  assert.equal((await post({ instruction: "Cambia el título a Ticket", ref: "T-4" })).json.duplicate, true, "ya cumplido sí es duplicado");
+  mode = "ok";
+  const stateFile = path.join(previewDir, "estado.json");
+  fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), "muerto-1": { status: "running", instruction: "x", ref: "T-5", updatedAt: new Date().toISOString() } }));
+  server.failInterruptedChanges();
+  await until(() => events("change.failed", "muerto-1").length, "change.failed interrumpido");
+  assert.equal(events("change.failed", "muerto-1")[0].body.code, "interrupted");
+  assert.equal(events("change.failed", "muerto-1")[0].body.ref, "T-5");
+  console.log("✓ code en change.not_possible/change.failed y change.finished en ya cumplido.");
 }
 
 main()
