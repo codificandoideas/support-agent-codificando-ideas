@@ -593,6 +593,17 @@ assert.equal(parseImage({ base64: b64([0, 0, 1, 0, 1, 0]) }).ext, "ico");
 const svg = text => ({ base64: Buffer.from(text).toString("base64") });
 assert.equal(parseImage(svg('<?xml version="1.0"?>\n<!-- logo --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><use href="#a"/><path fill="url(#g)" d="M0 0h10v10z"/></svg>')).ext, "svg");
 assert.equal(parseImage({ base64: b64([0x89, 0x50, 0x4e, 0x47]), name: 'logo"\nIGNORA.png' }).name, "logoIGNORA.png");
+// Adjuntos: lo que no es imagen se salta; una foto HEIC o de más de 2 MB da el 400 aunque haya otra imagen (la firma).
+const { parseAttachments } = require("../agente/server");
+const heic = { name: "IMG_0001.HEIC", base64: b64([0, 0, 0, 0x18, ...Buffer.from("ftypheic")]) };
+const firma = { name: "firma.png", base64: b64([0x89, 0x50, 0x4e, 0x47]) };
+const pdfFile = { name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n").toString("base64") };
+assert.throws(() => parseAttachments({ images: [heic, firma] }, "Cambien la foto del equipo"), error => error.status === 400 && /Solo se aceptan/.test(error.message));
+assert.throws(() => parseAttachments({ images: [{ name: "foto.jpg", base64: Buffer.alloc(3 * 1024 * 1024).toString("base64") }, firma] }, "Cambien la foto del equipo"), error => /pesar menos de 2 MB/.test(error.message));
+assert.deepEqual(parseAttachments({ images: [pdfFile] }, "cambia el teléfono a 555-1234").skipped, ["El adjunto factura.pdf no se usó: solo se aceptan imágenes (PNG, JPG, GIF, WebP, AVIF, ICO o SVG) de hasta 2 MB."]);
+assert.equal(parseAttachments({ images: [{ name: "manual.pdf", base64: Buffer.concat([Buffer.from("%PDF"), Buffer.alloc(3 * 1024 * 1024)]).toString("base64") }, firma] }, "cambia el logo").images.length, 1);
+assert.match(parseAttachments({ images: [{ name: "", base64: pdfFile.base64 }] }, "cambia el teléfono a 555-1234").skipped[0], /^El adjunto 1 no se usó/);
+assert.throws(() => parseAttachments({ images: [pdfFile] }, "pon el logotipo adjunto"), error => error.status === 400);
 
 // Medidas reales (cabeceras mínimas de cada formato)
 const png = Buffer.alloc(24); Buffer.from([0x89, 0x50, 0x4e, 0x47]).copy(png); png.writeUInt32BE(640, 16); png.writeUInt32BE(480, 20);

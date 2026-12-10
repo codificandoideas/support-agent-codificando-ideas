@@ -80,7 +80,8 @@ const MAX_PROMPT_CHARS = 60000;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGES = 6;
 // Las imágenes viajan en base64 dentro del JSON (~4/3 de su tamaño).
-const MAX_REQUEST_BYTES = 12000 + MAX_IMAGES * Math.ceil(MAX_IMAGE_BYTES * 4 / 3 + 200);
+// 40000 de margen: 10000 caracteres crudos de instruction en UTF-8 con escapes JSON (\uXXXX) caben.
+const MAX_REQUEST_BYTES = 40000 + MAX_IMAGES * Math.ceil(MAX_IMAGE_BYTES * 4 / 3 + 200);
 // Solo editar: el agente solo puede cambiar textos, imágenes y enlaces existentes. AGENT_EDIT_ONLY=0 lo desactiva.
 const EDIT_ONLY = process.env.AGENT_EDIT_ONLY !== "0";
 if (!EDIT_ONLY && (PUBLIC_URL || process.env.AGENT_PUBLISH_CMD)) {
@@ -109,10 +110,12 @@ const MAX_BACKUPS = 20;
 const PENDING_TTL_MS = (() => {
   const raw = process.env.AGENT_PENDING_TTL_MS;
   const ms = Number(raw);
-  if (raw === undefined || ms >= 60000) return ms || 60 * 60 * 1000;
+  if (raw === undefined) return 60 * 60 * 1000;
+  // Infinity o más de 30 días: el pendiente sobreviviría al historial (STATE_TTL_MS) y nunca caducaría.
+  if (ms >= 60000 && ms <= 30 * 24 * 60 * 60 * 1000) return ms;
   // shortcut: un valor positivo menor a 1 min se respeta con aviso porque testNotify caduca con "100"; ignorarlo si esa prueba cambia.
-  if (ms > 0) { console.warn(`AGENT_PENDING_TTL_MS=${raw} es menor a 60000 ms (1 min): las vistas previas caducarán casi al instante.`); return ms; }
-  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número de al menos 60000 ms: se ignora y se usa 1 h.`);
+  if (ms > 0 && ms < 60000) { console.warn(`AGENT_PENDING_TTL_MS=${raw} es menor a 60000 ms (1 min): las vistas previas caducarán casi al instante.`); return ms; }
+  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número entre 60000 ms y 30 días: se ignora y se usa 1 h.`);
   return 60 * 60 * 1000;
 })();
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
@@ -2573,7 +2576,7 @@ function failInterruptedChanges() {
       status: "failed",
       updatedAt: new Date().toISOString(),
       finishedAt: new Date().toISOString(),
-      result: { success: false, applied: false, error, httpStatus: 500 }
+      result: { success: false, applied: false, error, limitations: state[id].limitations || [], httpStatus: 500 }
     };
   }
   if (running.length) writeState(state);
@@ -2581,7 +2584,7 @@ function failInterruptedChanges() {
   for (const id of running) {
     logFailure(id, state[id].instruction, state[id].result.error, null);
     // code "interrupted": el integrador distingue un reinicio del agente de un fallo del propio cambio.
-    notify("change.failed", { id, ref: state[id].ref ?? null, instruction: state[id].instruction, error: brief(state[id].result.error), code: "interrupted" });
+    notify("change.failed", { id, ref: state[id].ref ?? null, instruction: state[id].instruction, error: brief(state[id].result.error), code: "interrupted", limitations: state[id].result.limitations });
   }
   return running;
 }
@@ -2947,6 +2950,22 @@ function imageSize(b, ext) {
   return null;
 }
 
+// Formato por los primeros bytes (sin SVG). HEIC se reconoce solo para saber que era una foto (del iPhone), no se acepta.
+function imageType(buffer) {
+  const head = buffer.subarray(0, 12);
+  const text = head.toString("latin1");
+  return (
+    head.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) ? "png" :
+    head.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? "jpg" :
+    text.startsWith("GIF8") ? "gif" :
+    text.startsWith("RIFF") && text.slice(8, 12) === "WEBP" ? "webp" :
+    text.slice(4, 8) === "ftyp" && ["avif", "avis"].includes(text.slice(8, 12)) ? "avif" :
+    head.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])) ? "ico" :
+    text.slice(4, 8) === "ftyp" && ["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"].includes(text.slice(8, 12)) ? "heic" :
+    null
+  );
+}
+
 // El tipo sale de los primeros bytes, no del nombre.
 function parseImage(image) {
   if (typeof image?.base64 !== "string") {
@@ -2958,16 +2977,8 @@ function parseImage(image) {
     throw Object.assign(httpError(400, `Cada imagen debe pesar menos de ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`), { skippable: true });
   }
 
-  const head = buffer.subarray(0, 12);
-  const text = head.toString("latin1");
-  let ext =
-    head.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) ? "png" :
-    head.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? "jpg" :
-    text.startsWith("GIF8") ? "gif" :
-    text.startsWith("RIFF") && text.slice(8, 12) === "WEBP" ? "webp" :
-    text.slice(4, 8) === "ftyp" && ["avif", "avis"].includes(text.slice(8, 12)) ? "avif" :
-    head.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])) ? "ico" :
-    null;
+  let ext = imageType(buffer);
+  if (ext === "heic") ext = null;
 
   if (!ext && SVG_START.test(buffer.toString("utf8"))) {
     const svgText = decodeNumeric(buffer.toString("utf8"));
@@ -3000,8 +3011,9 @@ function imageList(data) {
   return list;
 }
 
-// Un correo trae el PDF o el Word junto a la foto: lo que no es imagen (o pesa de más) se salta con una nota en vez de
-// rechazar el pedido; solo si no quedó ninguna y el pedido habla de una imagen sigue el 400 de siempre.
+// Un correo trae el PDF o el Word junto a la foto: lo que no es imagen se salta con una nota en vez de rechazar el pedido;
+// solo si no quedó ninguna y el pedido habla de una imagen sigue el 400 de siempre. Una foto grande o HEIC da el 400
+// aunque haya otras: si no, el modelo usaría otra imagen del correo (la firma) en su lugar.
 function parseAttachments(data, instruction) {
   const images = [];
   const skipped = [];
@@ -3012,6 +3024,9 @@ function parseAttachments(data, instruction) {
     } catch (error) {
       // Sin nombre no es un adjunto de correo sino "la imagen" que manda la integración: sigue el 400 de siempre (testBranchPreview).
       if (!error.skippable || typeof image?.name !== "string") throw error;
+      // Por bytes o por nombre, sin importar el tamaño: un PDF de 5 MB se salta, una foto de 5 MB no.
+      const buffer = Buffer.from(image.base64, "base64");
+      if (imageType(buffer) || SVG_START.test(buffer.toString("utf8")) || /\.(jpe?g|png|gif|webp|avif|ico|svg|heic|heif)$/i.test(image.name.trim())) throw error;
       firstError ??= error;
       skipped.push(`El adjunto ${attachmentName(image) || i + 1} no se usó: solo se aceptan imágenes (PNG, JPG, GIF, WebP, AVIF, ICO o SVG) de hasta 2 MB.`);
     }
@@ -3065,7 +3080,8 @@ function startChange(instruction, images, base, ref, rawInstruction, skippedNote
   const id = newChangeId();
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
-  saveState(id, { status: "running", instruction, ref, ...(rawInstruction ? { rawInstruction } : {}) });
+  // limitations en el estado: si el proceso muere, el aviso "interrupted" aún las lleva.
+  saveState(id, { status: "running", instruction, ref, limitations: skippedNotes, ...(rawInstruction ? { rawInstruction } : {}) });
   // Para no repetir DISK_FULL si el manejador de error ya lo mandó y luego falla también el saveState final.
   let diskFullSent = false;
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
@@ -3095,12 +3111,12 @@ function startChange(instruction, images, base, ref, rawInstruction, skippedNote
     logFailure(id, instruction, error.message, took);
     diskFullSent = error.code === "ENOSPC";
     // Disco lleno a mitad del cambio (estado, respaldo, vista previa): un code estable en vez del ENOSPC de Node.
-    notify("change.failed", { id, ref: ref ?? null, instruction, error: brief(error.message), code: diskFullSent ? "DISK_FULL" : error.code || "failed" });
-    saveState(id, { status: "failed", finishedAt: new Date().toISOString(), result: { success: false, applied: false, error: error.message, seconds: took, httpStatus: error.status || 500 } });
+    notify("change.failed", { id, ref: ref ?? null, instruction, error: brief(error.message), code: diskFullSent ? "DISK_FULL" : error.code || "failed", limitations: skippedNotes });
+    saveState(id, { status: "failed", finishedAt: new Date().toISOString(), result: { success: false, applied: false, error: error.message, limitations: skippedNotes, seconds: took, httpStatus: error.status || 500 } });
   }).catch(error => {
     console.error(`No se pudo guardar el resultado del cambio ${id}: ${error.message}`);
     // shortcut: tras un change.pending/finished/not_possible llega un segundo evento final; el estado quedaría "running" sin él. Guardar el final fuera de estado.json si estorba.
-    if (error.code === "ENOSPC" && !diskFullSent) notify("change.failed", { id, ref: ref ?? null, instruction, error: "Sin espacio en disco.", code: "DISK_FULL" });
+    if (error.code === "ENOSPC" && !diskFullSent) notify("change.failed", { id, ref: ref ?? null, instruction, error: "Sin espacio en disco.", code: "DISK_FULL", limitations: skippedNotes });
   });
   return id;
 }
@@ -3191,7 +3207,8 @@ async function healthReport() {
   const running = entries.filter(entry => entry.status === "running").sort((a, b) => b.time - a.time)[0];
   if (changeInProgress && running) Object.assign(change, { id: running.id, seconds: Math.round((Date.now() - running.time) / 1000) });
 
-  const recent = entries.filter(entry => Date.now() - entry.time < DAY_MS);
+  // Inglés o vago se responde sin intentar nada: ni fallo ni éxito.
+  const recent = entries.filter(entry => Date.now() - entry.time < DAY_MS && !["not_spanish", "needs_details"].includes(entry.result?.status));
   const last24h = Object.fromEntries(["finished", "failed", "approved", "rejected", "pending"].map(status => [status, recent.filter(entry => entry.status === status).length]));
   const seconds = recent.map(entry => entry.result?.seconds).filter(Number.isFinite);
   last24h.avgSeconds = seconds.length ? Math.round(seconds.reduce((a, b) => a + b, 0) / seconds.length) : null;
@@ -3462,9 +3479,9 @@ const server = http.createServer(async (req, res) => {
       const id = newChangeId();
       const message = vague ? vague.message : "Escribe el pedido en español, por favor.";
       const status = vague ? "needs_details" : "not_spanish";
-      saveState(id, { status: "finished", instruction, ref, ...(rawInstruction ? { rawInstruction } : {}), finishedAt: new Date().toISOString(), result: { success: false, applied: false, status, message, ...(vague ? { example: vague.example } : {}), httpStatus: 422 } });
-      if (vague) notify("change.needs_details", { id, ref: ref ?? null, instruction, message, example: vague.example });
-      else notify("change.not_possible", { id, ref: ref ?? null, instruction, message, code: "not_spanish" });
+      saveState(id, { status: "finished", instruction, ref, ...(rawInstruction ? { rawInstruction } : {}), finishedAt: new Date().toISOString(), result: { success: false, applied: false, status, message, ...(vague ? { example: vague.example } : {}), limitations: skipped, httpStatus: 422 } });
+      if (vague) notify("change.needs_details", { id, ref: ref ?? null, instruction, message, example: vague.example, limitations: skipped });
+      else notify("change.not_possible", { id, ref: ref ?? null, instruction, message, code: "not_spanish", limitations: skipped });
       return send(res, 202, { id, statusUrl: `/api/change/${id}` });
     }
     const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction, skipped);

@@ -584,6 +584,11 @@ async function main() {
       assert.ok(!history().some(line => line.id === english.json.id), "no cuenta como fallo");
       await waitChange(base, free.json.id, auth);
       assert.equal((await decide(free.json.id, "reject", { reason: "prueba" })).status, 200);
+      // La nota del adjunto saltado también va en not_spanish (estado y aviso).
+      const englishPdf = await post({ instruction: englishText, images: [{ name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n").toString("base64") }] });
+      await until(() => events("change.not_possible", englishPdf.json.id).length, "change.not_possible not_spanish con PDF");
+      assert.match(events("change.not_possible", englishPdf.json.id)[0].body.limitations[0], /^El adjunto factura\.pdf no se usó/);
+      assert.match((await getChange(englishPdf.json.id)).result.limitations[0], /^El adjunto factura\.pdf no se usó/);
       const callsBefore = modelCalls;
 
       const vague = await post({ instruction: vagueText, ref: "T-22" });

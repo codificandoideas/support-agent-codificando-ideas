@@ -25,7 +25,9 @@ function pick(request) {
   return CONCEPTS.filter(([, pattern]) => pattern.test(text)).map(([, , help]) => help).join("\n");
 }
 
-// El mismo criterio de "habla de una imagen" que IMAGEN, para decidir si un adjunto que no es imagen era el pedido.
-const mentionsImage = request => CONCEPTS.find(([name]) => name === "IMAGEN")[1].test(normalize(request || ""));
+// El criterio de "habla de una imagen" de IMAGEN y algunas palabras más (fuera de IMAGEN para no cambiar lo que se le explica
+// al modelo), para decidir si un adjunto que no es imagen era el pedido.
+const mentionsImage = request => [CONCEPTS.find(([name]) => name === "IMAGEN")[1], /\b(logotipos?|fotografias?|ilustracion(es)?|adjunt[oa]s?|portada)\b/]
+  .some(pattern => pattern.test(normalize(request || "")));
 
 module.exports = { pick, mentionsImage };

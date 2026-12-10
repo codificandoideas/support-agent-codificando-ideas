@@ -138,6 +138,12 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     assert.equal(result.status, 200);
     assert.equal(result.json.last24h.consecutiveFailures, 2);
     console.log("✓ 3 fallos seguidos: 503; 2 fallos o un éxito al final: 200.");
+    // Inglés o vago (respondido sin intentar nada) no corta ni alarga la racha, ni suma a finished.
+    writeState({ c: ok(40), a: fail(30), b: fail(20), n: noPudo(10, { status: "needs_details" }), e: noPudo(5, { status: "not_spanish" }) });
+    result = await health();
+    assert.equal(result.json.last24h.consecutiveFailures, 2);
+    assert.equal(result.json.last24h.finished, 1);
+    console.log("✓ needs_details y not_spanish no cuentan en la racha ni en finished.");
 
     // Un cambio corriendo (candado tomado) que empezó hace 25 min está atascado.
     writeState({});

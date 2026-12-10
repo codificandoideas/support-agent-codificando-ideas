@@ -27,7 +27,8 @@ Cuerpo JSON:
 | `ref` | no | id del ticket: texto de 1 a 200 caracteres sin caracteres de control |
 
 Limpieza del ticket: el pedido puede llegar tal cual del correo. Antes de usarlo se quitan las líneas citadas
-(`> ...`), todo desde el hilo anterior (`El ... escribió:`, `On ... wrote:`, `-----Original Message-----`,
+(`> ...`) del bloque final (salvo si hay otras citas más arriba o la línea anterior termina en `:`, como en
+`cambia:\n> viejo\npor:\n> nuevo`: ahí son parte del pedido), todo desde el hilo anterior (`El ... escribió:`, `On ... wrote:`, `-----Original Message-----`,
 `----- Mensaje original -----` o un par `De:`/`From:` + `Enviado:`/`Sent:`/`Fecha:`/`Date:`), desde una línea de
 firma `--`, desde una línea que sea solo una despedida (`Saludos`, `Un saludo`, `Atte.`, `Atentamente`,
 `Cordialmente`, `Gracias`, `Muchas gracias`, `Enviado desde mi ...`, con el nombre detrás) y la primera línea si es
@@ -38,12 +39,17 @@ caracteres crudos, o más de 3000 ya limpio, da el mismo `400` de instrucción.
 Imágenes: `base64` puro (sin el prefijo `data:...;base64,`), hasta 2 MB (2 097 152 bytes) cada una ya
 decodificada. El tipo sale de los primeros bytes, no del nombre: PNG, JPG, GIF, WEBP, AVIF, ICO o SVG (un SVG
 con scripts, eventos, enlaces externos o con otro encoding que UTF-8 se rechaza). `name` solo orienta al modelo.
-La solicitud entera puede pesar hasta 16 790 418 bytes.
-Adjuntos de correo: un adjunto **con `name`** que no es imagen (PDF, Word...) o pesa más de 2 MB no rechaza el
-pedido: se salta y su nota (`El adjunto <nombre> no se usó: ...`) va al inicio de `limitations`. Solo si se
-saltaron todos y el pedido habla de una imagen ("cambia el logo por esta imagen") sale el `400` de siempre. Sin
-`name`, o con los demás errores de imagen, el `400` es el de siempre. Una imagen subida que el cambio no usó no
-queda en el sitio.
+La solicitud entera puede pesar hasta 16 818 418 bytes (los adjuntos saltados también cuentan para ese tope y
+para el de 6).
+Adjuntos de correo: un adjunto **con `name`** que no es imagen (PDF, Word...: formato no reconocido y nombre sin
+extensión de imagen), pese lo que pese, no rechaza el pedido: se salta y su nota (`El adjunto <nombre> no se
+usó: ...`; con `name: ""`, `El adjunto <posición> ...`) va al inicio de `limitations`, también en `not_spanish`,
+`needs_details` y `change.failed`. Solo si se saltaron todos y el pedido habla de una imagen ("cambia el logo por
+esta imagen", "el logotipo adjunto") sale el `400` de siempre. Una imagen (por formato o por extensión `.jpg`,
+`.jpeg`, `.png`, `.gif`, `.webp`, `.avif`, `.ico`, `.svg`, `.heic`, `.heif`) de más de 2 MB o en HEIC/HEIF da el
+`400` de siempre aunque vengan otras imágenes válidas, para no usar otra del correo en su lugar: el integrador
+debe convertirla a JPG o PNG o reducirla y reenviar. Sin `name`, o con los demás errores de imagen, el `400` es
+el de siempre. Una imagen subida que el cambio no usó no queda en el sitio.
 
 Respuestas:
 
@@ -87,7 +93,7 @@ no hay; van sin token. `rawInstruction` (solo si se limpió el ticket) está en 
 | `rejected` | rechazado; `reason` trae el motivo | sí |
 | `finished` | terminó sin vista previa: ya cumplido, modo directo o "no se pudo" (mira `result.success`) | sí |
 | `failed` | error técnico; `result.error` trae el detalle | sí |
-| `expired` | la vista previa caducó sin decisión (1 h por defecto, `AGENT_PENDING_TTL_MS`) | sí |
+| `expired` | la vista previa caducó sin decisión (1 h por defecto, `AGENT_PENDING_TTL_MS`; un valor de más de 30 días o no finito usa 1 h) | sí |
 
 `result` (con token) es lo que antes devolvía el POST: `success`, `applied`, `status`, `message`/`error`,
 `previewUrl`, `reviewUrl`, `expiresAt` (si quedó pendiente), `direct` (modo directo), `seconds` y `httpStatus`
@@ -98,9 +104,14 @@ no hay; van sin token. `rawInstruction` (solo si se limpió el ticket) está en 
 - `not_satisfied`: el modelo no logró hacer lo pedido.
 - `model_loop`: el modelo se repitió sin avanzar.
 - `not_utf8`: el archivo a cambiar no está en UTF-8.
-- `not_spanish`: el pedido está en inglés; `message` pide escribirlo en español. No se intentó nada.
-- `needs_details`: el pedido es vago ("mejora la portada") y no trae ningún dato concreto; `message` pide detalles
-  y `example` muestra un pedido bueno. No se intentó nada.
+- `not_spanish`: el pedido está en inglés; `message` pide escribirlo en español. No se intentó nada. No cuenta
+  si la primera palabra es un verbo en español (`cambia`, `pon`, `agrega`, `añade`, `quita`, `reemplaza`,
+  `actualiza`, `elimina`, `borra`, `sube`, `usa`...) y se ignora el texto entre comillas y lo que va tras `:`.
+- `needs_details`: el pedido empieza (en sus 3 primeras palabras) con un verbo vago ("mejora la portada",
+  "hazla más bonita") y no trae ningún dato concreto ni nombra algo del sitio (título, botón, imagen, logo,
+  color, teléfono, sección, pie...), ni `algo: texto` ni "que diga"; `message` pide detalles y `example` muestra
+  un pedido bueno. No se intentó nada. Ni este ni `not_spanish` cuentan en `GET /api/health` (racha de fallos ni
+  `last24h.finished`).
 - sin `status`: otro "no se pudo" (revisión o verificación rechazada, plan inválido...) o un fallo técnico.
 - En el aviso `change.finished` un éxito sin `status` llega como `applied` (modo directo).
 
@@ -124,9 +135,9 @@ frase, sin rutas del servidor; el detalle está en `GET /api/change/<id>`.
 | `change.pending` | `instruction`, `explanation`, `reviewUrl`, `previewUrl`, `expiresAt`, `limitations`, `completedTasks` | la vista previa está lista: manda `reviewUrl` al cliente |
 | `change.pending` + `rebased: true` | los mismos salvo `limitations` y `completedTasks` | al aprobar, main había avanzado: la vista previa se rehízo sobre el sitio actual, el plazo se renovó (si no se pudo guardar, `expiresAt` es el plazo anterior) y el cliente debe volver a revisarla y aceptar |
 | `change.finished` | `instruction`, `status` (`already_satisfied`, `applied`...), `message`, `limitations`, `completedTasks` | terminó con éxito sin vista previa |
-| `change.not_possible` | `instruction`, `message`, `code` (`result.status` o `not_possible`), `limitations`, `completedTasks` (estos dos no van con `not_spanish`) | el agente no pudo hacer el cambio, o el pedido llegó en inglés (`code: "not_spanish"`) |
-| `change.needs_details` | `instruction`, `message`, `example` | el pedido es vago: pide al cliente detalles (`example` es un pedido bueno) |
-| `change.failed` | `instruction`, `error`, `code` | error técnico (para el operador) |
+| `change.not_possible` | `instruction`, `message`, `code` (`result.status` o `not_possible`), `limitations`, `completedTasks` (este no va con `not_spanish`) | el agente no pudo hacer el cambio, o el pedido llegó en inglés (`code: "not_spanish"`) |
+| `change.needs_details` | `instruction`, `message`, `example`, `limitations` | el pedido es vago: pide al cliente detalles (`example` es un pedido bueno) |
+| `change.failed` | `instruction`, `error`, `code`, `limitations` | error técnico (para el operador) |
 | `change.expired` | `instruction` | la vista previa caducó sin decisión |
 | `change.approved` | `published` (`true`, `false`, o `null` sin `AGENT_PUBLISH_CMD`) | aprobado; sale **después** de intentar publicar |
 | `change.rejected` | `reason` | rechazado |
