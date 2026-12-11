@@ -3342,7 +3342,7 @@ const server = http.createServer(async (req, res) => {
         modifiedFiles: entry.modifiedFiles || [],
         reason: entry.reason || null,
         // Lo no hecho también para el cliente (sin contraseña): result solo lo ve el equipo.
-        limitations: entry.result?.limitations || [],
+        limitations: entry.result?.limitations || entry.limitations || [],
         completedTasks: entry.result?.completedTasks || [],
         // Lo que antes devolvía POST /api/change (previewUrl, reviewUrl, error...); null mientras está "running".
         result: authorized(req) ? entry.result || null : null,

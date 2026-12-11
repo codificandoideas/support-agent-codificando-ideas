@@ -49,6 +49,7 @@
     details { font-size: .8rem; }
     summary { cursor: pointer; color: var(--gris); }
     #archivos { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; color: var(--gris); }
+    #limitaciones { margin: 0; padding-left: 1.1rem; }
     #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f9fafb; border: 1px solid var(--borde); border-radius: 6px; white-space: pre; }
     dialog { border: 0; border-radius: 12px; max-width: 28rem; width: calc(100% - 2rem); padding: 1.25rem; box-shadow: 0 10px 30px rgb(0 0 0 / .2); }
     dialog::backdrop { background: rgb(14 59 61 / .45); }
@@ -86,6 +87,7 @@
         <!-- Un cambio solo de CSS o JS no tiene página que mostrar: al menos se ve qué archivos tocó. -->
         <ul id="archivos" aria-label="Archivos cambiados"></ul>
       </section>
+      <section class="card" id="faltantes" hidden><h2>No se pudo hacer</h2><ul id="limitaciones"></ul></section>
       <section class="acciones" id="acciones">
         <button id="approve" class="principal" type="button" disabled>Aceptar y publicar</button>
         <button id="reject" class="secundario" type="button" disabled>No me gusta, rechazar</button>
@@ -212,6 +214,13 @@
         return item;
       }));
       $("#resumen").hidden = !change.explanation && !files.length;
+      const lista = change.limitations || [];
+      $("#limitaciones").replaceChildren(...lista.map(text => {
+        const item = document.createElement("li");
+        item.textContent = text;
+        return item;
+      }));
+      $("#faltantes").hidden = !lista.length;
       $("#status").textContent = LABELS[change.status === "approved" && change.published === true ? "published" : change.status] || change.status;
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
       setButtons(pending);

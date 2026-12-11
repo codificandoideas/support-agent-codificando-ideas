@@ -1,4 +1,4 @@
-// review.html, fase 3: orden en el celular.
+// review.html, fase 3: orden en el celular y "No se pudo hacer".
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -59,6 +59,25 @@ async function main() {
   assert.ok(await y(page, "#approve") < aside.y + aside.height, "los botones siguen en la columna lateral");
   await page.context().close();
   console.log("✓ 1280 px: columna lateral con los botones y selector de pantalla, como antes.");
+
+  console.log("\n--- No se pudo hacer ---");
+  const XSS = "<img src=x onerror=alert(1)>";
+  ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending({ limitations: [XSS] })), MOBILE));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.isVisible("#faltantes"), true);
+  assert.equal(await page.locator("#faltantes img").count(), 0);
+  assert.deepEqual(await page.locator("#limitaciones li").allTextContents(), [XSS]);
+  assert.ok(await y(page, "#faltantes") < await y(page, "#approve"), "en el celular, antes de los botones");
+  await page.context().close();
+  ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending())));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.isHidden("#faltantes"), true);
+  await page.context().close();
+  // También tras decidir: el cliente sigue viendo lo que quedó fuera.
+  ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending({ status: "approved", limitations: ["Sin formulario"] }))));
+  await page.locator("#faltantes:not([hidden])").waitFor();
+  await page.context().close();
+  console.log("✓ Las limitaciones salen como texto, en cualquier estado; sin ninguna, la tarjeta no se ve.");
 }
 
 main()
