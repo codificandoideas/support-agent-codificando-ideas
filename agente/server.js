@@ -3330,12 +3330,21 @@ const server = http.createServer(async (req, res) => {
   const changeStatus = /^\/api\/change\/([a-z0-9-]+)$/.exec(req.url);
   if (req.method === "GET" && changeStatus) {
     try {
-      const entry = loadState()[changeStatus[1]];
+      const id = changeStatus[1];
+      const state = loadState();
+      const entry = state[id];
       if (!entry) return send(res, 404, { error: "Cambio no encontrado." });
       const status = isExpired(entry) ? "expired" : entry.status;
+      const publishingNow = publishing?.id === id;
+      // Una subida correcta posterior (p. ej. el reintento de /api/publish) también lo publicó: main solo avanza.
+      // Sin error ni output: el cliente nunca ve el error técnico.
+      const published = status !== "approved" || !entry.publish || publishingNow ? null
+        : entry.publish.ok || Object.values(state).some(other => other.publish?.ok && Date.parse(other.publish.at) > Date.parse(entry.publish.at));
       return send(res, 200, {
-        id: changeStatus[1],
+        id,
         status,
+        published,
+        publishing: publishingNow,
         instruction: entry.instruction,
         ref: entry.ref ?? null,
         explanation: entry.explanation || "",

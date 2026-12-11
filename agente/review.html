@@ -148,7 +148,10 @@
       approved: "¡Listo! Aprobaste el cambio; lo publicaremos en tu sitio en breve.",
       published: "¡Listo! El cambio ya está publicado en tu sitio.",
       rejected: "Cambio rechazado. El equipo revisará tu comentario.",
-      expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo."
+      expired: "Este cambio caducó sin decidirse y se descartó. Puedes pedirlo de nuevo.",
+      publishing: "¡Listo! Aprobaste el cambio; lo estamos publicando en tu sitio.",
+      publish_failed: "Aprobaste el cambio, pero aún no pudimos publicarlo en tu sitio. El equipo ya está avisado y lo resolverá.",
+      fallback: "No hay nada que revisar en este enlace. Si tienes dudas, escribe al equipo."
     };
     // 7 días si la API no manda expiresAt (dato viejo): mismo plazo que el servidor.
     const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -164,6 +167,7 @@
     };
     let current = null;
     let timer = null;
+    let refresh = null;
     const view = { page: "", mode: "preview" };
 
     // "index.html" → "Inicio", "blog/post.html" → "Blog / post": el cliente no piensa en archivos.
@@ -221,12 +225,17 @@
         return item;
       }));
       $("#faltantes").hidden = !lista.length;
-      $("#status").textContent = LABELS[change.status === "approved" && change.published === true ? "published" : change.status] || change.status;
+      // published: true (subido), false (falló la subida), null (sin AGENT_PUBLISH_CMD o dato viejo).
+      $("#status").textContent = change.status !== "approved" ? LABELS[change.status] || LABELS.fallback
+        : LABELS[change.publishing ? "publishing" : change.published === true ? "published" : change.published === false ? "publish_failed" : "approved"];
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
       setButtons(pending);
       $("#acciones").hidden = !pending;
 
       clearInterval(timer);
+      clearTimeout(refresh);
+      // shortcut: si un GET falla, la página deja de actualizarse sola; basta recargarla.
+      if (change.publishing) refresh = setTimeout(settled, 15000);
       $("#timer").hidden = !pending || Number.isNaN(expiresAt(change));
       if (!$("#timer").hidden) { tick(); timer = setInterval(tick, 1000); }
       $("#code").hidden = !change.diff;
@@ -285,6 +294,8 @@
       // Ya decidido (otra pestaña o la respuesta se perdió): se muestra el estado final, sin botones.
       const decided = /ya fue (aprobado|rechazado|descartado)/.exec(data.error)?.[1];
       if (response.status === 409 && decided) {
+        // Aprobado en otra pestaña: el GET dice si ya se publicó.
+        if (decided === "aprobado" && await settled()) return;
         return show({ ...current, status: { aprobado: "approved", rechazado: "rejected", descartado: "expired" }[decided], diff: null });
       }
       if (response.status === 409 && /en curso/.test(data.error)) {

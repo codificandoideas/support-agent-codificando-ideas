@@ -1,8 +1,39 @@
-// review.html, fase 3: orden en el celular y "No se pudo hacer".
+// review.html, fase 3: orden en el celular, "No se pudo hacer" y estado de la publicación (página con la API
+// simulada; GET /api/change/:id con el servidor real sobre un estado.json armado a mano).
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { chromium } = require("playwright");
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "review-fase3-"));
+const siteDir = path.join(tempRoot, "site");
+const previewDir = path.join(tempRoot, "previews");
+fs.mkdirSync(siteDir, { recursive: true });
+fs.writeFileSync(path.join(siteDir, "index.html"), "<!DOCTYPE html><html><body><h1>Hola</h1></body></html>");
+execFileSync("git", ["init", "-q", "-b", "main", siteDir]);
+execFileSync("git", ["-C", siteDir, "add", "-A"]);
+execFileSync("git", ["-C", siteDir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+const TOKEN = "token-de-prueba-123456";
+Object.assign(process.env, {
+  AGENT_SITE_DIR: siteDir,
+  AGENT_PREVIEW_DIR: previewDir,
+  AGENT_BACKUP_DIR: path.join(tempRoot, "backups"),
+  AGENT_SCREENSHOT_DIR: path.join(tempRoot, "screenshots"),
+  OLLAMA_URL: "http://127.0.0.1:1/api/chat",
+  OLLAMA_MODEL: "test-model",
+  AGENT_TOKEN: TOKEN
+});
+delete process.env.AGENT_DIRECT_MODE;
+delete process.env.AGENT_PUBLISH_CMD;
+const { server } = require("../agente/server");
+const auth = { Authorization: `Bearer ${TOKEN}` };
+let base;
+const get = async (id, headers = {}) => (await fetch(`${base}/api/change/${id}`, { headers })).json();
+const publishAgain = async () => (await fetch(`${base}/api/publish`, { method: "POST", headers: auth })).json();
+const ago = ms => new Date(Date.now() - ms).toISOString();
+const HOUR = 3600 * 1000;
 
 const BASE = "http://agente.test";
 const REVIEW_HTML = fs.readFileSync(path.join(__dirname, "../agente/review.html"), "utf8");
@@ -78,6 +109,83 @@ async function main() {
   await page.locator("#faltantes:not([hidden])").waitFor();
   await page.context().close();
   console.log("✓ Las limitaciones salen como texto, en cualquier estado; sin ninguna, la tarjeta no se ve.");
+
+  console.log("\n--- GET /api/change/:id: published y publishing ---");
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  const approvedAt = ago(3 * HOUR);
+  fs.mkdirSync(previewDir, { recursive: true });
+  fs.writeFileSync(path.join(previewDir, "estado.json"), JSON.stringify({
+    subido: { status: "approved", instruction: "a", updatedAt: approvedAt, publish: { ok: true, at: ago(3 * HOUR), output: "ok" } },
+    fallido: { status: "approved", instruction: "b", updatedAt: approvedAt, publish: { ok: false, at: ago(2 * HOUR), error: "host caído", output: "detalle del hosting" } },
+    "sin-publicar": { status: "approved", instruction: "c", updatedAt: approvedAt },
+    pendiente: { status: "pending", instruction: "d", updatedAt: ago(1000), publish: { ok: true, at: ago(4 * HOUR) } },
+    "sin-resultado": { status: "rejected", instruction: "e", updatedAt: approvedAt, limitations: ["Sin formulario"] },
+    ultimo: { status: "approved", instruction: "f", updatedAt: ago(HOUR) }
+  }));
+  assert.equal((await get("subido")).published, true);
+  const failed = await get("fallido");
+  assert.equal(failed.published, false);
+  assert.equal(failed.publishing, false);
+  assert.ok(!("error" in failed) && !("output" in failed), "sin error ni output");
+  assert.ok(!/host caído|detalle del hosting/.test(JSON.stringify(failed)), "el error técnico no sale ni dentro de otro campo");
+  assert.equal((await get("sin-publicar")).published, null);
+  assert.equal((await get("pendiente")).published, null, "solo los aprobados");
+  assert.deepEqual((await get("sin-resultado")).limitations, ["Sin formulario"], "respaldo sin result");
+
+  process.env.AGENT_PUBLISH_CMD = "sleep 1";
+  const slow = publishAgain();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const midway = await get("ultimo");
+  assert.equal(midway.publishing, true);
+  assert.equal(midway.published, null, "mientras sube no hay resultado");
+  assert.equal((await get("subido")).publishing, false, "solo el que se está subiendo");
+  assert.equal((await slow).published, true);
+  const after = await get("ultimo");
+  assert.equal(after.publishing, false);
+  assert.equal(after.published, true);
+  assert.equal((await get("fallido")).published, true, "el reintento correcto posterior subió también el aprobado anterior");
+  delete process.env.AGENT_PUBLISH_CMD;
+  console.log("✓ published true/false/null, publishing durante la subida, sin error ni output; un reintento correcto cubre a los anteriores.");
+
+  console.log("\n--- Textos de la publicación en la página ---");
+  for (const [extra, text] of [
+    [{ published: true }, "¡Listo! El cambio ya está publicado en tu sitio."],
+    [{ published: false }, "Aprobaste el cambio, pero aún no pudimos publicarlo en tu sitio. El equipo ya está avisado y lo resolverá."],
+    [{ published: null }, "¡Listo! Aprobaste el cambio; lo publicaremos en tu sitio en breve."],
+    [{ published: null, publishing: true }, "¡Listo! Aprobaste el cambio; lo estamos publicando en tu sitio."]
+  ]) {
+    ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending({ status: "approved", ...extra }))));
+    await page.waitForFunction(expected => document.querySelector("#status").textContent === expected, text);
+    await page.context().close();
+  }
+  ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending({ status: "finished" }))));
+  await page.waitForFunction(() => /No hay nada que revisar en este enlace/.test(document.querySelector("#status").textContent));
+  assert.ok(!/finished/.test(await page.textContent("#status")));
+  await page.context().close();
+  console.log("✓ Publicado, falló la subida, aprobado sin dato, publicando y respaldo para un estado sin texto.");
+
+  // Mientras sube, la página vuelve a preguntar a los 15 s.
+  let uploads = 0;
+  ({ page } = await open(REVIEW_HTML, "/review/abc", route =>
+    json(route, 200, pending({ status: "approved", ...(uploads++ ? { published: true, publishing: false } : { published: null, publishing: true }) }))));
+  await page.waitForFunction(() => /lo estamos publicando/.test(document.querySelector("#status").textContent));
+  await page.clock.fastForward(15000);
+  await page.waitForFunction(() => /ya está publicado/.test(document.querySelector("#status").textContent));
+  await page.context().close();
+  // 409 "ya fue aprobado": el GET dice si ya se publicó.
+  let approvedElsewhere = false;
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+    if (method === "POST") { approvedElsewhere = true; return json(route, 409, { success: false, error: "El cambio ya fue aprobado." }); }
+    return json(route, 200, approvedElsewhere ? pending({ status: "approved", published: true }) : pending());
+  }));
+  await page.locator("#approve:enabled").waitFor();
+  await page.click("#approve");
+  await page.click("#confirm-approve");
+  await page.waitForFunction(() => /ya está publicado/.test(document.querySelector("#status").textContent));
+  assert.equal(await page.isHidden("#acciones"), true);
+  await page.context().close();
+  console.log("✓ Publicando se actualiza solo; un 409 \"ya fue aprobado\" muestra si ya está publicado.");
 }
 
 main()
@@ -86,4 +194,8 @@ main()
     console.error("\nPRUEBA FALLIDA:", error);
     process.exitCode = 1;
   })
-  .finally(() => browser?.close());
+  .finally(() => {
+    browser?.close();
+    server.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
