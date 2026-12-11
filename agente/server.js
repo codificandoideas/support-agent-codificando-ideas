@@ -119,6 +119,8 @@ const PENDING_TTL_MS = (() => {
   return 60 * 60 * 1000;
 })();
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
+// Pasado este plazo desde la decisión, el enlace del cliente ya no muestra el pedido: solo el estado.
+const CLIENT_VIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function send(res, status, data, headers = {}) {
   res.writeHead(status, {
@@ -3340,6 +3342,11 @@ const server = http.createServer(async (req, res) => {
       // Sin error ni output: el cliente nunca ve el error técnico.
       const published = status !== "approved" || !entry.publish || publishingNow ? null
         : entry.publish.ok || Object.values(state).some(other => other.publish?.ok && Date.parse(other.publish.at) > Date.parse(entry.publish.at));
+      // Un enlace viejo reenviado no expone el pedido ni lo hecho; con contraseña o token se ve todo.
+      // "!(… <=)" para que una entrada sin updatedAt (ageMs NaN) también se recorte.
+      if (!authorized(req) && status !== "pending" && status !== "running" && !(ageMs(entry) <= CLIENT_VIEW_TTL_MS)) {
+        return send(res, 200, { id, status, published, publishing: publishingNow });
+      }
       return send(res, 200, {
         id,
         status,

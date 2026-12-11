@@ -77,7 +77,7 @@
         <p id="status" role="status" aria-live="polite">Cargando…</p>
         <p id="timer" hidden></p>
       </section>
-      <section class="card">
+      <section class="card" id="pedido">
         <h2>Lo que pediste</h2>
         <p id="instruction"></p>
       </section>
@@ -230,6 +230,9 @@
       $("#status").textContent = change.status !== "approved" ? LABELS[change.status] || LABELS.fallback
         : LABELS[change.publishing ? "publishing" : change.published === true ? "published" : change.published === false ? "publish_failed" : "approved"];
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
+      // Pasados 7 días de decidido, el servidor ya no manda el pedido a quien abre el enlace sin contraseña.
+      $("#pedido").hidden = !change.instruction;
+      if (!change.instruction && !pending) $("#status").textContent += " Por privacidad, el detalle de este pedido ya no se muestra.";
       setButtons(pending);
       $("#acciones").hidden = !pending;
 

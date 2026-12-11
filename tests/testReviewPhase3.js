@@ -214,6 +214,32 @@ async function main() {
   assert.equal(await page.locator("#timer.poco").count(), 0, "con el plazo renovado ya no está en rojo");
   await page.context().close();
   console.log("✓ Rojo en el último cuarto del plazo; tras un rebase el contador toma el expiresAt nuevo.");
+
+  console.log("\n--- Privacidad: enlaces decididos hace más de 7 días ---");
+  const DAY = 24 * HOUR;
+  fs.writeFileSync(path.join(previewDir, "estado.json"), JSON.stringify({
+    viejo: { status: "approved", instruction: "Pon mi teléfono 555-1234", explanation: "x", modifiedFiles: ["index.html"], updatedAt: ago(8 * DAY), publish: { ok: true, at: ago(8 * DAY) } },
+    reciente: { status: "approved", instruction: "Pon mi correo", updatedAt: ago(6 * DAY), publish: { ok: true, at: ago(6 * DAY) } },
+    sinFecha: { status: "rejected", instruction: "Pon mi dirección", reason: "no" }
+  }));
+  const old = await get("viejo");
+  assert.deepEqual(old, { id: "viejo", status: "approved", published: true, publishing: false });
+  assert.equal((await get("viejo", auth)).instruction, "Pon mi teléfono 555-1234", "con Bearer se ve todo");
+  const basic = { Authorization: `Basic ${Buffer.from(`cliente:${TOKEN}`).toString("base64")}` };
+  assert.equal((await get("viejo", basic)).instruction, "Pon mi teléfono 555-1234", "con la contraseña se ve todo");
+  assert.equal((await get("sinFecha")).instruction, undefined, "sin updatedAt también se recorta");
+  assert.equal((await get("reciente")).instruction, "Pon mi correo", "a los 6 días todavía se ve");
+  ({ page } = await open(REVIEW_HTML, "/review/viejo", route => json(route, 200, old)));
+  await page.waitForFunction(() => /Por privacidad/.test(document.querySelector("#status").textContent));
+  assert.equal(await page.textContent("#status"), "¡Listo! El cambio ya está publicado en tu sitio. Por privacidad, el detalle de este pedido ya no se muestra.");
+  assert.equal(await page.isHidden("#pedido"), true);
+  await page.context().close();
+  ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending())));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.isVisible("#pedido"), true);
+  assert.ok(!/privacidad/.test(await page.textContent("#status")));
+  await page.context().close();
+  console.log("✓ Sin contraseña, a los 8 días solo { id, status, published, publishing }; con Bearer, contraseña o a los 6 días, todo.");
 }
 
 main()
