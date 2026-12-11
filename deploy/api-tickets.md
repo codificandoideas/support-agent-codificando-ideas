@@ -12,7 +12,9 @@ consulta `GET /api/change/<id>` cada minuto o dos hasta que el estado sea final
 `Authorization: Bearer <AGENT_TOKEN>` en `POST /api/change`, `POST /api/publish` y `GET /api/health`
 (sin token: `401 { "error": "Falta la contraseña del agente." }`). Si el agente no tiene `AGENT_TOKEN`, solo
 acepta acceso local. `GET /api/change/<id>` y aprobar/rechazar no lo piden (los protege el id secreto), pero
-sin token `result` y `diff` vienen en `null`.
+sin token `result` y `diff` vienen en `null`, y a los 7 días de decidido el GET devuelve solo
+`{ id, status, published, publishing }` (privacidad del enlace del cliente). Si el sistema de tickets consulta
+después, debe mandar el Bearer.
 
 Un `POST` con cabecera `Origin` distinta del propio agente recibe `403`; un `Host` desconocido, también `403`.
 
@@ -78,10 +80,13 @@ Respuestas:
 
 ## GET /api/change/<id>
 
-`200` con `{ id, status, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, diff }`, o
+`200` con `{ id, status, published, publishing, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
 `404 { "error": "Cambio no encontrado." }`. Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
 `limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
-no hay; van sin token. `rawInstruction` (solo si se limpió el ticket) está en el estado, no en esta respuesta.
+no hay; van sin token. `published` es `true` (subido al hosting, también si lo cubrió una subida correcta
+posterior), `false` (falló la subida) o `null` (no está `approved`, no hay `AGENT_PUBLISH_CMD` o se está subiendo);
+`publishing` es `true` mientras se sube este cambio. `ttlMs` es el plazo total de la vista previa
+(`AGENT_PENDING_TTL_MS`) mientras está `pending`, si no `null`. `rawInstruction` (solo si se limpió el ticket) está en el estado, no en esta respuesta.
 Pedido mixto ("cambia el teléfono a 555-4321 y agrega una sección de testimonios"): la parte que crea algo nuevo
 se separa antes del modelo, que solo recibe la otra; `instruction` sigue siendo el pedido completo y cada parte
 separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también en `change.failed`.
@@ -143,7 +148,7 @@ frase, sin rutas del servidor; el detalle está en `GET /api/change/<id>`.
 | `change.failed` | `instruction`, `error`, `code`, `limitations` | error técnico (para el operador) |
 | `change.expired` | `instruction` | la vista previa caducó sin decisión |
 | `change.approved` | `published` (`true`, `false`, o `null` sin `AGENT_PUBLISH_CMD`) | aprobado; sale **después** de intentar publicar |
-| `change.rejected` | `reason` | rechazado |
+| `change.rejected` | `reason` | rechazado. `reason` es el comentario del cliente: úsalo para reabrir el ticket; el agente no rehace el cambio por su cuenta. Sin `AGENT_NOTIFY_URL`, el sistema de tickets no se entera: el motivo queda en `historial.jsonl` y en `estado.json` (30 días; el GET lo devuelve sin token los primeros 7 y con token después) |
 | `change.approve_failed` | `code`, `message` | aprobar falló y el cambio sigue `pending` |
 | `publish.ok` | `commit` | se subió al hosting |
 | `publish.failed` | `commit`, `error`, `code` (solo `publish_interrupted`) | falló la subida al hosting; el cambio sigue aprobado |
@@ -185,3 +190,8 @@ Códigos:
   `event` + `id` + `at`. Responde enseguida y procesa después.
 - El orden de llegada no está garantizado y un aviso puede perderse: ante la duda, `GET /api/change/<id>`
   hasta un estado final.
+
+## Límites conocidos
+
+- La vista previa no arregla el JS que arma rutas que empiezan con `/` (p. ej. `fetch("/datos.json")`): en
+  `/preview/<id>/` apuntan a la raíz del agente y fallan, aunque en el sitio publicado funcionen (#26).
