@@ -630,6 +630,34 @@ async function main() {
       assert.equal(events("change.pending", withPdf.json.id)[0].body.limitations[0], "El adjunto factura.pdf no se usó: solo se aceptan imágenes (PNG, JPG, GIF, WebP, AVIF, ICO o SVG) de hasta 2 MB.");
       assert.equal((await decide(withPdf.json.id, "reject", { reason: "prueba" })).status, 200);
       console.log("✓ La nota del PDF saltado llega en el webhook change.pending.");
+
+      // Pedido mixto: el modelo recibe solo la parte posible. Con comillas invertidas: testTicket.js exige que sus literales no se separen.
+      const mixedText = `Cambia el teléfono a 555-4321 y agrega una sección de testimonios`;
+      const plans = [];
+      const beforeMixed = global.fetch;
+      global.fetch = (url, options) => {
+        const prompt = String(url).startsWith("http://127.0.0.1:1/") && JSON.parse(options.body).messages.map(message => message.content).join("\n");
+        if (prompt && prompt.includes("agente de mantenimiento web")) plans.push(prompt);
+        return beforeMixed(url, options);
+      };
+      title = "Mixto";
+      let mixed;
+      try {
+        mixed = await post({ instruction: mixedText });
+        await until(() => events("change.pending", mixed.json.id).length, "change.pending del pedido mixto");
+      } finally {
+        global.fetch = beforeMixed;
+      }
+      assert.ok(plans.length && plans.every(prompt => prompt.includes("Cambia el teléfono a 555-4321") && !prompt.includes("testimonios")), "el modelo solo ve la parte posible");
+      const mixedNote = 'No se hizo: "agrega una sección de testimonios". El agente solo edita lo que ya existe; agregar secciones o bloques nuevos no se puede.';
+      const mixedPending = events("change.pending", mixed.json.id)[0].body;
+      assert.equal(mixedPending.instruction, mixedText);
+      assert.equal(mixedPending.limitations[0], mixedNote);
+      const mixedEntry = await getChange(mixed.json.id);
+      assert.equal(mixedEntry.instruction, mixedText);
+      assert.equal(mixedEntry.limitations[0], mixedNote);
+      assert.equal((await decide(mixed.json.id, "reject", { reason: "prueba" })).status, 200);
+      console.log("✓ Pedido mixto: el modelo recibe solo el teléfono; GET y change.pending llevan el pedido completo y la limitación.");
     } finally {
       global.fetch = beforeTicket;
     }

@@ -7,7 +7,7 @@ const { domainToUnicode } = require("node:url");
 
 const { inspectSite } = require("./browser");
 const { pick, mentionsImage } = require("./concepts");
-const { cleanTicket, isEnglish, vagueRequest } = require("./ticket");
+const { cleanTicket, isEnglish, vagueRequest, splitImpossible } = require("./ticket");
 const {
   verifyChange,
   verifyCurrentState,
@@ -2548,7 +2548,8 @@ async function changeInBranch(instruction, images, id = newChangeId()) {
       "commit", "-m", `Cambio ${id}: ${instruction.slice(0, 72)}`
     );
 
-    saveState(id, { status: "pending", branch, instruction, explanation: result.explanation || "", modifiedFiles: result.modifiedFiles });
+    // Pedido mixto: startChange ya guardó el pedido completo; el modelo recibió solo la parte posible.
+    saveState(id, { status: "pending", branch, instruction: loadState()[id]?.instruction ?? instruction, explanation: result.explanation || "", modifiedFiles: result.modifiedFiles });
 
     return {
       ...result,
@@ -3078,7 +3079,8 @@ function handleChange(instruction, images = [], id = undefined) {
 // Lo que puede fallar antes de empezar falla aquí (mismo código de siempre); el resto corre en segundo plano y su
 // resultado (lo que antes devolvía POST, con httpStatus) queda en estado.json para GET /api/change/<id>.
 // Un proxy o túnel corta a los 60-100 s y el flujo tarda minutos.
-function startChange(instruction, images, base, ref, rawInstruction, skippedNotes = []) {
+// modelInstruction: lo que recibe el modelo si no es el pedido entero (pedido mixto con una parte imposible).
+function startChange(instruction, images, base, ref, rawInstruction, skippedNotes = [], modelInstruction = instruction) {
   if (changeInProgress) {
     throw Object.assign(new Error("Ya hay un cambio en curso."), { code: "CHANGE_IN_PROGRESS" });
   }
@@ -3093,7 +3095,7 @@ function startChange(instruction, images, base, ref, rawInstruction, skippedNote
   // Para no repetir DISK_FULL si el manejador de error ya lo mandó y luego falla también el saveState final.
   let diskFullSent = false;
   // handleChange toma el candado sin esperar (withLock no hace await antes): no cabe otro cambio entre medio.
-  handleChange(instruction, images, id).then(result => {
+  handleChange(modelInstruction, images, id).then(result => {
     if (skippedNotes.length) result.limitations = [...skippedNotes, ...(result.limitations || [])];
     if (result.previewPath) {
       result.previewUrl = `${base}${result.previewPath}`;
@@ -3492,7 +3494,10 @@ const server = http.createServer(async (req, res) => {
       else notify("change.not_possible", { id, ref: ref ?? null, instruction, message, code: "not_spanish", limitations: skipped });
       return send(res, 202, { id, statusUrl: `/api/change/${id}` });
     }
-    const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction, skipped);
+    // Con la parte imposible mezclada el modelo tampoco hacía la posible: solo recibe esta y la otra se avisa.
+    const split = splitImpossible(instruction);
+    const notes = (split?.impossible || []).map(text => `No se hizo: "${text}". El agente solo edita lo que ya existe; agregar secciones o bloques nuevos no se puede.`);
+    const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction, [...notes, ...skipped], split?.possible);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });
   } catch (error) {
     if (error.code === "CHANGE_IN_PROGRESS") {

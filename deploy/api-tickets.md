@@ -82,6 +82,9 @@ Respuestas:
 `404 { "error": "Cambio no encontrado." }`. Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
 `limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
 no hay; van sin token. `rawInstruction` (solo si se limpió el ticket) está en el estado, no en esta respuesta.
+Pedido mixto ("cambia el teléfono a 555-4321 y agrega una sección de testimonios"): la parte que crea algo nuevo
+se separa antes del modelo, que solo recibe la otra; `instruction` sigue siendo el pedido completo y cada parte
+separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también en `change.failed`.
 
 `status`:
 
