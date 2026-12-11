@@ -58,6 +58,12 @@
     @media (max-width: 760px) {
       main { grid-template-columns: 1fr; padding: .75rem; }
       .celular iframe { width: 100%; }
+      /* En el celular los botones van tras la vista previa: primero se ve el cambio y luego se decide. */
+      aside { display: contents; }
+      .acciones { order: 1; }
+      #code { order: 2; }
+      /* La pantalla ya es la del celular: el selector no aporta nada. */
+      .grupo[aria-label="Pantalla"] { display: none; }
     }
   </style>
 </head>
@@ -247,6 +253,8 @@
 
     async function decide(action, reason, attempt = 0) {
       setButtons(false);
+      // En el celular el estado queda arriba, lejos de los botones: así se ve "Procesando…" o el error.
+      $("#status").scrollIntoView({ block: "nearest" });
       if (!attempt) $("#status").textContent = "Procesando…";
 
       let response;
