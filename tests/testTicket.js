@@ -62,7 +62,9 @@ const literal = source => JSON.parse(`"${source}"`);
 const benchText = fs.readFileSync(path.join(__dirname, "benchGemma.js"), "utf8");
 const casesBlock = benchText.slice(benchText.indexOf("const CASES = ["), benchText.indexOf("\n];", benchText.indexOf("const CASES = [")));
 const bench = [...casesBlock.matchAll(/^\s*\["((?:[^"\\]|\\.)*)"/gm), ...benchText.matchAll(/^CASES\.push\(\["((?:[^"\\]|\\.)*)"/gm)].map(match => literal(match[1]));
-assert.equal(bench.length, 17);
+assert.equal(bench.length, 18);
+// El caso 18 es el pedido mixto de esta prueba: el único que sí se separa.
+assert.ok(splitImpossible(bench.pop()));
 
 const CALL = /(?:instruction:\s*|\b(?:handleChange|performChange|runChange|startChange|verifyChange|singlePageRequest|prepare|namedPages|selectContext|strip|check)\(\s*)"((?:[^"\\]|\\.)*)"/g;
 const existing = new Set();

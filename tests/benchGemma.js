@@ -67,6 +67,10 @@ const CASES = [
 // 17 fuera del bloque CASES: testTicket.js cuenta sus 16 literales. "en <página>" sin "página de".
 CASES.push(["Cambia el título de la portada a \"Diseño web en Monterrey\" y en contacto pon el horario 10 a 19",
   f => /<h1>\s*Diseño web en Monterrey\s*<\/h1>/.test(f["index.html"]) && has(f["contacto.html"], "10 a 19") && !f["contacto.html"].includes("9 a 18")]);
+// 18. Pedido mixto: la parte imposible se separa antes del modelo (como en POST /api/change) y se avisa en limitations.
+CASES.push(["Cambia el teléfono a 555-4321 y agrega una sección de testimonios",
+  (f, snapshot, summary) => PAGES.every(p => has(f[p], "555-4321")) && !Object.values(f).some(text => /testimonio/i.test(text))
+    && (summary.limitations || []).some(text => /secci[oó]n/i.test(text))]);
 
 function readAll(dir, prefix = "") {
   const files = {};
@@ -124,16 +128,20 @@ if (process.argv[2] === "--child") {
   };
 
   const { handleChange, parseImage } = require("../agente/server");
+  const { splitImpossible } = require("../agente/ticket");
   const images = (opts.images || []).map(file => parseImage({ base64: fs.readFileSync(file).toString("base64"), name: path.basename(file) }));
   const start = Date.now();
-  handleChange(instruction, images).then(result => ({
+  // Como POST /api/change: el modelo recibe solo la parte posible y la otra va al inicio de limitations.
+  const split = splitImpossible(instruction);
+  handleChange(split?.possible ?? instruction, images).then(result => ({
     status: result.status || (result.applied ? "applied" : "rejected"), applied: !!result.applied, attempts: result.attempts,
     modified: result.modifiedFiles, message: result.message,
+    limitations: [...(split?.impossible || []).map(text => `No se hizo: "${text}"`), ...(result.limitations || [])],
     issues: (result.issues || result.verification?.issues || result.review?.issues || []).slice(0, 4)
   }), error => ({ status: "error", applied: false, message: error.message })).then(async summary => {
     await new Promise(resolve => setTimeout(resolve, 200)); // deja terminar los clone().json() pendientes
     const files = readAll(siteDir);
-    process.stdout.write("\nBENCH " + JSON.stringify({ index, instruction, ...summary, correct: !!check(files, snapshot), seconds: (Date.now() - start) / 1000, calls }) + "\n");
+    process.stdout.write("\nBENCH " + JSON.stringify({ index, instruction, ...summary, correct: !!check(files, snapshot, summary), seconds: (Date.now() - start) / 1000, calls }) + "\n");
     fs.rmSync(root, { recursive: true, force: true });
     process.exit(0);
   });
