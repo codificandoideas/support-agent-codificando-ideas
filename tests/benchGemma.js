@@ -64,6 +64,9 @@ const CASES = [
     { setup: dir => Object.keys(readAll(dir)).filter(file => /\.(html|css)$/.test(file))
       .forEach(file => edit(dir, file, t => t.replace(/\r?\n/g, "\r\n"))) }]
 ];
+// 17 fuera del bloque CASES: testTicket.js cuenta sus 16 literales. "en <página>" sin "página de".
+CASES.push(["Cambia el título de la portada a \"Diseño web en Monterrey\" y en contacto pon el horario 10 a 19",
+  f => /<h1>\s*Diseño web en Monterrey\s*<\/h1>/.test(f["index.html"]) && has(f["contacto.html"], "10 a 19") && !f["contacto.html"].includes("9 a 18")]);
 
 function readAll(dir, prefix = "") {
   const files = {};
