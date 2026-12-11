@@ -3356,6 +3356,8 @@ const server = http.createServer(async (req, res) => {
         // Lo que antes devolvía POST /api/change (previewUrl, reviewUrl, error...); null mientras está "running".
         result: authorized(req) ? entry.result || null : null,
         expiresAt: status === "pending" ? new Date(Date.parse(entry.updatedAt) + PENDING_TTL_MS).toISOString() : null,
+        // La página pone el contador en rojo según el plazo real (AGENT_PENDING_TTL_MS), no un fijo de 24 h.
+        ttlMs: status === "pending" ? PENDING_TTL_MS : null,
         // El código exacto que entraría al sitio: el sandbox solo protege la vista previa, no el sitio real.
         // Las imágenes subidas (un SVG pesa megas) se listan en vez de volcarlas al diff.
         // Solo para el equipo (con contraseña, o en local sin AGENT_TOKEN): al cliente el código lo confunde.

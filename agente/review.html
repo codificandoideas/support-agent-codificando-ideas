@@ -153,7 +153,7 @@
       publish_failed: "Aprobaste el cambio, pero aún no pudimos publicarlo en tu sitio. El equipo ya está avisado y lo resolverá.",
       fallback: "No hay nada que revisar en este enlace. Si tienes dudas, escribe al equipo."
     };
-    // 7 días si la API no manda expiresAt (dato viejo): mismo plazo que el servidor.
+    // Respaldo para la API vieja, que no mandaba expiresAt: creación + 7 días.
     const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
     const GENERIC_ERROR = "Algo falló de nuestro lado. Intenta de nuevo en unos minutos; si sigue pasando, avísale al equipo.";
     const OFFLINE = "No pudimos conectar con el servidor. Revisa tu conexión a internet e intenta de nuevo.";
@@ -198,7 +198,8 @@
       const left = expires - Date.now();
       if (left <= 0) return show({ ...current, status: "expired", diff: null });
       $("#timer").textContent = `Caduca el ${new Date(expires).toLocaleString("es", { dateStyle: "long", timeStyle: "short" })}.`;
-      $("#timer").classList.toggle("poco", left < 24 * 60 * 60000);
+      // Rojo en el último cuarto del plazo (15 min de 1 h), como mucho las últimas 24 h; sin ttlMs, las últimas 24 h.
+      $("#timer").classList.toggle("poco", left < Math.min(24 * 60 * 60000, (current.ttlMs || Infinity) / 4));
     }
 
     function setButtons(enabled) {
@@ -310,6 +311,9 @@
       if (response.status === 409 && /revísala/.test(data.error)) {
         load();
         $("#status").textContent = data.error;
+        // El rebase renueva el plazo: el contador toma la fecha nueva.
+        fetch(`/api/change/${id}`).then(r => r.json())
+          .then(change => { if (change.expiresAt) { current.expiresAt = change.expiresAt; tick(); } }).catch(() => {});
         return setButtons(true);
       }
       if (response.status >= 500 && await settled()) return;

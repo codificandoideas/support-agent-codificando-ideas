@@ -131,6 +131,8 @@ async function main() {
   assert.ok(!/host caído|detalle del hosting/.test(JSON.stringify(failed)), "el error técnico no sale ni dentro de otro campo");
   assert.equal((await get("sin-publicar")).published, null);
   assert.equal((await get("pendiente")).published, null, "solo los aprobados");
+  assert.ok((await get("pendiente")).ttlMs > 0, "ttlMs solo en los pendientes");
+  assert.equal((await get("subido")).ttlMs, null);
   assert.deepEqual((await get("sin-resultado")).limitations, ["Sin formulario"], "respaldo sin result");
 
   process.env.AGENT_PUBLISH_CMD = "sleep 1";
@@ -186,6 +188,32 @@ async function main() {
   assert.equal(await page.isHidden("#acciones"), true);
   await page.context().close();
   console.log("✓ Publicando se actualiza solo; un 409 \"ya fue aprobado\" muestra si ya está publicado.");
+
+  console.log("\n--- Contador según el plazo real ---");
+  const MIN = 60000;
+  for (const [left, poco] of [[50 * MIN, false], [10 * MIN, true]]) {
+    ({ page } = await open(REVIEW_HTML, "/review/abc", route => json(route, 200, pending({ expiresAt: new Date(NOW + left).toISOString(), ttlMs: 60 * MIN }))));
+    await page.locator("#timer:not([hidden])").waitFor();
+    assert.equal(await page.locator("#timer.poco").count(), poco ? 1 : 0, `${left / MIN} min de 60`);
+    await page.context().close();
+  }
+  // Rebase: el servidor renueva el plazo y el contador toma la fecha nueva.
+  let rebased = false;
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+    if (method === "POST") {
+      rebased = true;
+      return json(route, 409, { success: false, error: "Tu sitio cambió mientras revisabas. Actualizamos la vista previa con la versión actual: revísala y vuelve a aceptar." });
+    }
+    return json(route, 200, pending({ ttlMs: 60 * MIN, expiresAt: new Date(NOW + (rebased ? 60 : 10) * MIN).toISOString() }));
+  }));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.textContent("#timer"), "Caduca el 10 de enero de 2026 a las 12:10.");
+  await page.click("#approve");
+  await page.click("#confirm-approve");
+  await page.waitForFunction(() => /13:00/.test(document.querySelector("#timer").textContent));
+  assert.equal(await page.locator("#timer.poco").count(), 0, "con el plazo renovado ya no está en rojo");
+  await page.context().close();
+  console.log("✓ Rojo en el último cuarto del plazo; tras un rebase el contador toma el expiresAt nuevo.");
 }
 
 main()
