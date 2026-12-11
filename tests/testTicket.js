@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { cleanTicket, isEnglish, vagueRequest } = require("../agente/ticket");
+const { cleanTicket, isEnglish, vagueRequest, splitImpossible } = require("../agente/ticket");
 
 assert.equal(isEnglish("Change the phone number only on the contact page to 555-1234"), true);
 assert.equal(isEnglish('cambia el botón a "Book now"'), false);
@@ -48,12 +48,21 @@ const quoted = "En la portada cambia:\n> Bienvenidos a nuestra tienda\npor:\n> B
 assert.deepEqual(cleanTicket(quoted), { text: quoted, cleaned: false });
 assert.equal(cleanTicket("Cambia el título a Hola\n\n> Hola, ¿qué necesitas?\n> Ana").text, "Cambia el título a Hola");
 
+assert.deepEqual(splitImpossible("Cambia el teléfono a 555-4321 y agrega una sección de testimonios"), { possible: "Cambia el teléfono a 555-4321", impossible: ["agrega una sección de testimonios"] });
+assert.equal(splitImpossible("Agrega una sección nueva de testimonios en la portada"), null, "solo imposible: sigue como hoy");
+assert.equal(splitImpossible('cambia el texto a "Agrega una sección y listo"'), null, "entre comillas");
+assert.equal(splitImpossible("agrega una imagen del equipo y cambia el título a Hola"), null, "una imagen sí se puede");
+assert.equal(splitImpossible("agrega un servicio igual a los otros y cambia el color a azul"), null, "repetir un bloque sí se puede");
+assert.deepEqual(splitImpossible("Cambia el horario a 10 a 19 y agrega una sección de preguntas y respuestas")?.impossible, ["agrega una sección de preguntas y respuestas"]);
+// Ante la duda no se separa: editar lo que ya hay, una cita sin cerrar, o una parte que pierde su contexto.
+for (const text of ["cambia el título a Hola y pon secciones con más espacio", "cambia el título a Hola y pon testimonios en negrita", "cambia el texto a 'Hola, agrega una sección de testimonios", "agrega una sección nueva y cambia su fondo a azul", "En la portada, agrega una sección de testimonios y cambia el título a Hola"]) assert.equal(splitImpossible(text), null, text);
+
 // Las instrucciones reales de las pruebas no deben cambiar ni bloquearse. Se leen del texto: cargar benchGemma.js arrancaría el bench real.
 const literal = source => JSON.parse(`"${source}"`);
 const benchText = fs.readFileSync(path.join(__dirname, "benchGemma.js"), "utf8");
 const casesBlock = benchText.slice(benchText.indexOf("const CASES = ["), benchText.indexOf("\n];", benchText.indexOf("const CASES = [")));
-const bench = [...casesBlock.matchAll(/^\s*\["((?:[^"\\]|\\.)*)"/gm)].map(match => literal(match[1]));
-assert.equal(bench.length, 16);
+const bench = [...casesBlock.matchAll(/^\s*\["((?:[^"\\]|\\.)*)"/gm), ...benchText.matchAll(/^CASES\.push\(\["((?:[^"\\]|\\.)*)"/gm)].map(match => literal(match[1]));
+assert.equal(bench.length, 17);
 
 const CALL = /(?:instruction:\s*|\b(?:handleChange|performChange|runChange|startChange|verifyChange|singlePageRequest|prepare|namedPages|selectContext|strip|check)\(\s*)"((?:[^"\\]|\\.)*)"/g;
 const existing = new Set();
@@ -70,6 +79,7 @@ for (const instruction of [...bench, ...existing]) {
   assert.deepEqual(cleanTicket(instruction), { text: instruction, cleaned: false }, instruction);
   assert.equal(isEnglish(instruction), false, instruction);
   assert.equal(vagueRequest(instruction, false), null, instruction);
+  assert.equal(splitImpossible(instruction), null, instruction);
 }
 
 console.log("OK testTicket");

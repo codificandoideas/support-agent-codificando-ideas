@@ -79,4 +79,39 @@ function vagueRequest(text, hasImages) {
   };
 }
 
-module.exports = { cleanTicket, isEnglish, vagueRequest };
+// Pedido mixto ("cambia X y agrega una sección"): la parte que crea algo nuevo se separa antes del modelo.
+const REQUEST_VERB = "(?:cambia|cambiar|cambien|pon|poner|pongan|agrega|agregar|agreguen|añade|quita|quitar|reemplaza|actualiza|elimina|borra|sube|usa|crea|inserta|incluye|haz|modifica|corrige)(?![\\p{L}])";
+const CLAUSE_BREAK = new RegExp(`(?:\\s+y\\s+|[,;.]\\s+|\\s*\\n\\s*)(?=${REQUEST_VERB})`, "giu");
+// Lo citado (cerrado o no) no se parte: "Agrega una sección y listo" entre comillas es el texto a poner.
+const QUOTED = /"[^"]*(?:"|$)|“[^”]*(?:”|$)|«[^»]*(?:»|$)|(^|\s)['‘][^'‘’\n]*(?:['’](?=$|[\s\p{P}])|(?=\n|$))/gu;
+// Galería, video, mapa o menú solo con "nuevo/a": "agrega un mapa de cómo llegar" puede ser editar el que ya hay.
+const NEW_THING = /^(agrega|agregar|agreguen|anade|anadir|anadan|crea|crear|creen|inserta|insertar|inserten|incluye|incluir|incluyan|pon|poner|pongan)\s+((?:un|una|unos|unas|otra|otro)\s+)?(nuev[oa]s?\s+)?(?:(seccion(?:es)?|apartados?|paginas?|formularios?|testimonios?|blogs?|tiendas?|carritos?|chat|chatbot)|galerias?|videos?|mapas?|menus?)(\s+nuev[oa]s?)?(?!\p{L})/u;
+const isNewThing = clause => {
+  const match = NEW_THING.exec(clause.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
+  if (!match) return false;
+  const [, verb, article, newBefore, noun, newAfter] = match;
+  // "pon testimonios en negrita" edita lo que hay: con pon/incluye el sustantivo solo cuenta con artículo o "nuevo/a".
+  return !!(noun || newBefore || newAfter) && !!(article || newBefore || newAfter || !/^(?:pon|inclu)/.test(verb));
+};
+// Una parte sin verbo ("En la portada, ...") o que se refiere a lo separado ("cambia su fondo") pierde su contexto.
+const HAS_VERB = new RegExp(`(?<!\\p{L})${REQUEST_VERB}`, "iu");
+const REFERS_BACK = /(?<!\p{L})(?:su|sus|ahí|allí|ella|ellas)(?!\p{L})/iu;
+
+function splitImpossible(text) {
+  text = String(text);
+  // Mismo largo que el original: los cortes se buscan en el texto sin citas y se aplican al original.
+  const masked = text.replace(QUOTED, match => "x".repeat(match.length));
+  const clauses = [];
+  let from = 0;
+  for (const match of masked.matchAll(CLAUSE_BREAK)) {
+    clauses.push(text.slice(from, match.index).trim());
+    from = match.index + match[0].length;
+  }
+  clauses.push(text.slice(from).trim());
+  const impossible = clauses.filter(isNewThing);
+  const possible = clauses.filter(clause => clause && !isNewThing(clause));
+  if (possible.some(clause => !HAS_VERB.test(clause) || REFERS_BACK.test(clause))) return null;
+  return impossible.length && possible.length ? { possible: possible.join(" y "), impossible } : null;
+}
+
+module.exports = { cleanTicket, isEnglish, vagueRequest, splitImpossible };
