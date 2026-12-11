@@ -1,0 +1,14 @@
+# Para "sudo systemctl edit ollama" (queda en /etc/systemd/system/ollama.service.d/override.conf).
+# Después: sudo systemctl restart ollama
+[Service]
+# Solo local: los agentes llaman a agente/changeVerifier.js, OLLAMA_URL (http://127.0.0.1:11434/api/chat).
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+# En CPU más slots no aceleran (se reparten los núcleos); con GPU, 2-4.
+Environment="OLLAMA_NUM_PARALLEL=1"
+# Un solo modelo para todos los clientes (mismo OLLAMA_MODEL en cada agente.env).
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+# Igual a OLLAMA_NUM_CTX del agente (agente/changeVerifier.js, NUM_CTX; 32768 por defecto).
+Environment="OLLAMA_CONTEXT_LENGTH=32768"
+Environment="OLLAMA_MAX_QUEUE=32"
+# El keep_alive lo manda el agente en cada petición (agente/changeVerifier.js, KEEP_ALIVE): vale el OLLAMA_KEEP_ALIVE
+# del agente.env, no uno puesto aquí.

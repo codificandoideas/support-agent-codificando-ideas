@@ -1,0 +1,25 @@
+# fail2ban para los agentes: banea IPs que acumulan 401 (token malo) o 429 (límite de nginx) en el access_log de
+# deploy/nginx-agente.conf.ejemplo (formato combined). Dos archivos: copia cada sección sin el "#" del principio.
+#
+# ---- /etc/fail2ban/filter.d/agente.conf ----
+# [Definition]
+# failregex = ^<HOST> \S+ \S+ \[[^\]]*\] "[A-Z]+ [^"]*" (401|429) 
+# ignoreregex =
+#
+# ---- /etc/fail2ban/jail.d/agente.local ----
+# [agente]
+# enabled  = true
+# port     = http,https
+# filter   = agente
+# logpath  = /var/log/nginx/agente-*.access.log
+# maxretry = 10
+# findtime = 10m
+# bantime  = 1h
+# # Si el sistema de tickets tiene mal el token, sin esto queda baneado (y el monitor también).
+# ignoreip = 127.0.0.1/8 ::1 IP_TICKETS IP_MONITOR
+#
+# Cómo probarlo (cuenta los aciertos sobre el log real):
+#   fail2ban-regex /var/log/nginx/agente-CLIENTE.access.log /etc/fail2ban/filter.d/agente.conf
+# Activarlo y ver los baneos:
+#   sudo systemctl reload fail2ban && sudo fail2ban-client status agente
+# Desbanear: sudo fail2ban-client set agente unbanip <IP>

@@ -1,0 +1,76 @@
+# nginx delante de los agentes: copiar a /etc/nginx/sites-available/agente-CLIENTE y enlazar en sites-enabled.
+# Un subdominio por cliente es obligatorio: montarlo bajo una ruta (/clienteA/) se rompe, porque review.html y
+# chat.html llaman a rutas absolutas /api/... No uses Cloudflare Tunnel: corta a ~100 s (aprobar con publicación tarda
+# más) y fail2ban deja de ver las IPs reales.
+# Cambia CLIENTE, DOMINIO y PUERTO (= AGENT_PORT de su agente.env). Los bloques "default" van una sola vez en el servidor.
+
+# Va en el bloque http{} (p. ej. /etc/nginx/conf.d/agente-limites.conf), una sola vez para todos los clientes:
+# limit_req_zone $binary_remote_addr zone=agente:10m rate=20r/m;
+
+# Un Host ajeno (o una IP a pelo) no llega a ningún agente: en 443 se corta el TLS y en 80 se cierra sin respuesta.
+# Choca con el default_server de /etc/nginx/sites-enabled/default de Ubuntu: borra ese enlace.
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    ssl_reject_handshake on;
+}
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    return 444;
+}
+
+server {
+    # El HTTPS y la redirección de 80 a https los pone `sudo certbot --nginx -d agente-CLIENTE.DOMINIO --redirect`:
+    # cambia estos listen por "listen 443 ssl" con ssl_certificate y ssl_certificate_key, y crea aparte el server del
+    # puerto 80 que redirige. No escribas "listen 443 ssl" a mano antes: sin certificado "nginx -t" falla.
+    listen 80;
+    listen [::]:80;
+    server_name agente-CLIENTE.DOMINIO;
+
+    # El log guarda enlaces /review/<id> vivos (el id es la única protección de la revisión): permisos 640 y rotar
+    # (ver deploy/logrotate-agente.ejemplo). fail2ban lo lee (deploy/fail2ban-agente.ejemplo).
+    access_log /var/log/nginx/agente-CLIENTE.access.log;
+
+    # Sin CSP global: no pisar la CSP "sandbox" que el agente pone en /preview/ (agente/server.js, servePreview).
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # agente/server.js, MAX_REQUEST_BYTES (16 818 418 bytes: 6 imágenes de 2 MB en base64 + JSON).
+    client_max_body_size 17m;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 90s;
+    # Por defecto limit_req responde 503; 429 lo distingue de un agente caído y lo cuenta fail2ban.
+    limit_req_status 429;
+
+    location / {
+        proxy_pass http://127.0.0.1:PUERTO;
+    }
+
+    # POST de cambios (exacto): GET /api/change/<id> NO se limita, el sistema de tickets lo consulta seguido.
+    location = /api/change {
+        limit_req zone=agente burst=20;
+        proxy_pass http://127.0.0.1:PUERTO;
+    }
+
+    # Monitor externo: uno cada 60 s cabe de sobra en 20 por minuto.
+    location = /api/health {
+        limit_req zone=agente burst=20;
+        proxy_pass http://127.0.0.1:PUERTO;
+    }
+
+    # Aprobar y reintentar publicación esperan al comando de publicación: agente/server.js, PUBLISH_TIMEOUT_MS
+    # (10 min por defecto, AGENT_PUBLISH_TIMEOUT_MS), más margen.
+    location = /api/publish {
+        limit_req zone=agente burst=20;
+        proxy_read_timeout 660s;
+        proxy_pass http://127.0.0.1:PUERTO;
+    }
+    location ~ ^/api/change/[A-Za-z0-9_-]+/approve$ {
+        proxy_read_timeout 660s;
+        proxy_pass http://127.0.0.1:PUERTO;
+    }
+}

@@ -1,0 +1,33 @@
+# Copiar a /etc/logrotate.d/agente. Probar con: sudo logrotate -d /etc/logrotate.conf (todo junto, para ver choques con /etc/logrotate.d/nginx)
+# Cambia "agente" si el usuario del servicio se llama distinto.
+
+# Historial de cada cliente: agente/server.js, HISTORY_FILE = AGENT_PREVIEW_DIR/historial.jsonl.
+# Sin copytruncate: el agente reabre el archivo en cada línea (appendFileSync), así que basta con moverlo.
+# Es el registro permanente de cambios: se guardan 3 años. nocreate: el agente lo crea solo (en 0600).
+/home/agente/clientes/*/previews/historial.jsonl {
+    su agente agente
+    monthly
+    rotate 36
+    compress
+    delaycompress
+    missingok
+    notifempty
+    nocreate
+}
+
+# Logs de nginx de los agentes: guardan enlaces /review/<id> vivos, por eso 640 y se borran a los 14 días.
+# Ubuntu ya rota /var/log/nginx/*.log (/etc/logrotate.d/nginx): si usas este bloque, quita el de allá o cambia su
+# patrón para que no los roten dos reglas (logrotate da error con archivos repetidos).
+/var/log/nginx/agente-*.access.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 www-data adm
+    sharedscripts
+    postrotate
+        invoke-rc.d nginx rotate >/dev/null 2>&1 || true
+    endscript
+}
