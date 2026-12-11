@@ -16,7 +16,33 @@ sin token `result` y `diff` vienen en `null`, y a los 7 días de decidido el GET
 `{ id, status, published, publishing }` (privacidad del enlace del cliente). Si el sistema de tickets consulta
 después, debe mandar el Bearer.
 
-Un `POST` con cabecera `Origin` distinta del propio agente recibe `403`; un `Host` desconocido, también `403`.
+Rechazos antes de mirar la ruta (en este orden):
+
+- `403 { "error": "Host no permitido." }`: `Host` que no es `127.0.0.1:<puerto>`, `localhost:<puerto>` ni el de
+  `AGENT_PUBLIC_URL`.
+- `403 { "error": "Sin AGENT_TOKEN solo se acepta acceso local." }`: sin `AGENT_TOKEN`, cualquier pedido con
+  cabeceras de proxy (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `Via`...) o en HTTP/1.0.
+- `401 { "error": "Falta la contraseña del agente." }` con `WWW-Authenticate: Basic ...`: falta el token o no coincide; solo en las rutas del operador
+  (`/`, `/api/health`, `/api/files`, `/api/change`, `/api/publish`).
+- `403 { "success": false, "error": "Origen no permitido." }`: un `POST` con `Origin` distinto del propio agente.
+  El servidor del integrador no debe mandar `Origin` (los navegadores siempre lo mandan).
+
+Las rutas se comparan exactas: con querystring (`/api/change?x=1`, `/api/change/<id>?t=1`) la respuesta es
+`404 { "error": "Ruta no encontrada." }`.
+
+### Respuestas de nginx
+
+Con la plantilla `deploy/nginx-agente.conf.ejemplo` delante, nginx responde por su cuenta y **en HTML, no en JSON**
+(no intentes `JSON.parse` del cuerpo; decide por el código):
+
+- `429`: límite de 20 pedidos por minuto por IP, cuenta compartida entre `/api/change`, `/api/publish` y
+  `/api/health`. Sin `nodelay`, lo que pasa del ritmo espera en cola (hasta 20, uno cada 3 s, así que una
+  respuesta puede tardar hasta ~60 s más); el `429` llega cuando la cola ya está llena. Trátalo como un `409`
+  con `Retry-After: 60`.
+- `502`: el agente está caído o reiniciando. Reintenta con el mismo `ref`.
+- `504`: el agente no respondió a tiempo (90 s en general; 660 s en aprobar y en `/api/publish`). Consulta
+  `GET /api/change/<id>` o reintenta con el mismo `ref`.
+- `413`: el cuerpo pasa de 17 MB (`client_max_body_size 17m`).
 
 ## POST /api/change
 
@@ -26,7 +52,13 @@ Cuerpo JSON:
 |---|---|---|
 | `instruction` | sí | texto no vacío de hasta 10000 caracteres crudos y 3000 ya limpio (ver abajo) |
 | `images` | no | lista de hasta 6 imágenes `{ "base64": "...", "name": "logo.png" }` (forma antigua: `image: {...}`) |
-| `ref` | no | id del ticket: texto de 1 a 200 caracteres sin caracteres de control |
+| `ref` | no | `<ticket>#<n>`: texto de 1 a 200 caracteres sin caracteres de control (ver abajo). Si no hay, **omite** el campo: `"ref": null` da `400` |
+
+`ref` identifica un pedido, no el ticket: usa `<ticket>#<n>`, donde `n` sube con cada pedido nuevo del cliente en
+ese ticket. Los reintentos técnicos (red, `409` con `Retry-After`, `5xx`, `502`, `504`) reusan el mismo `ref`.
+Con solo el id del ticket, un segundo pedido en el mismo ticket se ignoraría sin aviso: un `ref` con un cambio
+`approved`, o `finished` con éxito, devuelve `duplicate` hasta que la limpieza lo borra (30 días). Los webhooks
+mandan `ref: null` cuando no hubo: no lo reenvíes tal cual.
 
 Limpieza del ticket: el pedido puede llegar tal cual del correo. Antes de usarlo se quitan las líneas citadas
 (`> ...`) del bloque final (salvo si hay otras citas más arriba o la línea anterior termina en `:`, como en
@@ -59,7 +91,8 @@ Respuestas:
 - `200 { "id", "statusUrl", "duplicate": true }`: ya hay un cambio con ese `ref` pendiente, aprobado o
   terminado con éxito (y sin caducar). Un `ref` cuyo cambio falló, no se pudo (incluidos `not_spanish` y
   `needs_details`), fue rechazado o caducó crea uno nuevo. Los cambios decididos se borran a los 30 días: después,
-  el mismo `ref` también crea uno nuevo.
+  el mismo `ref` también crea uno nuevo. El chequeo de duplicado va después de validar los adjuntos: un reenvío
+  con el mismo `ref` y una imagen mala recibe el `400` de la imagen, no `duplicate`.
 - `400 { "error" }` (las de imágenes traen además `success: false, applied: false`) con uno de estos mensajes:
   - `El cuerpo debe ser JSON válido.`
   - `Envía una instrucción de texto de hasta 3000 caracteres.`
@@ -78,10 +111,15 @@ Respuestas:
 - `413 { "error": "La solicitud es demasiado grande." }`.
 - `500 { "success": false, "applied": false, "error" }`: error interno (p. ej. `estado.json` dañado).
 
+Con `needs_details` y `not_spanish` (`202` sin intentar nada) el webhook sale en el mismo instante que el `202`
+(medido: 0,6-9 ms después), así que puede llegar antes de que el integrador haya guardado el `id`. El receptor debe
+aceptar un aviso con un `id` que aún no conoce y buscar el pedido por `ref`.
+
 ## GET /api/change/<id>
 
 `200` con `{ id, status, published, publishing, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
-`404 { "error": "Cambio no encontrado." }`. Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
+`404 { "error": "Cambio no encontrado." }`, o `500 { "error" }` si no se pudo leer el estado (sin token el texto
+es solo `Error interno.`). Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
 `limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
 no hay; van sin token. `published` es `true` (subido al hosting, también si lo cubrió una subida correcta
 posterior), `false` (falló la subida) o `null` (no está `approved`, no hay `AGENT_PUBLISH_CMD` o se está subiendo);
@@ -127,7 +165,9 @@ separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también 
 
 Lo hace normalmente el cliente desde `reviewUrl`. Por API: `POST /api/change/<id>/approve` o
 `POST /api/change/<id>/reject` con `{ "reason": "..." }` opcional (hasta 1000 caracteres; cuerpo de más de
-4000 bytes: 413). Responde `200 { success, id, status, published }`; `404` si no existe; `409` si caducó, ya
+4000 bytes: 413). Responde `200 { success, id, status, published }` (al rechazar, también `reason`); `400` al
+rechazar si el cuerpo no es JSON válido (`El cuerpo debe ser JSON válido.`) o el motivo no es texto o pasa de 1000
+caracteres (`El motivo debe ser texto de hasta 1000 caracteres.`); `404` si no existe; `409` si caducó, ya
 se decidió, el sitio cambió (pedirlo de nuevo), la vista previa se actualizó sobre el sitio nuevo (revisarla y
 volver a aceptar), el repo del sitio está sucio o con HEAD separado, o hay un cambio en curso (este último con
 `Retry-After: 60`); `500` si git falla.
@@ -153,10 +193,11 @@ frase, sin rutas del servidor; el detalle está en `GET /api/change/<id>`.
 | `publish.ok` | `commit` | se subió al hosting |
 | `publish.failed` | `commit`, `error`, `code` (solo `publish_interrupted`) | falló la subida al hosting; el cambio sigue aprobado |
 
-`publish.ok`/`publish.failed` salen antes que su `change.approved` (y también tras un reintento con
-`POST /api/publish`, con el id del último aprobado). Un `publish.failed` con `code: "publish_interrupted"` sale al
-arrancar el agente si un reinicio cortó la publicación (junto con su `change.approved { published: false }`, salvo si lo cortado era un reintento con `POST /api/publish`: ese
-`change.approved` ya salió al aprobar).
+Al aprobar, `publish.ok`/`publish.failed` salen antes que su `change.approved` (y también tras un reintento con
+`POST /api/publish`, con el id del último aprobado). Al arrancar, si un reinicio cortó la publicación, es al revés:
+primero `change.approved { published: false }` (salvo si lo cortado era un reintento con `POST /api/publish`: ese
+`change.approved` ya salió al aprobar) y después `publish.failed` con `code: "publish_interrupted"`.
+El orden de llegada no está garantizado; los estados del integrador solo avanzan.
 
 `change.expired` lo manda la limpieza, que corre cada minuto: `GET /api/change/<id>` ya dice `expired` en cuanto vence.
 
@@ -165,7 +206,7 @@ Códigos:
 | code | Evento | Significa |
 |---|---|---|
 | `OLLAMA_DOWN` | `change.failed` | el modelo no responde; reencola y reintenta en unos minutos |
-| `DISK_FULL` | `change.failed` | el servidor se quedó sin disco; si fue al guardar el resultado llega después de su `change.pending`, `change.finished` o `change.not_possible` y manda sobre ellos (el estado se queda en `running`: pídelo de nuevo) |
+| `DISK_FULL` | `change.failed` | el servidor se quedó sin disco; si fue al guardar el resultado llega después de su `change.pending`, `change.finished` o `change.not_possible` pero no los anula: un `change.pending` previo sigue aprobable (ver abajo) |
 | `interrupted` | `change.failed` | el agente se reinició a mitad del cambio; pídelo de nuevo |
 | `failed` | `change.failed` | cualquier otro error técnico |
 | `not_possible`, `not_satisfied`, `model_loop`, `not_utf8`, `not_spanish` | `change.not_possible` | por qué no se pudo |
@@ -174,6 +215,11 @@ Códigos:
 | `site_changed` | `change.approve_failed` | main tocó los mismos archivos: rechazarlo y pedirlo de nuevo |
 | `git_error` | `change.approve_failed` | git falló al aprobar |
 | `publish_interrupted` | `publish.failed` | un reinicio cortó la subida al hosting |
+
+`DISK_FULL` al guardar el resultado: si antes salió `change.pending`, el estado queda en `pending` sin `result`
+y la vista previa se puede aprobar; el mismo `ref` da `duplicate` mientras no caduque. Libera espacio, rechaza ese
+id (`POST /api/change/<id>/reject`) y pídelo de nuevo con `<ticket>#<n+1>`. Si no había salido `change.pending`,
+queda en `running` hasta el próximo arranque, que lo marca `failed` y avisa `change.failed` con `code: "interrupted"`.
 
 `code` en `change.failed` puede traer otros valores además de los listados: códigos de error del sistema
 (p. ej. `ENOENT`, `EACCES`). Trátalos como `failed`.
@@ -190,6 +236,28 @@ Códigos:
   `event` + `id` + `at`. Responde enseguida y procesa después.
 - El orden de llegada no está garantizado y un aviso puede perderse: ante la duda, `GET /api/change/<id>`
   hasta un estado final.
+
+## Probar sin el modelo
+
+`deploy/agente-falso.sh` levanta el agente real sobre una copia temporal de `tests/fixtures/sitio`, con un Ollama
+simulado (`tests/fakeOllama.js`) en vez del modelo: sirve para probar el portal y el puente sin gemma. Imprime la
+URL (`http://localhost:3100`), el token y el secreto de los avisos; `AGENT_NOTIFY_URL=... deploy/agente-falso.sh`
+manda los webhooks a tu receptor. Ctrl+C cierra todo y borra la copia. El resultado se elige con el pedido
+(se escribe sin comillas; las marcas `ZZ...` solo cuentan en el pedido):
+
+| Pedido | Resultado |
+|---|---|
+| Cambia el título a Bienvenidos | change.pending (vista previa; se puede aprobar) |
+| Cambia el título a Hola ZZYA | change.finished already_satisfied |
+| Cambia el título a Hola ZZIMPOSIBLE | change.not_possible not_satisfied |
+| Cambia el título a Hola ZZROMPE | change.failed |
+| Cambia el título a Hola ZZLENTO | tarda FAKE_SLOW_MS; un segundo POST da 409 + Retry-After (luego change.pending) |
+| Mejora el sitio | change.needs_details |
+| Change the title on the home page to Hello | change.not_possible not_spanish |
+| Cambia el título a Hola y agrega una sección de testimonios | change.pending con limitations del pedido mixto |
+
+`FAKE_SLOW_MS` vale 90000 por defecto; `AGENT_PENDING_TTL_MS`, 600000 (10 min). El token debe tener al menos 16
+caracteres (lo exige `AGENT_PUBLIC_URL`).
 
 ## Límites conocidos
 
