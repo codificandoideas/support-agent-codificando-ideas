@@ -146,6 +146,23 @@ async function main() {
   assert.notEqual(noToken.status, 0);
   assert.match(noToken.stderr, /AGENT_TOKEN/);
   console.log("✓ Con AGENT_PUBLIC_URL y sin AGENT_TOKEN suficiente el agente no arranca.");
+
+  // Bajo una ruta las llamadas absolutas /api/... de review.html y chat.html no llegarían al agente.
+  const start = url => spawnSync(process.execPath, ["-e", "require('./agente/server')"], {
+    cwd: path.join(__dirname, ".."),
+    env: { ...process.env, AGENT_PUBLIC_URL: url },
+    encoding: "utf8"
+  });
+  for (const url of ["https://agente.example.com/clienteA/", "https://agente.example.com/?x=1", "https://agente.example.com/#a"]) {
+    const withPath = start(url);
+    assert.notEqual(withPath.status, 0, url);
+    assert.match(withPath.stderr, /AGENT_PUBLIC_URL debe ser solo el origen, sin ruta/, url);
+  }
+  const localUrl = start("http://localhost:3000");
+  assert.equal(localUrl.status, 0, localUrl.stderr);
+  assert.doesNotMatch(localUrl.stderr, /AVISO: AGENT_PUBLIC_URL/, "localhost en http no avisa");
+  assert.match(start("http://agente.example.com").stderr, /AVISO: AGENT_PUBLIC_URL/, "http con dominio avisa pero arranca");
+  console.log("✓ AGENT_PUBLIC_URL con ruta no arranca; http://localhost arranca igual que antes.");
 }
 
 main()

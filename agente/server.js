@@ -64,6 +64,13 @@ const MAX_CONTENT_CHARS = 20000;
 const PORT = Number(process.env.AGENT_PORT || 3000);
 // Acceso público: un proxy HTTPS o túnel (Cloudflare Tunnel, nginx) reenvía AGENT_PUBLIC_URL a 127.0.0.1:PORT.
 const PUBLIC_URL = process.env.AGENT_PUBLIC_URL ? new URL(process.env.AGENT_PUBLIC_URL) : null;
+// review.html y chat.html usan rutas absolutas /api/...: bajo una ruta (/clienteA/) el agente no funcionaría.
+if (PUBLIC_URL && (PUBLIC_URL.pathname !== "/" || PUBLIC_URL.search || PUBLIC_URL.hash)) {
+  throw new Error("AGENT_PUBLIC_URL debe ser solo el origen, sin ruta: https://agente-cliente.dominio");
+}
+if (PUBLIC_URL && PUBLIC_URL.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(PUBLIC_URL.hostname)) {
+  console.warn(`AVISO: AGENT_PUBLIC_URL (${PUBLIC_URL.origin}) no usa https: el token y los enlaces de revisión viajan sin cifrar.`);
+}
 const AGENT_TOKEN = process.env.AGENT_TOKEN || "";
 if (PUBLIC_URL && AGENT_TOKEN.length < 16) {
   // Sin contraseña, cualquiera en internet podría pedir cambios al sitio del cliente.
