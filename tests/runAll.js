@@ -47,7 +47,8 @@ const tests = [
   "tests/testStartupConfig.js",
   "tests/testBeforeRetry.js",
   "tests/testReviewPhase3.js",
-  "tests/testFakeOllama.js"
+  "tests/testFakeOllama.js",
+  "tests/testSiteSync.js"
 ];
 
 let passed = 0;

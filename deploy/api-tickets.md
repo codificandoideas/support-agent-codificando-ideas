@@ -106,8 +106,16 @@ Respuestas:
   con cabecera `Retry-After: 60`: el agente hace un cambio a la vez; reintenta pasado ese tiempo.
   **Reenviar el mismo `ref` mientras corre su propio cambio también da este 409, no `duplicate`**: reintenta tras
   `Retry-After` y entonces sí recibirás `duplicate: true`.
-- Otros `409 { "success": false, "applied": false, "error" }`, **sin** `Retry-After` (los arregla el operador,
-  reintentar no sirve): el repo del sitio tiene cambios sin commit, está con HEAD separado, o el sitio no tiene repo git.
+- Otros `409 { "success": false, "applied": false, "code"?, "error" }`, **sin** `Retry-After` (los arregla el operador,
+  reintentar no sirve): el repo del sitio tiene cambios sin commit (`code: "site_uncommitted"`), está con HEAD separado
+  (`"detached_head"`), o el sitio no tiene repo git (sin `code`).
+- `409 { "success": false, "applied": false, "code": "site_conflict", "error" }`, **sin** `Retry-After`: el sitio del
+  agente y el repo del cliente (`origin/main`, donde suben los devs) divergieron. El agente no toca ninguno de los dos
+  hasta que una persona los una (ver RUNBOOK, alta del cliente). Es un aviso **solo para el operador**: no lo
+  muestres al cliente ni lo anotes en tickets, mensajes o cambios; deja el ticket para el equipo. El agente lo
+  anota una vez en `historial.jsonl` y lo muestra en `GET /api/health` (`checks.site.conflicto`). Pendiente: el
+  puente del portal todavía no lee `code` y lo trata como cualquier 409 final (cierra la fila `failed`/`http_409` y
+  escribe en el ticket el mensaje genérico de falla, sin detalles del conflicto).
 - `413 { "error": "La solicitud es demasiado grande." }`.
 - `500 { "success": false, "applied": false, "error" }`: error interno (p. ej. `estado.json` dañado).
 

@@ -2,7 +2,8 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync, execFile, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
 const { domainToUnicode } = require("node:url");
 
 const { inspectSite } = require("./browser");
@@ -2527,6 +2528,48 @@ function assertSiteCommitted() {
   }
 }
 
+// Resultado del último syncSite. Solo lo ve el operador (/api/health e historial), nunca el cliente.
+let siteConflict = false;
+const SITE_CONFLICT = "El sitio del agente y el repo del cliente (origin/main) divergieron. Una persona tiene que unirlos antes de pedir más cambios.";
+const SYNC_TIMEOUT_MS = 5000;
+
+// Con remote "origin" (el repo del cliente, donde suben los devs) baja origin/main antes de cada cambio, solo por
+// fast-forward. Nunca rebasa ni sube: reescribir commits del agente rompería los "git show <commit>" del historial, y
+// subir es cosa de AGENT_PUBLISH_CMD. Sin origin no hace nada. Nunca lanza: un fallo deja trabajar con el sitio local.
+async function syncSite() {
+  // Sin repo u origin no hay con qué divergir: se limpia un conflicto anterior (p. ej. el operador quitó el remote).
+  if (!isGitRoot(SITE_DIR)) { siteConflict = false; return; }
+  try { git(SITE_DIR, "remote", "get-url", "origin"); } catch { siteConflict = false; return; }
+  try {
+    // Asíncrono, con tope y sin pedir contraseña: sin red no congela el servidor ni las aprobaciones por link.
+    await promisify(execFile)("git", ["-C", SITE_DIR, "fetch", "--quiet", "origin", "main"], { timeout: SYNC_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  } catch (error) {
+    console.error(`No se pudo bajar origin/main; se sigue con el sitio local: ${error.killed ? `sin respuesta en ${SYNC_TIMEOUT_MS / 1000} s` : String(error.stderr || error.message).trim()}`);
+  }
+  try {
+    // Sin fetch exitoso se compara con el último origin/main bajado; si nunca se bajó, no hay con qué comparar.
+    let remote;
+    try { remote = git(SITE_DIR, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"); } catch { return; }
+    const head = git(SITE_DIR, "rev-parse", "HEAD");
+    // Al día o adelante (cambios del agente aún sin subir): nada que bajar.
+    if (isAncestor(remote, head)) { siteConflict = false; return; }
+    if (!isAncestor(head, remote)) {
+      // Una línea por conflicto nuevo, no por cada pedido rechazado mientras dura; el 409 no depende de que se anote.
+      const fresh = !siteConflict;
+      siteConflict = true;
+      if (fresh) fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "site_conflict", head, origin: remote }) + "\n", { mode: 0o600 });
+      return;
+    }
+    siteConflict = false;
+    // Con un cambio en curso, edición sin commit o HEAD separado no se mueve main: startChange da el 409 de siempre.
+    if (changeInProgress) return;
+    try { assertSiteCommitted(); } catch { return; }
+    git(SITE_DIR, "merge", "--ff-only", "--quiet", remote);
+  } catch (error) {
+    console.error(`No se pudo sincronizar con origin/main: ${error.message}`);
+  }
+}
+
 async function changeInBranch(instruction, images, id = newChangeId()) {
   // Las ramas salen del último commit: una edición sin commit no se vería en el cambio.
   assertSiteCommitted();
@@ -3093,8 +3136,11 @@ function startChange(instruction, images, base, ref, rawInstruction, skippedNote
   if (changeInProgress) {
     throw Object.assign(new Error("Ya hay un cambio en curso."), { code: "CHANGE_IN_PROGRESS" });
   }
-  if (isGitRoot(SITE_DIR)) assertSiteCommitted();
-  else if (process.env.AGENT_DIRECT_MODE !== "1") throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+  if (isGitRoot(SITE_DIR)) {
+    assertSiteCommitted();
+    // Sin Retry-After: no se arregla solo, lo resuelve una persona.
+    if (siteConflict) throw Object.assign(httpError(409, SITE_CONFLICT), { code: "site_conflict" });
+  } else if (process.env.AGENT_DIRECT_MODE !== "1") throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
 
   const id = newChangeId();
   const started = Date.now();
@@ -3214,6 +3260,9 @@ async function healthReport() {
   } catch (error) {
     Object.assign(site, { ok: false, error: error.code === "ENOENT" ? "La carpeta del sitio no existe." : "La carpeta del sitio no se puede escribir." });
   }
+  // Solo informativo (sin 503): con conflicto el agente sigue sano, pero no acepta cambios nuevos.
+  try { site.head = isGitRoot(SITE_DIR) ? git(SITE_DIR, "rev-parse", "HEAD") : null; } catch { site.head = null; }
+  site.conflicto = siteConflict;
 
   const change = { running: changeInProgress };
   let entries = [];
@@ -3522,6 +3571,8 @@ const server = http.createServer(async (req, res) => {
     // Con la parte imposible mezclada el modelo tampoco hacía la posible: solo recibe esta y la otra se avisa.
     const split = splitImpossible(instruction);
     const notes = (split?.impossible || []).map(text => `No se hizo: "${text}". El agente solo edita lo que ya existe; agregar secciones o bloques nuevos no se puede.`);
+    // Aquí y no en runChange: la rama de la vista previa sale de HEAD, que ya debe traer lo de los devs.
+    await syncSite();
     const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction, [...notes, ...skipped], split?.possible);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });
   } catch (error) {
@@ -3535,7 +3586,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (error.status) {
-      return send(res, error.status, { success: false, applied: false, error: error.message });
+      return send(res, error.status, { success: false, applied: false, ...(error.code && { code: error.code }), error: error.message });
     }
 
     console.error(error);
@@ -3635,6 +3686,7 @@ if (require.main === module) {
     // El servidor arranca igual; las rutas de cambios mostrarán el mismo error hasta que se arregle.
     console.error(`No se pudo limpiar vistas previas: ${error.message}`);
   }
+  syncSite();
 
   // Las vistas previas caducan a la hora aunque nadie pida otro cambio; si hay uno en curso, se espera al siguiente minuto.
   setInterval(() => withLock(cleanOrphanPreviews).catch(() => {}), 60 * 1000);

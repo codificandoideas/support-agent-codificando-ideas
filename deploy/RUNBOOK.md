@@ -108,6 +108,39 @@ En `agente.env`: rutas con `/home/agente/clientes/CLIENTE/...`, `AGENT_PORT=PUER
 `AGENT_TOKEN=<lo generado>`, `AGENT_PUBLIC_URL=https://agente-CLIENTE.DOMINIO` (solo el origen: con ruta el agente no
 arranca) y `AGENT_PENDING_TTL_MS=259200000` si hay tickets. Con 2 clientes en CPU, `OLLAMA_TIMEOUT_MS=600000` en ambos.
 
+Repo del cliente (la versión oficial del sitio: los devs suben ahí y nunca editan el hosting a mano). Con el remote
+`origin`, antes de cada cambio el agente hace `git fetch origin main` (tope 5 s; sin red sigue con lo local) y baja lo
+nuevo solo por fast-forward. Si el sitio del agente y `origin/main` divergieron, rechaza los cambios nuevos con
+`409 site_conflict`, lo anota en `historial.jsonl` y lo marca en `/api/health` (`checks.site.conflicto`); no toca
+ninguno de los dos. Sin `origin`, todo sigue como antes.
+
+```sh
+ssh-keygen -t ed25519 -N '' -C agente-CLIENTE -f ~/.ssh/repo-CLIENTE   # .pub como deploy key de SOLO LECTURA en el repo
+# En ~/.ssh/config: Host repo-CLIENTE / HostName github.com / User git / IdentityFile ~/.ssh/repo-CLIENTE / IdentitiesOnly yes
+# Cliente nuevo: en vez de copiar + git init, clonar (deja origin puesto). La carpeta sitio debe estar vacía.
+git clone repo-CLIENTE:EMPRESA/SITIO.git ~/clientes/CLIENTE/sitio
+# O bien, sitio que ya salió de ese repo (misma historia): solo agregar el remote.
+git -C ~/clientes/CLIENTE/sitio remote add origin repo-CLIENTE:EMPRESA/SITIO.git
+git -C ~/clientes/CLIENTE/sitio fetch origin main && git -C ~/clientes/CLIENTE/sitio merge --ff-only origin/main
+```
+
+Un sitio hecho con `git init` tiene otra historia que el repo: el agente lo vería como divergido (`site_conflict`)
+desde el primer pedido.
+
+El agente **no sube** al repo del cliente: no pongas `git push origin main` en `AGENT_PUBLISH_CMD` hasta que Victor
+lo habilite para ese cliente (es escribir en un repo ajeno y la deploy key de arriba es de solo lectura). Mientras
+tanto, los cambios aprobados por el agente quedan solo en el sitio y en el hosting, así que **todo** push de un dev
+posterior a una aprobación deja `site_conflict` y el agente rechaza los pedidos hasta que el operador lo resuelva.
+Resolverlo (sin rebase: los commits del agente están anotados en el historial), desde un clon del repo del cliente
+en la máquina del operador, con su propia clave de escritura:
+
+```sh
+git pull --no-rebase ssh://SERVIDOR/home/agente/clientes/CLIENTE/sitio main   # une lo del agente con lo de los devs
+git push origin main   # el próximo pedido baja ese merge por fast-forward y el conflicto se va solo
+```
+
+Si eso pasa seguido con un cliente, es la señal para que Victor habilite el push de ese cliente.
+
 Cómo sé que quedó bien: `git -C ~/clientes/CLIENTE/sitio status --short` vacío, `git ls-files | grep -E 'wp-config|\.env|\.sql$'`
 vacío, y `ls -l ~/clientes/CLIENTE/agente.env` da `-rw-------`.
 
@@ -116,6 +149,11 @@ vacío, y `ls -l ~/clientes/CLIENTE/agente.env` da `-rw-------`.
 Decide el tipo de hosting y usa el ejemplo de `AGENT_PUBLISH_CMD` que toca en `agente.env` (rsync con alias
 `hosting-CLIENTE` en `~/.ssh/config`, FTPS con lftp, o git push). Las credenciales van en `~/.ssh` o `~/.netrc` de
 `agente` (chmod 600), nunca en el repo.
+
+Con repo del cliente (`origin`) y push apagado, la aprobación no vuelve a mirar `origin` y puede llegar horas después
+de la vista previa: si mientras tanto los devs subieron algo, publicar pisaría su trabajo. Antepone este freno al
+comando (corre en el sitio; sin red usa el último `origin/main` conocido) y no despliegues por otro lado:
+`timeout 5 git fetch -q origin main; git merge-base --is-ancestor origin/main HEAD || { echo 'origin/main avanzó: resolver como site_conflict' >&2; exit 1; }; <el comando de publicación>`.
 
 ```sh
 cd ~/clientes/CLIENTE/sitio
