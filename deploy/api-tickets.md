@@ -269,7 +269,8 @@ manda los webhooks a tu receptor. Ctrl+C cierra todo y borra la copia. El result
 | Change the title on the home page to Hello | change.not_possible not_spanish |
 | Cambia el título a Hola y agrega una sección de testimonios | change.pending con limitations del pedido mixto |
 
-`FAKE_SLOW_MS` vale 90000 por defecto; `AGENT_PENDING_TTL_MS`, 600000 (10 min). El token debe tener al menos 16
+`FAKE_SLOW_MS` vale 90000 por defecto; `AGENT_PENDING_TTL_MS`, 600000 (10 min). Sin `AGENT_PUBLISH_CMD` arranca en
+modo piloto, como el real (`publishes: false`, "Aprobar", `published: null`); `AGENT_PUBLISH_CMD=true` simula publicar. El token debe tener al menos 16
 caracteres (lo exige `AGENT_PUBLIC_URL`).
 
 ## Límites conocidos

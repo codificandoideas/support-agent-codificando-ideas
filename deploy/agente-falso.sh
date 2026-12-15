@@ -3,7 +3,8 @@
 # Para probar el portal de soporte y su puente sin gemma. Marcas: ver la tabla de abajo o deploy/api-tickets.md.
 # Uso: AGENT_NOTIFY_URL=http://127.0.0.1:8787/avisos deploy/agente-falso.sh   (Ctrl+C para cerrar y borrar todo)
 # Variables opcionales: AGENT_PORT (3100), FAKE_OLLAMA_PORT (11435), AGENT_TOKEN, AGENT_NOTIFY_SECRET,
-# AGENT_NOTIFY_URL, AGENT_PENDING_TTL_MS (600000), FAKE_SLOW_MS (90000).
+# AGENT_NOTIFY_URL, AGENT_PENDING_TTL_MS (600000), FAKE_SLOW_MS (90000),
+# AGENT_PUBLISH_CMD (vacía: modo piloto como el real, "Aprobar" y no publica; AGENT_PUBLISH_CMD=true simula publicar).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PORT="${AGENT_PORT:-3100}"
@@ -29,7 +30,7 @@ AGENT_SCREENSHOT_DIR="$TMP/screenshots" \
 OLLAMA_URL="http://127.0.0.1:$FAKE_PORT/api/chat" OLLAMA_MODEL=fake \
 AGENT_PORT="$PORT" AGENT_PUBLIC_URL="http://localhost:$PORT" AGENT_TOKEN="$TOKEN" \
 AGENT_NOTIFY_URL="${AGENT_NOTIFY_URL:-}" AGENT_NOTIFY_SECRET="$SECRET" \
-AGENT_PENDING_TTL_MS="${AGENT_PENDING_TTL_MS:-600000}" AGENT_MIN_FREE_BYTES=1 AGENT_PUBLISH_CMD=true \
+AGENT_PENDING_TTL_MS="${AGENT_PENDING_TTL_MS:-600000}" AGENT_MIN_FREE_BYTES=1 AGENT_PUBLISH_CMD="${AGENT_PUBLISH_CMD:-}" \
   node "$REPO/agente/server.js" & PIDS+=($!)
 
 cat <<INFO
@@ -38,6 +39,7 @@ cat <<INFO
   Token (Bearer):        $TOKEN
   Secreto de los avisos: $SECRET
   Avisos a:              ${AGENT_NOTIFY_URL:-(ninguno: exporta AGENT_NOTIFY_URL)}
+  Publicar:              ${AGENT_PUBLISH_CMD:-(no: modo piloto, como el real; AGENT_PUBLISH_CMD=true simula publicar)}
 
   Pedido (sin comillas)                                         Resultado
   Cambia el título a Bienvenidos                                change.pending (vista previa; se puede aprobar)
