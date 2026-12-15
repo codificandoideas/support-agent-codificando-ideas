@@ -49,31 +49,21 @@ async function approve(page) {
 async function main() {
   browser = await chromium.launch({ headless: true });
 
-  console.log("\n--- Cambio solo de CSS: lista de archivos y caducidad ---");
+  console.log("\n--- Sin nombres de archivo para el cliente, y caducidad ---");
   let { page } = await open(REVIEW_HTML, "/review/abc", (route, url) => json(route, 200, pending()));
-  await page.locator("#archivos li").first().waitFor();
-  assert.equal(await page.isVisible("#resumen"), true, "sin explicación ni páginas, el resumen igual se ve");
-  assert.deepEqual(await page.locator("#archivos li").allTextContents(), ["css/styles.css"]);
+  await page.locator("#timer:not([hidden])").waitFor();
+  assert.equal(await page.locator("#archivos").count(), 0, "el cliente no ve la lista de archivos");
+  assert.equal(await page.isVisible("#resumen"), false, "sin explicación no hay resumen");
   assert.equal(await page.textContent("#timer"), "Caduca el 17 de enero de 2026 a las 12:00.");
   await page.context().close();
-  console.log("✓ Muestra css/styles.css y \"Caduca el 17 de enero de 2026 a las 12:00.\"");
+  console.log("✓ Sin lista de archivos y \"Caduca el 17 de enero de 2026 a las 12:00.\"");
 
   ({ page } = await open(REVIEW_HTML, "/review/abc", (route) =>
     json(route, 200, pending({ expiresAt: null, createdAt: "2026-01-09T08:30:00Z", modifiedFiles: ["index.html", "js/main.js"] }))));
   await page.locator("#timer:not([hidden])").waitFor();
   assert.equal(await page.textContent("#timer"), "Caduca el 16 de enero de 2026 a las 8:30.", "sin expiresAt: creación + 7 días");
-  assert.deepEqual(await page.locator("#archivos li").allTextContents(), ["index.html", "js/main.js"]);
-  // Los datos van con textContent: un nombre con HTML no se interpreta.
   await page.context().close();
   console.log("✓ Sin expiresAt calcula creación + 7 días.");
-
-  ({ page } = await open(REVIEW_HTML, "/review/abc", (route) =>
-    json(route, 200, pending({ modifiedFiles: ["<img src=x onerror=alert(1)>.css"] }))));
-  await page.locator("#archivos li").first().waitFor();
-  assert.equal(await page.locator("#archivos img").count(), 0);
-  assert.equal(await page.textContent("#archivos li"), "<img src=x onerror=alert(1)>.css");
-  await page.context().close();
-  console.log("✓ Los nombres de archivo se muestran como texto.");
 
   console.log("\n--- Piloto (sin AGENT_PUBLISH_CMD): no promete publicar ---");
   ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => method === "GET"

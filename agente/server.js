@@ -274,11 +274,32 @@ function modelSite(instruction, files) {
 }
 
 function parseModelJson(content) {
+  let data;
   try {
-    return JSON.parse(content);
+    data = JSON.parse(content);
   } catch {
     throw new Error("Ollama devolvió una respuesta que no es JSON válido.");
   }
+  // Estos textos los lee el cliente (revisión y chat del portal): sin nombres de archivo ni etiquetas.
+  if (data && typeof data === "object") {
+    if (typeof data.explanation === "string") data.explanation = forClient(data.explanation);
+    for (const key of ["limitations", "completedTasks"]) {
+      if (Array.isArray(data[key])) data[key] = data[key].map(text => typeof text === "string" ? forClient(text) : text);
+    }
+  }
+  return data;
+}
+
+// "Cambié el título en index.html" → "Cambié el título". Respaldo de la regla del prompt: Gemma a veces la ignora.
+function forClient(text) {
+  return text
+    .replace(/<(h[1-6]|p|a|img|button|title)\b[^<>]*>/gi, (_, tag) => ({ p: "párrafo", a: "enlace", img: "imagen", button: "botón", title: "título de la pestaña" })[tag.toLowerCase()] ?? "título")
+    .replace(/<\/?[a-z][\w-]*[^<>]*>/gi, "")
+    .replace(/\s*\b(?:(?:en|del|de|al|a)\s+)?(?:(?:el|la|los)\s+)?(?:archivos?\s+|página\s+)?[\w./-]+\.(?:html?|css|js|json|xml|php|svg|txt|md)\b/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 async function askOllama(messages) {
@@ -382,6 +403,7 @@ REGLAS OBLIGATORIAS:
 - El header, el nav y el footer se repiten en todas las páginas: edítalos en una sola; el mismo cambio se copia solo a las demás.
 - "Título", "título principal", "título de la página" o "encabezado" es el <h1> (o h2) visible; el título de la pestaña es <title> y solo se cambia si la solicitud nombra la pestaña, el navegador, buscadores o SEO.
 - Antes de responder, comprueba mentalmente que cada parte de la solicitud esté reflejada en el contenido final.
+- "explanation", "limitations" y "completedTasks" los lee el cliente, que no sabe de código: describe lo que verá en su página (p. ej. 'El título principal ahora dice "Hola"'), sin nombres de archivo, etiquetas HTML, CSS ni términos técnicos.
 - Devuelve exclusivamente JSON con esta estructura:
 {
   "explanation": "una frase corta (máx. 20 palabras)",
@@ -1370,6 +1392,7 @@ async function repairChanges(instruction, before, proposed, issues, clientConten
     {
       role: "system",
       content: `Corrige una propuesta de cambios web que un revisor encontró incompleta.
+Los textos de "explanation", "limitations" y "completedTasks" los lee el cliente: describe lo que verá en su página, sin nombres de archivo, etiquetas HTML ni términos técnicos.
 Devuelve exclusivamente JSON con:
 {
   "explanation": "una frase corta (máx. 20 palabras)",
@@ -3711,6 +3734,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  forClient,
   buildEditorPrompt,
   stripUnrequestedTitle,
   limitToNamedPages,

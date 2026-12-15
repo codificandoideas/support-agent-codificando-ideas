@@ -2,6 +2,7 @@ const { spawnSync } = require("node:child_process");
 
 const tests = [
   "tests/testChangeIntegrity.js",
+  "tests/testForClient.js",
   "tests/testRestorationEdgeCases.js",
   "tests/testBackupIntegrity.js",
   "tests/testRestorationIsolation.js",

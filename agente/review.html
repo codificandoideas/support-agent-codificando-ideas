@@ -48,7 +48,6 @@
     #modo-aviso.original { color: var(--naranja-hover); font-weight: 600; }
     details { font-size: .8rem; }
     summary { cursor: pointer; color: var(--gris); }
-    #archivos { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; color: var(--gris); }
     #limitaciones { margin: 0; padding-left: 1.1rem; }
     #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f9fafb; border: 1px solid var(--borde); border-radius: 6px; white-space: pre; }
     dialog { border: 0; border-radius: 12px; max-width: 28rem; width: calc(100% - 2rem); padding: 1.25rem; box-shadow: 0 10px 30px rgb(0 0 0 / .2); }
@@ -84,8 +83,6 @@
       <section class="card" id="resumen" hidden>
         <h2>Lo que hicimos</h2>
         <p id="explanation"></p>
-        <!-- Un cambio solo de CSS o JS no tiene página que mostrar: al menos se ve qué archivos tocó. -->
-        <ul id="archivos" aria-label="Archivos cambiados"></ul>
       </section>
       <section class="card" id="faltantes" hidden><h2>No se pudo hacer</h2><ul id="limitaciones"></ul></section>
       <section class="acciones" id="acciones">
@@ -217,13 +214,8 @@
       const pending = change.status === "pending";
       $("#instruction").textContent = change.instruction;
       $("#explanation").textContent = change.explanation || "";
-      const files = change.modifiedFiles || [];
-      $("#archivos").replaceChildren(...files.map(file => {
-        const item = document.createElement("li");
-        item.textContent = file;
-        return item;
-      }));
-      $("#resumen").hidden = !change.explanation && !files.length;
+      // Sin lista de archivos: el cliente ve el cambio en la vista previa, no el código.
+      $("#resumen").hidden = !change.explanation;
       const lista = change.limitations || [];
       $("#limitaciones").replaceChildren(...lista.map(text => {
         const item = document.createElement("li");
@@ -338,6 +330,12 @@
         return setButtons(true);
       }
       show({ ...current, status: data.status, reason: data.reason, published: data.published, diff: null });
+      // Aprobado: el ticket del portal queda aceptado y esta pestaña ya no sirve. window.close solo funciona
+      // en la pestaña que abrió el portal (target=_blank); si el navegador no la deja cerrar, se avisa.
+      if (data.status === "approved") setTimeout(() => {
+        window.close();
+        $("#status").textContent += " Ya puedes cerrar esta pestaña y volver a tu ticket.";
+      }, 2500);
     }
 
     document.querySelectorAll("[data-modo]").forEach(button => button.addEventListener("click", () => {
