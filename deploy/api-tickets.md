@@ -112,10 +112,10 @@ Respuestas:
 - `409 { "success": false, "applied": false, "code": "site_conflict", "error" }`, **sin** `Retry-After`: el sitio del
   agente y el repo del cliente (`origin/main`, donde suben los devs) divergieron. El agente no toca ninguno de los dos
   hasta que una persona los una (ver RUNBOOK, alta del cliente). Es un aviso **solo para el operador**: no lo
-  muestres al cliente ni lo anotes en tickets, mensajes o cambios; deja el ticket para el equipo. El agente lo
-  anota una vez en `historial.jsonl` y lo muestra en `GET /api/health` (`checks.site.conflicto`). Pendiente: el
-  puente del portal todavía no lee `code` y lo trata como cualquier 409 final (cierra la fila `failed`/`http_409` y
-  escribe en el ticket el mensaje genérico de falla, sin detalles del conflicto).
+  muestres al cliente ni lo anotes en tickets, mensajes o cambios. El agente lo anota una vez en `historial.jsonl` y
+  lo muestra en `GET /api/health` (`checks.site.conflicto`). El puente del portal lee `code`: deja la fila de
+  `cambios` en `enviado` (sin cerrarla ni escribir al cliente), la cola de esa empresa queda frenada y reintenta cada
+  5 min sin gastar intentos hasta que el operador una los repos; lo deja en su log como `CONFLICTO DEL SITIO`.
 - `413 { "error": "La solicitud es demasiado grande." }`.
 - `500 { "success": false, "applied": false, "error" }`: error interno (p. ej. `estado.json` dañado).
 
