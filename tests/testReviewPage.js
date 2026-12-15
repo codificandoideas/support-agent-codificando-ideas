@@ -75,6 +75,31 @@ async function main() {
   await page.context().close();
   console.log("✓ Los nombres de archivo se muestran como texto.");
 
+  console.log("\n--- Piloto (sin AGENT_PUBLISH_CMD): no promete publicar ---");
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => method === "GET"
+    ? json(route, 200, pending({ publishes: false }))
+    : json(route, 200, { success: true, status: "approved", published: null })));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.textContent("#approve"), "Aprobar");
+  assert.equal(await status(page), "Mira cómo queda y decide si lo apruebas.");
+  await page.click("#approve");
+  assert.equal(await page.textContent("#confirm-dialog h1"), "¿Aprobar el cambio?");
+  assert.equal(await page.textContent("#confirm-approve"), "Sí, aprobar");
+  await page.click("#confirm-approve");
+  await page.waitForFunction(() => /Aprobado/.test(document.querySelector("#status").textContent));
+  assert.equal(await status(page), "Aprobado. El equipo lo publicará en tu sitio.");
+  assert.doesNotMatch(await page.innerText("body"), /publicaremos|Sí, publicar|Aceptar y publicar/);
+  await page.context().close();
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => method === "GET"
+    ? json(route, 200, pending({ publishes: true }))
+    : json(route, 200, { success: true, status: "approved", published: null })));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.textContent("#approve"), "Aceptar y publicar");
+  await approve(page);
+  await page.waitForFunction(() => /publicaremos/.test(document.querySelector("#status").textContent));
+  await page.context().close();
+  console.log("✓ publishes=false: \"Aprobar\" y \"Aprobado. El equipo lo publicará en tu sitio.\"; publishes=true sigue igual.");
+
   console.log("\n--- 409 \"en curso\": reintenta cada 15 s hasta 4 veces ---");
   let decisions = 0;
   let calls;

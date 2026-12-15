@@ -153,6 +153,11 @@
       publish_failed: "Aprobaste el cambio, pero aún no pudimos publicarlo en tu sitio. El equipo ya está avisado y lo resolverá.",
       fallback: "No hay nada que revisar en este enlace. Si tienes dudas, escribe al equipo."
     };
+    // Piloto (el agente sin AGENT_PUBLISH_CMD): el equipo publica a mano, así que no se promete publicar.
+    const PILOT = {
+      pending: "Mira cómo queda y decide si lo apruebas.",
+      approved: "Aprobado. El equipo lo publicará en tu sitio."
+    };
     // Respaldo para la API vieja, que no mandaba expiresAt: creación + 7 días.
     const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
     const GENERIC_ERROR = "Algo falló de nuestro lado. Intenta de nuevo en unos minutos; si sigue pasando, avísale al equipo.";
@@ -226,9 +231,17 @@
         return item;
       }));
       $("#faltantes").hidden = !lista.length;
+      // publishes: false solo en piloto; una API vieja sin el campo conserva los textos de siempre.
+      const labels = change.publishes === false ? { ...LABELS, ...PILOT } : LABELS;
+      if (change.publishes === false) {
+        $("#approve").textContent = "Aprobar";
+        $("#confirm-dialog h1").textContent = "¿Aprobar el cambio?";
+        $("#confirm-dialog p").textContent = "El equipo lo publicará en tu sitio.";
+        $("#confirm-approve").textContent = "Sí, aprobar";
+      }
       // published: true (subido), false (falló la subida), null (sin AGENT_PUBLISH_CMD o dato viejo).
-      $("#status").textContent = change.status !== "approved" ? LABELS[change.status] || LABELS.fallback
-        : LABELS[change.publishing ? "publishing" : change.published === true ? "published" : change.published === false ? "publish_failed" : "approved"];
+      $("#status").textContent = change.status !== "approved" ? labels[change.status] || labels.fallback
+        : labels[change.publishing ? "publishing" : change.published === true ? "published" : change.published === false ? "publish_failed" : "approved"];
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
       // Pasados 7 días de decidido, el servidor ya no manda el pedido a quien abre el enlace sin contraseña.
       $("#pedido").hidden = !change.instruction;

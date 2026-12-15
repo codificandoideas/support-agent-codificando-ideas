@@ -223,7 +223,7 @@ async function main() {
     sinFecha: { status: "rejected", instruction: "Pon mi dirección", reason: "no" }
   }));
   const old = await get("viejo");
-  assert.deepEqual(old, { id: "viejo", status: "approved", published: true, publishing: false });
+  assert.deepEqual(old, { id: "viejo", status: "approved", published: true, publishing: false, publishes: false });
   assert.equal((await get("viejo", auth)).instruction, "Pon mi teléfono 555-1234", "con Bearer se ve todo");
   const basic = { Authorization: `Basic ${Buffer.from(`cliente:${TOKEN}`).toString("base64")}` };
   assert.equal((await get("viejo", basic)).instruction, "Pon mi teléfono 555-1234", "con la contraseña se ve todo");

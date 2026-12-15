@@ -92,7 +92,9 @@ async function main() {
   assert.equal(state()[decision.id].publish, undefined);
   assert.equal((await publishAgain()).status, 400);
   assert.deepEqual((await health()).json.checks.publish, { configured: false, pilot: "modo piloto: no publica", lastOk: null, lastAt: null });
-  console.log("✓ Aprobar sigue igual (published=null) y /api/publish da 400.");
+  const view = async id => (await originalFetch(`${base}/api/change/${id}`)).json();
+  assert.equal((await view(decision.id)).publishes, false, "la página de revisión sabe que es piloto");
+  console.log("✓ Aprobar sigue igual (published=null), /api/publish da 400 y la revisión recibe publishes=false.");
 
   console.log("\n--- Comando que funciona ---");
   process.env.AGENT_PUBLISH_CMD = 'echo "$AGENT_COMMIT" > "$OUT"; echo "id=$AGENT_CHANGE_ID"';
@@ -104,7 +106,8 @@ async function main() {
   assert.equal(saved.ok, true);
   assert.equal(saved.output, `id=${decision.id}`);
   assert.ok(Date.parse(saved.at));
-  console.log("✓ Corre en el sitio con AGENT_COMMIT y AGENT_CHANGE_ID: published=true.");
+  assert.equal((await view(decision.id)).publishes, true);
+  console.log("✓ Corre en el sitio con AGENT_COMMIT y AGENT_CHANGE_ID: published=true (publishes=true).");
 
   console.log("\n--- Comando que falla ---");
   process.env.AGENT_PUBLISH_CMD = "echo 'host caído' >&2; exit 3";

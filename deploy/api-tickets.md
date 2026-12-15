@@ -13,7 +13,7 @@ consulta `GET /api/change/<id>` cada minuto o dos hasta que el estado sea final
 (sin token: `401 { "error": "Falta la contraseña del agente." }`). Si el agente no tiene `AGENT_TOKEN`, solo
 acepta acceso local. `GET /api/change/<id>` y aprobar/rechazar no lo piden (los protege el id secreto), pero
 sin token `result` y `diff` vienen en `null`, y a los 7 días de decidido el GET devuelve solo
-`{ id, status, published, publishing }` (privacidad del enlace del cliente). Si el sistema de tickets consulta
+`{ id, status, published, publishing, publishes }` (privacidad del enlace del cliente). Si el sistema de tickets consulta
 después, debe mandar el Bearer.
 
 Rechazos antes de mirar la ruta (en este orden):
@@ -125,13 +125,14 @@ aceptar un aviso con un `id` que aún no conoce y buscar el pedido por `ref`.
 
 ## GET /api/change/<id>
 
-`200` con `{ id, status, published, publishing, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
+`200` con `{ id, status, published, publishing, publishes, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
 `404 { "error": "Cambio no encontrado." }`, o `500 { "error" }` si no se pudo leer el estado (sin token el texto
 es solo `Error interno.`). Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
 `limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
 no hay; van sin token. `published` es `true` (subido al hosting, también si lo cubrió una subida correcta
 posterior), `false` (falló la subida) o `null` (no está `approved`, no hay `AGENT_PUBLISH_CMD` o se está subiendo);
-`publishing` es `true` mientras se sube este cambio. `ttlMs` es el plazo total de la vista previa
+`publishing` es `true` mientras se sube este cambio. `publishes` es `false` sin `AGENT_PUBLISH_CMD` (piloto): la página
+de revisión dice "Aprobar" y "Aprobado. El equipo lo publicará en tu sitio." en vez de prometer publicar. `ttlMs` es el plazo total de la vista previa
 (`AGENT_PENDING_TTL_MS`) mientras está `pending`, si no `null`. `rawInstruction` (solo si se limpió el ticket) está en el estado, no en esta respuesta.
 Pedido mixto ("cambia el teléfono a 555-4321 y agrega una sección de testimonios"): la parte que crea algo nuevo
 se separa antes del modelo, que solo recibe la otra; `instruction` sigue siendo el pedido completo y cada parte
