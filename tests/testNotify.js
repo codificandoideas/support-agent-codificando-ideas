@@ -600,6 +600,11 @@ async function main() {
       assert.match(details.message, /Necesitamos más detalles/);
       assert.match(details.example, /Bienvenidos a Casa Ana/);
       assert.equal(modelCalls, callsBefore, "el pedido vago no llama al modelo");
+      // Cambiar algo sin decir qué ni a qué: antes gemma inventaba el cambio.
+      const noTargetText = "Necesito cambiar una palabra"; // en variable: testTicket exige que los instruction: "..." no sean vagos
+      const noTarget = await post({ instruction: noTargetText });
+      await until(() => events("change.needs_details", noTarget.json.id).length, "change.needs_details sin qué ni a qué");
+      assert.equal(modelCalls, callsBefore, "\"Necesito cambiar una palabra\" no llama al modelo");
       const vagueEntry = await getChange(vague.json.id);
       assert.equal(vagueEntry.result.status, "needs_details");
       assert.equal(vagueEntry.result.example, details.example);

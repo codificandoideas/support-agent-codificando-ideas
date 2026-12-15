@@ -46,6 +46,7 @@ cat <<INFO
   Cambia el título a Hola ZZROMPE                               change.failed
   Cambia el título a Hola ZZLENTO                               tarda FAKE_SLOW_MS; un segundo POST da 409 + Retry-After (luego change.pending)
   Mejora el sitio                                               change.needs_details
+  Necesito cambiar una palabra                                  change.needs_details
   Change the title on the home page to Hello                    change.not_possible not_spanish
   Cambia el título a Hola y agrega una sección de testimonios   change.pending con limitations del pedido mixto
 

@@ -165,7 +165,10 @@ separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también 
 - `needs_details`: el pedido empieza (en sus 3 primeras palabras) con un verbo vago ("mejora la portada",
   "hazla más bonita") y no trae ningún dato concreto ni nombra algo del sitio (título, botón, imagen, logo,
   color, teléfono, sección, pie...), ni `algo: texto` ni "que diga"; `message` pide detalles y `example` muestra
-  un pedido bueno. No se intentó nada. Ni este ni `not_spanish` cuentan en `GET /api/health` (racha de fallos ni
+  un pedido bueno. También es `needs_details` un pedido que solo pide cambiar algo genérico sin decir cuál ni a
+  qué ("Necesito cambiar una palabra", "cambia un texto", "quiero modificar algo", "cambia el color"); con
+  cualquier dato más ("cambia la palabra Hola por Bienvenidos", "cambia el color del botón a azul") pasa. No se
+  intentó nada. Ni este ni `not_spanish` cuentan en `GET /api/health` (racha de fallos ni
   `last24h.finished`).
 - sin `status`: otro "no se pudo" (revisión o verificación rechazada, plan inválido...) o un fallo técnico.
 - En el aviso `change.finished` un éxito sin `status` llega como `applied` (modo directo).
@@ -262,6 +265,7 @@ manda los webhooks a tu receptor. Ctrl+C cierra todo y borra la copia. El result
 | Cambia el título a Hola ZZROMPE | change.failed |
 | Cambia el título a Hola ZZLENTO | tarda FAKE_SLOW_MS; un segundo POST da 409 + Retry-After (luego change.pending) |
 | Mejora el sitio | change.needs_details |
+| Necesito cambiar una palabra | change.needs_details |
 | Change the title on the home page to Hello | change.not_possible not_spanish |
 | Cambia el título a Hola y agrega una sección de testimonios | change.pending con limitations del pedido mixto |
 

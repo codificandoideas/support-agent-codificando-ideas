@@ -42,6 +42,10 @@ assert.deepEqual(cleanTicket("Saludos"), { text: "Saludos", cleaned: false });
 // Falsos positivos de tickets reales: ante la duda, el pedido pasa.
 for (const text of ["mejora el contraste del botón de reservar", "optimiza las imágenes de la galería", "agrega: Innovación, Mejora continua, Servicio", "haz el logo más grande, que se vea mejor"]) assert.equal(vagueRequest(text, false), null, text);
 for (const text of ["mejora la portada", "hazla más bonita", "mejora el sitio por favor"]) assert.ok(vagueRequest(text, false), text);
+// Cambiar algo sin decir qué ni a qué: antes llegaba al modelo y gemma inventó "V3.3" -> "Luna".
+for (const text of ["Necesito cambiar una palabra", "cambia un texto", "quiero modificar algo", "cambia el color", "Hola, ¿pueden cambiar una frase de la página?", "Cambia los colores por favor."]) assert.ok(vagueRequest(text, false), text);
+for (const text of ["Cambia el título principal a Bienvenidos a Aloika", "Cambia el teléfono del pie a 555-1234", "Cambia la palabra Hola por Bienvenidos", "cambia el color del botón", "Necesito cambiar una palabra del título: Hola"]) assert.equal(vagueRequest(text, false), null, text);
+assert.equal(vagueRequest("cambia el texto", true), null, "con imagen adjunta pasa como antes");
 for (const text of ["Agrega el slogan: Taste the difference with our coffee", "Reemplaza 'Click here to update the page' con 'Haz clic'", "Pon Ana's Kitchen and Bar on the menu page"]) assert.equal(isEnglish(text), false, text);
 assert.equal(isEnglish("Please change 'Haz clic aquí' to the new text on our page"), true);
 const quoted = "En la portada cambia:\n> Bienvenidos a nuestra tienda\npor:\n> Bienvenidos a Casa Ana";
@@ -77,10 +81,13 @@ for (const file of fs.readdirSync(__dirname).filter(name => /^test.*\.js$/.test(
 console.log(`Instrucciones revisadas: benchGemma.js = ${bench.length}, pruebas existentes = ${existing.size} (únicas)`);
 assert.ok(existing.size > 150, "se esperaban más instrucciones en las pruebas existentes");
 
+// Rellenos que no pasan por POST /api/change (verifyChange en testLinkSafety, estado guardado en testPublicAccess):
+// como pedido de un cliente sí son vagos.
+const PLACEHOLDERS = new Set(["Cambia el texto", "Cambia el color"]);
 for (const instruction of [...bench, ...existing]) {
   assert.deepEqual(cleanTicket(instruction), { text: instruction, cleaned: false }, instruction);
   assert.equal(isEnglish(instruction), false, instruction);
-  assert.equal(vagueRequest(instruction, false), null, instruction);
+  if (!PLACEHOLDERS.has(instruction)) assert.equal(vagueRequest(instruction, false), null, instruction);
   assert.equal(splitImpossible(instruction), null, instruction);
 }
 

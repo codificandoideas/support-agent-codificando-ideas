@@ -68,11 +68,16 @@ const CONCRETE = /["“”«»'‘’]|\d|#[0-9a-f]{3,8}\b|https?:\/\/|www\.|\b[
 // Nombrar algo del sitio, "algo: texto" o "que diga" ya dice qué cambiar.
 const OBJECT = /\b(titulos?|subtitulos?|textos?|botone?s?|enlaces?|menus?|imagen(es)?|fotos?|fotografias?|logos?|logotipos?|banners?|seccion(es)?|parrafos?|colore?s?|fondos?|fuentes?|letras?|tamanos?|telefonos?|correos?|direccion(es)?|horarios?|precios?|formularios?|mapas?|videos?|galerias?|contrastes?|iconos?|red(es)? social(es)?|pie)\b|:\s*\S|\bque diga\b/;
 
+// Todo el pedido es "cambiar algo genérico" sin decir cuál ni a qué ("Necesito cambiar una palabra", "cambia el color"):
+// el modelo inventaba el cambio. Cualquier palabra de más (el botón, "a Hola", "por X") lo deja pasar.
+const NO_TARGET = /^[¡¿]*(?:(?:hola|por favor|porfa|necesito|necesitamos|quiero|queremos|quisiera|me gustaria|nos gustaria|podrian|podrias|pueden|puedes|favor de)[\s,¡¿]+)*(?:cambia|cambiar|cambien|modifica|modificar|modifiquen|edita|editar|editen|actualiza|actualizar|actualicen|corrige|corregir|corrijan)\s+(?:(?:un|una|unos|unas|el|la|los|las|algun|alguna|algunos|algunas|otro|otra)\s+)?(?:palabras?|textos?|frases?|algo|cosas?|colore?s?|datos?|partes?|detalles?)(?:\s+(?:de|del|en)\s+(?:(?:la|el|mi|nuestra|nuestro)\s+)?(?:sitio|pagina|web|portada|inicio))?[\s,]*(?:por favor)?[\s.!?]*$/;
+
 function vagueRequest(text, hasImages) {
+  if (hasImages) return null;
+  const plain = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   const match = VAGUE.exec(text);
   // El verbo vago tiene que abrir el pedido (primeras 3 palabras): "cambia el logo, que se vea mejor" no es vago.
-  if (hasImages || !match || text.slice(0, match.index).trim().split(/\s+/).filter(Boolean).length >= 3 || CONCRETE.test(text)) return null;
-  if (OBJECT.test(text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase())) return null;
+  if (!NO_TARGET.test(plain) && (!match || text.slice(0, match.index).trim().split(/\s+/).filter(Boolean).length >= 3 || CONCRETE.test(text) || OBJECT.test(plain))) return null;
   return {
     message: "Necesitamos más detalles: dinos qué texto, imagen, color o enlace cambiar y cómo debe quedar.",
     example: "cambia el título de la portada a \"Bienvenidos a Casa Ana\" o pon el teléfono 555-123-4567 en el pie de página."
