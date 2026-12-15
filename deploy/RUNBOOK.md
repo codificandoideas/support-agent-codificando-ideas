@@ -104,6 +104,10 @@ chmod 600 ~/clientes/CLIENTE/agente.env
 openssl rand -hex 24   # pegar como AGENT_TOKEN=... en agente.env
 ```
 
+`sitio` es siempre un clon o una copia: nunca la carpeta del hosting ni el clon de trabajo de un dev. El agente no
+arranca si `AGENT_SITE_DIR` no es la raíz de su propio repo git (sin `AGENT_DIRECT_MODE=1`, que con `AGENT_NOTIFY_URL`
+tampoco arranca).
+
 En `agente.env`: rutas con `/home/agente/clientes/CLIENTE/...`, `AGENT_PORT=PUERTO` (uno distinto por cliente),
 `AGENT_TOKEN=<lo generado>`, `AGENT_PUBLIC_URL=https://agente-CLIENTE.DOMINIO` (solo el origen: con ruta el agente no
 arranca) y `AGENT_PENDING_TTL_MS=259200000` si hay tickets. Con 2 clientes en CPU, `OLLAMA_TIMEOUT_MS=600000` en ambos.

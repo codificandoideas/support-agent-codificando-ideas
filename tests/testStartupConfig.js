@@ -45,6 +45,22 @@ try {
   assert.ok(fs.existsSync(path.join(siteDir, "img", "logo.png")), "el sitio sigue intacto");
   console.log("✓ AGENT_PREVIEW_DIR igual o por encima del sitio, respaldos o agente: no arranca.");
 
+  // Guardas del arranque real: no tocar el sitio sin vista previa.
+  const start = env => spawnSync(process.execPath, ["agente/server.js"], { cwd: path.join(__dirname, ".."), env: { ...base, AGENT_PREVIEW_DIR: path.join(tempRoot, "previews"), ...env }, encoding: "utf8", timeout: 20000 });
+  const ticketsDirect = start({ AGENT_NOTIFY_URL: "http://127.0.0.1:1/avisos", AGENT_DIRECT_MODE: "1" });
+  assert.notEqual(ticketsDirect.status, 0);
+  assert.match(ticketsDirect.stderr, /AGENT_DIRECT_MODE=1 no se puede usar con AGENT_NOTIFY_URL/, ticketsDirect.stderr);
+  console.log("✓ Tickets (AGENT_NOTIFY_URL) con AGENT_DIRECT_MODE=1: no arranca.");
+  const plain = path.join(tempRoot, "sin-git");
+  fs.mkdirSync(plain);
+  for (const dir of [plain, path.join(siteDir, "img")]) {
+    const noRepo = start({ AGENT_SITE_DIR: dir, AGENT_DIRECT_MODE: "" });
+    assert.notEqual(noRepo.status, 0, dir);
+    assert.match(noRepo.stderr, /no es la raíz de un repo git propio/, noRepo.stderr);
+  }
+  assert.ok(!fs.existsSync(path.join(tempRoot, "previews", "agente.pid")), "se negó antes de tomar el pid");
+  console.log("✓ AGENT_SITE_DIR sin repo git propio (o subcarpeta de otro) y sin modo directo: no arranca.");
+
   const ok = load({ AGENT_PREVIEW_DIR: path.join(tempRoot, "previews") });
   assert.equal(ok.status, 0, ok.stderr);
   assert.doesNotMatch(ok.stderr, /AVISO/);

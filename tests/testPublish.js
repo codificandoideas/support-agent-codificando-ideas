@@ -91,7 +91,7 @@ async function main() {
   assert.match(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"), /<h1>Uno<\/h1>/);
   assert.equal(state()[decision.id].publish, undefined);
   assert.equal((await publishAgain()).status, 400);
-  assert.deepEqual((await health()).json.checks.publish, { configured: false, lastOk: null, lastAt: null });
+  assert.deepEqual((await health()).json.checks.publish, { configured: false, pilot: "modo piloto: no publica", lastOk: null, lastAt: null });
   console.log("✓ Aprobar sigue igual (published=null) y /api/publish da 400.");
 
   console.log("\n--- Comando que funciona ---");

@@ -3293,7 +3293,8 @@ async function healthReport() {
   // El marcador "Publicación interrumpida" de la que está en curso no es un fallo.
   // shortcut: mientras corre, lastOk/lastAt salen de la publicación anterior de otro cambio (el marcador pisa la de este id), guardar la previa si confunde.
   const lastPublish = entries.map(entry => entry.publish).filter(entry => entry && entry.at !== publishing?.at).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  const publish = { configured: Boolean(process.env.AGENT_PUBLISH_CMD), lastOk: lastPublish?.ok ?? null, lastAt: lastPublish?.at ?? null };
+  // Sin comando de publicación (piloto) el agente aprueba en main y el equipo publica a mano.
+  const publish = { configured: Boolean(process.env.AGENT_PUBLISH_CMD), ...(!process.env.AGENT_PUBLISH_CMD && { pilot: "modo piloto: no publica" }), lastOk: lastPublish?.ok ?? null, lastAt: lastPublish?.at ?? null };
   if (publishing) publish.running = true;
   if (lastPublish?.error) publish.lastError = String(lastPublish.error).slice(0, 200);
 
@@ -3674,6 +3675,14 @@ function shutdown() {
 }
 
 if (require.main === module) {
+  // Con tickets el cliente aprueba en la vista previa; el modo directo cambiaría su sitio sin que lo vea.
+  if (process.env.AGENT_NOTIFY_URL && process.env.AGENT_DIRECT_MODE === "1") {
+    throw new Error("AGENT_DIRECT_MODE=1 no se puede usar con AGENT_NOTIFY_URL (tickets): cambiaría el sitio sin vista previa. Quita AGENT_DIRECT_MODE.");
+  }
+  // Mejor no arrancar que rechazar cada pedido con 409: AGENT_SITE_DIR debe ser la raíz de su propio clon git.
+  if (process.env.AGENT_DIRECT_MODE !== "1" && !isGitRoot(SITE_DIR)) {
+    throw new Error(`AGENT_SITE_DIR (${SITE_DIR}) no es la raíz de un repo git propio: clona o copia el sitio y haz git init (deploy/RUNBOOK.md, paso 7). Nunca apuntes al sitio vivo del hosting.`);
+  }
   claimPidFile();
 
   try {
