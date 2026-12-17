@@ -2866,8 +2866,15 @@ function lastApprovedId() {
   return approved.sort(([, a], [, b]) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]?.[0];
 }
 
-// A1: /preview y /original solo sirven estos tipos; el resto (.php, .sql, .bak, .json de config...) da 404.
+// A1: /preview y /original solo sirven estos tipos; el resto (.php, .sql, .bak...) da 404.
 const MIME_TYPES = {
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -2885,6 +2892,9 @@ const MIME_TYPES = {
   ".ttf": "font/ttf",
   ".otf": "font/otf"
 };
+// .json sí (datos del sitio por fetch), salvo la configuración de herramientas.
+// shortcut: lista por nombre conocido; ampliarla si aparecen otros archivos de config en los sitios.
+const CONFIG_FILES = /^(package(-lock)?|composer|tsconfig.*|jsconfig|bower|\.?eslintrc|firebase|vercel|netlify|deno)\.json$/i;
 
 // shortcut: rutas absolutas del sitio ("/css/x.css") no funcionan bajo /preview/<id>/; usar un puerto o subdominio por vista previa si los sitios reales las usan.
 // /original/<id>/ sirve el sitio publicado mientras el cambio está pendiente, para comparar antes y después.
@@ -2941,7 +2951,7 @@ function servePreview(req, res) {
     res.writeHead(301, { Location: `${pathname}/` });
     return res.end();
   }
-  if (!fs.statSync(file).isFile() || !MIME_TYPES[path.extname(file).toLowerCase()]) {
+  if (!fs.statSync(file).isFile() || !MIME_TYPES[path.extname(file).toLowerCase()] || CONFIG_FILES.test(path.basename(file))) {
     return send(res, 404, { error: "Archivo no encontrado." });
   }
 

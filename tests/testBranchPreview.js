@@ -175,8 +175,8 @@ async function main() {
   assert.equal((await call("GET", "/original/no-existe/")).status, 404);
 
   // A1: aunque estén en el sitio (y versionados), código fuente e internos no se sirven; lo estático sí.
-  const internals = ["config.php", "dump.sql", ".env", "index.html.bak", "package.json"];
-  const statics = ["extra.css", "foto.png"];
+  const internals = ["config.php", "dump.sql", ".env", "index.html.bak", "package.json", "composer.json"];
+  const statics = ["extra.css", "foto.png", "productos.json"];
   for (const name of [...internals, ...statics]) {
     fs.writeFileSync(path.join(previewDir, id, name), "x");
     fs.writeFileSync(path.join(siteDir, name), "x");
