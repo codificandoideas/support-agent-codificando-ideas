@@ -87,6 +87,8 @@ const MAX_TOTAL_CHARS = 2000000;
 const MAX_PROMPT_CHARS = 60000;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGES = 6;
+// Formatos que Ollama decodifica para la visión del modelo (gemma4); GIF, AVIF, ICO y SVG solo llegan como ruta.
+const VISION_TYPES = ["png", "jpg", "webp"];
 // Las imágenes viajan en base64 dentro del JSON (~4/3 de su tamaño).
 // 40000 de margen: 10000 caracteres crudos de instruction en UTF-8 con escapes JSON (\uXXXX) caben.
 const MAX_REQUEST_BYTES = 40000 + MAX_IMAGES * Math.ceil(MAX_IMAGE_BYTES * 4 / 3 + 200);
@@ -302,7 +304,9 @@ function forClient(text) {
     .trim();
 }
 
-async function askOllama(messages) {
+// images: base64 sin prefijo data:, para el modelo con visión; Ollama las lee del mensaje del usuario.
+async function askOllama(messages, images = []) {
+  if (images.length) messages = messages.map((message, i) => i === messages.length - 1 ? { ...message, images } : message);
   try {
     return parseModelJson(await chatOllama(messages));
   } catch (error) {
@@ -1387,7 +1391,7 @@ No ejecutes ni propongas comandos.`
   ]);
 }
 
-async function repairChanges(instruction, before, proposed, issues, clientContent = "") {
+async function repairChanges(instruction, before, proposed, issues, clientContent = "", images = []) {
   return askOllama([
     {
       role: "system",
@@ -1409,7 +1413,7 @@ Devuelve TODOS los archivos que editaste tú (no las copias del header/nav/foote
       role: "user",
       content: `${conceptsFor(instruction)}SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
     }
-  ]);
+  ], images);
 }
 
 // gemma corta el CSS largo justo después de la regla que edita y repite el corte aunque se le pida el archivo completo
@@ -1968,11 +1972,15 @@ function restoreOriginalFiles(backupPath, originalFiles, siteDir = SITE_DIR) {
 
 async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   const uploadedImages = images.map(image => `assets/uploads/${crypto.randomBytes(8).toString("hex")}.${image.ext}`);
+  // B4: el modelo mira las imágenes que su visión decodifica, en el orden de las pistas; las demás solo llevan nombre y ruta.
+  const vision = images.filter(image => VISION_TYPES.includes(image.ext)).map(image => image.buffer.toString("base64"));
+  let seen = 0;
   if (images.length) fs.mkdirSync(path.join(siteDir, "assets", "uploads"), { recursive: true });
   images.forEach((image, i) => {
     fs.writeFileSync(path.join(siteDir, uploadedImages[i]), image.buffer);
     const size = image.size ? `, mide ${image.size[0]}x${image.size[1]} px` : "";
-    instruction += `${IMAGE_HINT}${image.name ? ` ("${image.name}")` : ""}${size}: ${uploadedImages[i]} (ruta desde la raíz del sitio; desde una página en una subcarpeta, como blog/post.html, escribe ../${uploadedImages[i]}). Úsala donde corresponda (src, srcset, <source>, url() de CSS, favicon u og:image) con una ruta relativa (nunca empieces con "/") y, si la etiqueta tiene width/height, ajústalos a su proporción. No agregues etiquetas <meta> ni <link> nuevas.`;
+    const look = VISION_TYPES.includes(image.ext) ? ` (es la imagen adjunta número ${++seen}: mírala para saber qué muestra)` : "";
+    instruction += `${IMAGE_HINT}${image.name ? ` ("${image.name}")` : ""}${look}${size}: ${uploadedImages[i]} (ruta desde la raíz del sitio; desde una página en una subcarpeta, como blog/post.html, escribe ../${uploadedImages[i]}). Úsala donde corresponda (src, srcset, <source>, url() de CSS, favicon u og:image) con una ruta relativa (nunca empieces con "/") y, si la etiqueta tiene width/height, ajústalos a su proporción. No agregues etiquetas <meta> ni <link> nuevas.`;
   });
 
   // Las imágenes subidas solo se conservan si el cambio queda aplicado.
@@ -1987,7 +1995,7 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   if (siteDir === SITE_DIR) activeChange = tracked;
 
   try {
-    const result = await runChange(instruction, siteDir, uploadedImages);
+    const result = await runChange(instruction, siteDir, uploadedImages, vision);
     if (!result.applied) removeUploads();
     else {
       // Una imagen subida que el plan no usó no debe quedar en el sitio (ni en la rama de la vista previa).
@@ -2004,7 +2012,7 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   }
 }
 
-async function runChange(instruction, siteDir, uploadedImages) {
+async function runChange(instruction, siteDir, uploadedImages, vision = []) {
   const clientContent = readClientContent();
   const originalFiles = readSite(siteDir);
   const originalHashes = hashSiteFiles(siteDir);
@@ -2072,7 +2080,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
 
   const modelLoop = Symbol("bucle del modelo");
   let plan = await askOllama(
-    buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
+    buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent), vision
   ).catch(error => {
     // Ningún prompt pide ya el archivo completo, pero si el modelo lo devuelve igual con una página que no cabe
     // en la respuesta (~NUM_PREDICT*3 caracteres) se dice cuál es en vez del genérico "se cortó dos veces".
@@ -2172,7 +2180,8 @@ if (!review && changes.length === 0) {
           contextFiles,
           ownChanges(changes).length ? ownChanges(changes) : rawChanges(plan),
           issues,
-          clientContent
+          clientContent,
+          vision
         );
         changes = prepareChanges(plan);
         break;
@@ -2206,7 +2215,7 @@ if (!review && changes.length === 0) {
     // si son los mismos, otra llamada repetiría el error.
     if (review.approved !== true && review.editOnly && review.issues.some(issue => !issues.includes(issue))) {
       try {
-        plan = await repairChanges(instruction, contextFiles, ownChanges(changes), review.issues, clientContent);
+        plan = await repairChanges(instruction, contextFiles, ownChanges(changes), review.issues, clientContent, vision);
         const again = prepareChanges(plan);
         if (again.length) {
           changes = again;
@@ -2337,7 +2346,8 @@ let repairAttempts = 0;
             contextFiles,
             ownChanges(currentChanges),
             repairIssues,
-            clientContent
+            clientContent,
+            vision
           );
           repairedChanges = prepareChanges(repairedPlan);
         } catch (error) {

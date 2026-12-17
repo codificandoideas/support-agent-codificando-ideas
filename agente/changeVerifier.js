@@ -73,7 +73,7 @@ async function chatOllama(messages) {
         const retry = options.temperature === 0.1;
         const controller = new AbortController();
         // Un prompt grande necesita más prefill en CPU: ~15 ms por token (≈4 caracteres) que pase de ~5k tokens.
-        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS + Math.max(0, JSON.stringify(messages).length - 20000) * 5);
+        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS + Math.max(0, JSON.stringify(messages, (key, value) => key === "images" ? undefined : value).length - 20000) * 5);
         let idle;
         let finished = false;
         try {

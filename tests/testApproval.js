@@ -41,12 +41,14 @@ process.env.OLLAMA_MODEL = "test-model";
 
 // Qué archivo cambia el modelo simulado: "titulo:X" → h1 de index.html; "color:X" → css/styles.css.
 let next = {};
+const sentImages = [];
 const originalFetch = global.fetch;
 const reply = data => ({ ok: true, status: 200, json: async () => ({ message: { content: JSON.stringify(data) } }), text: async () => "" });
 
 global.fetch = async (url, options) => {
   if (!String(url).includes("/mock")) return originalFetch(url, options);
-  const [{ content: prompt }, { content: user }] = JSON.parse(options.body).messages;
+  const [{ content: prompt }, { content: user, images }] = JSON.parse(options.body).messages;
+  sentImages.push([prompt.slice(0, 40), images, user]);
   const upload = /assets\/uploads\/[a-f0-9]+\.png/.exec(user)?.[0];
   const changes = next.color
     ? [{ file: "css/styles.css", content: css(next.color) }]
@@ -89,6 +91,11 @@ async function main() {
 
   console.log("\n--- Imagen subida que el .gitignore del sitio ignora ---");
   const withImage = await request({ title: "Con imagen" }, { images: [{ name: "logo.png", base64: png.toString("base64") }] });
+  // B4: el plan lleva la imagen (base64 sin data:) para que el modelo vea qué muestra; revisión y verificación no.
+  const planCall = sentImages.find(([prompt]) => prompt.includes("agente de mantenimiento web"));
+  assert.deepEqual(planCall[1], [png.toString("base64")], "el plan envía la imagen al modelo");
+  assert.match(planCall[2], /\("logo\.png"\) \(es la imagen adjunta número 1[^)]*\).*: assets\/uploads\/[a-f0-9]+\.png/, "nombre, número y ruta de la imagen");
+  assert.ok(sentImages.filter(([prompt]) => !/agente de mantenimiento|Corrige una propuesta/.test(prompt)).every(([, images]) => images === undefined));
   let decision = await decide(withImage);
   assert.equal(decision.status, 200, JSON.stringify(decision.json));
   const uploaded = /assets\/uploads\/[a-f0-9]+\.png/.exec(mainFile("index.html"))?.[0];

@@ -14,6 +14,8 @@ const MARKERS = {
   current: "Eres un verificador de solicitudes de mantenimiento web." // agente/changeVerifier.js verifyCurrentState
 };
 const SLOW_MS = Number(process.env.FAKE_SLOW_MS) || 90000;
+// Imágenes (base64) que trajo cada llamada, como las recibe Ollama en el mensaje del usuario; el último pedido al final.
+const received = [];
 
 // Qué llamada es (por el system) y el pedido del cliente. Las marcas se leen solo del pedido: un <h1> que ya dice
 // "ZZLENTO" no debe frenar los pedidos siguientes.
@@ -50,6 +52,9 @@ const server = http.createServer((req, res) => {
     if (!Array.isArray(messages)) return send(400, { error: "faltan messages" });
     // Solo en el plan: falla antes del respaldo y el lento ocupa el candado una sola vez.
     const { kind, mark } = parse(messages);
+    received.push({ kind, images: messages.flatMap(message => Array.isArray(message?.images) ? message.images : []) });
+    if (received.length > 50) received.shift();
+    if (received.at(-1).images.length) console.log(`Ollama falso: ${kind} con ${received.at(-1).images.length} imagen(es)`);
     if (kind === "plan" && mark === "ZZROMPE") return send(500, { error: "fallo simulado" });
     if (kind === "plan" && mark === "ZZLENTO") await new Promise(resolve => setTimeout(resolve, SLOW_MS));
     // Sin stream (JSON de una pieza): chatOllama lo acepta igual que el NDJSON de Ollama.
@@ -58,4 +63,4 @@ const server = http.createServer((req, res) => {
 });
 
 if (require.main === module) server.listen(Number(process.argv[2] || 11435), "127.0.0.1", () => console.log(`Ollama falso en http://127.0.0.1:${server.address().port}/api/chat`));
-module.exports = { server, MARKERS };
+module.exports = { server, MARKERS, received };
