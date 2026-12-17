@@ -85,6 +85,14 @@ esta imagen", "el logotipo adjunto") sale el `400` de siempre. Una imagen (por f
 debe convertirla a JPG o PNG o reducirla y reenviar. Sin `name`, o con los demás errores de imagen, el `400` es
 el de siempre. Una imagen subida que el cambio no usó no queda en el sitio.
 
+Qué hace el agente con cada imagen: la guarda en `assets/uploads/<aleatorio>.<ext>` y le dice al modelo su `name`,
+su tamaño y esa ruta. Las PNG, JPG y WEBP además se le **muestran** al modelo (campo `images` de Ollama, base64 sin
+`data:`, en el plan y en sus reparaciones; no en la revisión ni la verificación) para que sepa qué es (un logo, la
+foto del equipo...) y la ponga donde el cliente pide ("cambia el logo por esta imagen", "pon esta foto en el
+banner"). GIF, AVIF, ICO y SVG solo llegan con nombre y ruta. Sigue la regla del agente: reemplaza una imagen que ya
+existe; no agrega secciones ni etiquetas nuevas para ponerla. Aprovecha un modelo con visión (`ollama show <modelo>`
+lista `vision`; gemma4 la tiene); si el modelo rechaza `images`, el plan se repite solo con el texto.
+
 Respuestas:
 
 - `202 { "id", "statusUrl" }`: aceptado; el cambio corre en segundo plano (2-5 min en CPU).
