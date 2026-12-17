@@ -306,8 +306,16 @@ function forClient(text) {
 
 // images: base64 sin prefijo data:, para el modelo con visión; Ollama las lee del mensaje del usuario.
 async function askOllama(messages, images = []) {
-  if (images.length) messages = messages.map((message, i) => i === messages.length - 1 ? { ...message, images } : message);
   try {
+    if (images.length) {
+      try {
+        return parseModelJson(await chatOllama(messages.map((message, i) => i === messages.length - 1 ? { ...message, images } : message)));
+      } catch (error) {
+        // Un modelo sin visión rechaza las imágenes: se repite sin ellas (la pista de texto ya lleva nombre y ruta).
+        if (!/^Ollama respondió [45]\d\d:.*(image|vision)/is.test(error.message)) throw error;
+        console.warn(`El modelo ${MODEL} no acepta imágenes; se envía solo el texto.`);
+      }
+    }
     return parseModelJson(await chatOllama(messages));
   } catch (error) {
     if (error.name === "AbortError") {

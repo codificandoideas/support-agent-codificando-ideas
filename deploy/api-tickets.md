@@ -90,8 +90,8 @@ su tamaño y esa ruta. Las PNG, JPG y WEBP además se le **muestran** al modelo 
 `data:`, en el plan y en sus reparaciones; no en la revisión ni la verificación) para que sepa qué es (un logo, la
 foto del equipo...) y la ponga donde el cliente pide ("cambia el logo por esta imagen", "pon esta foto en el
 banner"). GIF, AVIF, ICO y SVG solo llegan con nombre y ruta. Sigue la regla del agente: reemplaza una imagen que ya
-existe; no agrega secciones ni etiquetas nuevas para ponerla. Requiere un modelo con visión (`ollama show <modelo>`
-lista `vision`; gemma4 la tiene); con otro modelo, comprobar antes que acepta `images`.
+existe; no agrega secciones ni etiquetas nuevas para ponerla. Aprovecha un modelo con visión (`ollama show <modelo>`
+lista `vision`; gemma4 la tiene); si el modelo rechaza `images`, el plan se repite solo con el texto.
 
 Respuestas:
 

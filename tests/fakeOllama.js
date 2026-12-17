@@ -52,8 +52,9 @@ const server = http.createServer((req, res) => {
     if (!Array.isArray(messages)) return send(400, { error: "faltan messages" });
     // Solo en el plan: falla antes del respaldo y el lento ocupa el candado una sola vez.
     const { kind, mark } = parse(messages);
+    // Solo la última llamada: agente-falso.sh corre horas y cada imagen pesa hasta ~2.7 MB en base64.
+    received.length = 0;
     received.push({ kind, images: messages.flatMap(message => Array.isArray(message?.images) ? message.images : []) });
-    if (received.length > 50) received.shift();
     if (received.at(-1).images.length) console.log(`Ollama falso: ${kind} con ${received.at(-1).images.length} imagen(es)`);
     if (kind === "plan" && mark === "ZZROMPE") return send(500, { error: "fallo simulado" });
     if (kind === "plan" && mark === "ZZLENTO") await new Promise(resolve => setTimeout(resolve, SLOW_MS));

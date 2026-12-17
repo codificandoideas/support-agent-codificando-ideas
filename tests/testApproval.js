@@ -49,6 +49,7 @@ global.fetch = async (url, options) => {
   if (!String(url).includes("/mock")) return originalFetch(url, options);
   const [{ content: prompt }, { content: user, images }] = JSON.parse(options.body).messages;
   sentImages.push([prompt.slice(0, 40), images, user]);
+  if (next.noVision && images) return { ok: false, status: 500, text: async () => "this model is missing data required for image input" };
   const upload = /assets\/uploads\/[a-f0-9]+\.png/.exec(user)?.[0];
   const changes = next.color
     ? [{ file: "css/styles.css", content: css(next.color) }]
@@ -240,6 +241,13 @@ async function main() {
   assert.deepEqual(fs.readdirSync(path.join(previewDir, unusedImage, "assets", "uploads")), [path.basename(uploaded)]);
   assert.equal((await decide(unusedImage, "reject")).status, 200);
   console.log("✓ Una imagen subida que el plan no usa no queda en la rama de la vista previa.");
+
+  console.log("\n--- Modelo sin visión ---");
+  sentImages.length = 0;
+  const textOnly = await request({ title: "Sin vision", noVision: true }, { images: [{ name: "logo.png", base64: png.toString("base64") }] });
+  assert.ok(sentImages.some(([prompt, images]) => prompt.includes("agente de mantenimiento web") && images === undefined), "repite el plan sin imágenes");
+  assert.equal((await decide(textOnly)).status, 200, "el cambio queda pendiente y se aprueba");
+  console.log("✓ Si Ollama rechaza las imágenes, el plan se repite solo con texto.");
 }
 
 main()
