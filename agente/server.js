@@ -2866,11 +2866,19 @@ function lastApprovedId() {
   return approved.sort(([, a], [, b]) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]?.[0];
 }
 
+// A1: /preview y /original solo sirven estos tipos; el resto (.php, .sql, .bak...) da 404.
 const MIME_TYPES = {
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -2878,8 +2886,15 @@ const MIME_TYPES = {
   ".svg": "image/svg+xml",
   ".webp": "image/webp",
   ".ico": "image/x-icon",
-  ".avif": "image/avif"
+  ".avif": "image/avif",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf"
 };
+// .json sí (datos del sitio por fetch), salvo la configuración de herramientas.
+// shortcut: lista por nombre conocido; ampliarla si aparecen otros archivos de config en los sitios.
+const CONFIG_FILES = /^(package(-lock)?|composer|tsconfig.*|jsconfig|bower|\.?eslintrc|firebase|vercel|netlify|deno)\.json$/i;
 
 // shortcut: rutas absolutas del sitio ("/css/x.css") no funcionan bajo /preview/<id>/; usar un puerto o subdominio por vista previa si los sitios reales las usan.
 // /original/<id>/ sirve el sitio publicado mientras el cambio está pendiente, para comparar antes y después.
@@ -2936,12 +2951,12 @@ function servePreview(req, res) {
     res.writeHead(301, { Location: `${pathname}/` });
     return res.end();
   }
-  if (!fs.statSync(file).isFile()) {
+  if (!fs.statSync(file).isFile() || !MIME_TYPES[path.extname(file).toLowerCase()] || CONFIG_FILES.test(path.basename(file))) {
     return send(res, 404, { error: "Archivo no encontrado." });
   }
 
   const headers = {
-    "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
+    "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()],
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.

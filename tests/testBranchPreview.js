@@ -174,6 +174,26 @@ async function main() {
   fs.unlinkSync(path.join(siteDir, "notas.txt"));
   assert.equal((await call("GET", "/original/no-existe/")).status, 404);
 
+  // A1: aunque estén en el sitio (y versionados), código fuente e internos no se sirven; lo estático sí.
+  const internals = ["config.php", "dump.sql", ".env", "index.html.bak", "package.json", "composer.json"];
+  const statics = ["extra.css", "foto.png", "productos.json"];
+  for (const name of [...internals, ...statics]) {
+    fs.writeFileSync(path.join(previewDir, id, name), "x");
+    fs.writeFileSync(path.join(siteDir, name), "x");
+  }
+  git("add", "-f", "--", ...internals, ...statics);
+  for (const kind of ["preview", "original"]) {
+    for (const name of internals) assert.equal((await call("GET", `/${kind}/${id}/${name}`)).status, 404, `${kind} ${name}`);
+    for (const name of statics) assert.equal((await call("GET", `/${kind}/${id}/${name}`)).status, 200, `${kind} ${name}`);
+  }
+  assert.match((await call("GET", `/preview/${id}/foto.png`)).type, /image\/png/);
+  git("rm", "-q", "--cached", "--", ...internals, ...statics);
+  for (const name of [...internals, ...statics]) {
+    fs.unlinkSync(path.join(previewDir, id, name));
+    fs.unlinkSync(path.join(siteDir, name));
+  }
+  console.log("✓ La vista previa y el original no sirven .php, .sql, .env ni backups; sí .css e imágenes.");
+
   assert.match(page.csp, /^sandbox /, "la vista previa debe ir en sandbox");
   for (const origin of ["null", "http://evil.example"]) {
     const forged = await call("POST", `/api/change/${id}/approve`, null, { Origin: origin });
