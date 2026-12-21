@@ -101,7 +101,7 @@ printf 'wp-config.php\n.env\n*.sql\n' >> .gitignore
 git init -b main && git add -A && git commit -m "Sitio inicial"
 cp ~/agente-local-prueba/deploy/agente.env.ejemplo ~/clientes/CLIENTE/agente.env
 chmod 600 ~/clientes/CLIENTE/agente.env
-openssl rand -hex 24   # pegar como AGENT_TOKEN=... en agente.env
+openssl rand -hex 24   # AGENT_TOKEN=... en agente.env, solo si NO va con el portal de tickets (ver abajo)
 ```
 
 `sitio` es siempre un clon o una copia: nunca la carpeta del hosting ni el clon de trabajo de un dev. El agente no
@@ -110,7 +110,11 @@ tampoco arranca).
 
 En `agente.env`: rutas con `/home/agente/clientes/CLIENTE/...`, `AGENT_PORT=PUERTO` (uno distinto por cliente),
 `AGENT_TOKEN=<lo generado>`, `AGENT_PUBLIC_URL=https://agente-CLIENTE.DOMINIO` (solo el origen: con ruta el agente no
-arranca) y `AGENT_PENDING_TTL_MS=259200000` si hay tickets. Con 2 clientes en CPU, `OLLAMA_TIMEOUT_MS=600000` en ambos.
+arranca) y `AGENT_PENDING_TTL_MS=259200000` si hay tickets.
+Con el portal de tickets, token y secreto son los de esa empresa y salen de su fila en `agentes_claves`
+(`insert ... returning token, secreto`, ver `puente/README.md` del portal): `AGENT_TOKEN=<token>`,
+`AGENT_NOTIFY_SECRET=<secreto>` y `AGENT_NOTIFY_URL=http://127.0.0.1:8787/avisos/<empresa_id>` (uuid en minúsculas).
+Nunca el mismo token o secreto para dos clientes: con uno filtrado se podría pedir o aprobar cambios en el sitio de otro. Con 2 clientes en CPU, `OLLAMA_TIMEOUT_MS=600000` en ambos.
 
 Repo del cliente (la versión oficial del sitio: los devs suben ahí y nunca editan el hosting a mano). Con el remote
 `origin`, antes de cada cambio el agente hace `git fetch origin main` (tope 5 s; sin red sigue con lo local) y baja lo
