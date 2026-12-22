@@ -3188,7 +3188,14 @@ async function withLock(task) {
 }
 
 // Tope total de un cambio, desde que toma el candado: cada llamada a Ollama tiene el suyo, pero juntas pueden pasar de 2 horas.
-const CHANGE_TIMEOUT_MS = Number(process.env.AGENT_CHANGE_TIMEOUT_MS) || 20 * 60 * 1000;
+const CHANGE_TIMEOUT_MS = (() => {
+  const raw = process.env.AGENT_CHANGE_TIMEOUT_MS;
+  const ms = Number(raw);
+  // Fuera de este rango setTimeout usa 1 ms y cancelaría todos los cambios al instante.
+  if (ms > 0 && ms <= 2 ** 31 - 1) return ms;
+  if (raw) console.warn(`AGENT_CHANGE_TIMEOUT_MS=${raw} no es un número entre 1 y 2147483647 ms: se ignora y se usan 20 min.`);
+  return 20 * 60 * 1000;
+})();
 
 function handleChange(instruction, images = [], id = undefined) {
   return withLock(async () => {

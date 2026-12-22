@@ -6,7 +6,7 @@ const os = require("node:os");
 const http = require("node:http");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { execFile, execFileSync } = require("node:child_process");
+const { execFile, execFileSync, spawnSync } = require("node:child_process");
 const { MARKERS } = require("./fakeOllama");
 
 const DIRECT = process.argv[2] === "directo";
@@ -99,6 +99,14 @@ async function direct(handleChange) {
 }
 
 async function preview({ handleChange, server }, change) {
+  for (const [value, ignored] of [["-1", true], ["Infinity", true], ["2592000000", true], ["2147483647", false], ["", false]]) {
+    const { status, stderr } = spawnSync(process.execPath, ["-e", 'require("./agente/server")'],
+      { cwd: path.join(__dirname, ".."), encoding: "utf8", env: { ...process.env, AGENT_CHANGE_TIMEOUT_MS: value } });
+    assert.equal(status, 0, stderr);
+    assert.equal(/AGENT_CHANGE_TIMEOUT_MS=.*se usan 20 min/.test(stderr), ignored, `tope "${value}": ${stderr}`);
+  }
+  console.log("✓ Un tope negativo, infinito o de más de 24,8 días se ignora con aviso.");
+
   const { inspectSite } = require("../agente/browser");
   const cut = Object.assign(new Error("corte"), { code: "CHANGE_TIMEOUT" });
   await assert.rejects(inspectSite("before", { siteDir, signal: AbortSignal.abort(cut) }), error => error === cut);
