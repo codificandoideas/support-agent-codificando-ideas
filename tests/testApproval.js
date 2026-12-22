@@ -208,6 +208,7 @@ async function main() {
   decision = await decide(unsaved);
   assert.equal(decision.status, 500, JSON.stringify(decision.json));
   assert.equal(branches(), `cambio/${unsaved}`, "la rama sobrevive si no se pudo guardar el estado");
+  assert.equal(mainFile("css/styles.css"), css("purple"), "main vuelve atrás: el cambio sigue pendiente");
   fs.rmSync(tmp, { recursive: true });
   decision = await decide(unsaved);
   assert.equal(decision.status, 200, JSON.stringify(decision.json));
@@ -215,6 +216,17 @@ async function main() {
   assert.equal(branches(), "");
   assert.equal(mainFile("css/styles.css"), css("teal"));
   console.log("✓ Si no se puede guardar el estado, la rama sigue y reaprobar termina bien.");
+
+  const regretted = await request({ color: "black" });
+  const beforeRegret = git("rev-parse", "HEAD");
+  fs.mkdirSync(tmp);
+  assert.equal((await decide(regretted)).status, 500);
+  fs.rmSync(tmp, { recursive: true });
+  assert.equal((await decide(regretted, "reject")).status, 200);
+  assert.equal(git("rev-parse", "HEAD"), beforeRegret);
+  assert.equal(mainFile("css/styles.css"), css("teal"), "lo rechazado no queda en el sitio");
+  assert.equal(git("status", "--porcelain"), "");
+  console.log("✓ Si aprobar no se pudo guardar y luego se rechaza, el cambio no queda en main.");
 
   console.log("\n--- Adjuntos que no son imagen e imágenes sin usar ---");
   const pdf = { name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n%falso\n").toString("base64") };

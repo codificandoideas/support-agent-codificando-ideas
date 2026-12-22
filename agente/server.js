@@ -2804,14 +2804,22 @@ async function decideChange(id, action, reason = "") {
     }
   }
 
-  const commit = action === "approve" ? git(SITE_DIR, "rev-parse", "HEAD") : null;
   const status = action === "approve" ? "approved" : "rejected";
-  saveState(id, status === "rejected" ? { status, reason } : { status });
+  let commit = null;
+  try {
+    if (action === "approve") commit = git(SITE_DIR, "rev-parse", "HEAD");
+    saveState(id, status === "rejected" ? { status, reason } : { status });
+  } catch (error) {
+    // Sigue "pending": main vuelve atrás para que rechazar o caducar no deje el cambio publicado.
+    // shortcut: un SIGKILL entre el merge y el guardado no pasa por aquí; revisar al arrancar si llega a ocurrir.
+    undo?.();
+    throw error;
+  }
   fs.appendFileSync(HISTORY_FILE, JSON.stringify({
     date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
     modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
   }) + "\n", { mode: 0o600 });
-  // Después de guardar: si saveState falla, la rama sigue y reaprobar da ff-only "Already up to date".
+  // Después de guardar: si saveState falla, la rama sigue y se puede reaprobar.
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
   const publish = status === "approved" ? await publishSite(id) : null;
