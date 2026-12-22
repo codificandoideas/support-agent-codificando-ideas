@@ -63,6 +63,9 @@ async function readOllamaStream(response, onChunk) {
     throw new Error("La respuesta de Ollama terminó sin done:true (incompleta).");
 }
 
+// Señal del tope total del cambio en curso (la pone handleChange). Una sola por proceso: el candado permite un cambio a la vez.
+const change = { signal: undefined };
+
 // gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" (o una línea de error en el stream) o done_reason "length".
 // Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
 // Si un intento pasa de OLLAMA_TIMEOUT_MS en total, o de IDLE_MS sin datos tras el primer trozo, lanza AbortError (quien llama pone el mensaje).
@@ -70,6 +73,7 @@ async function readOllamaStream(response, onChunk) {
 async function chatOllama(messages) {
     let repeated = false;
     for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
+        change.signal?.throwIfAborted();
         const retry = options.temperature === 0.1;
         const controller = new AbortController();
         // Un prompt grande necesita más prefill en CPU: ~15 ms por token (≈4 caracteres) que pase de ~5k tokens.
@@ -85,7 +89,7 @@ async function chatOllama(messages) {
                 // todas las llamadas (otro valor recarga). La RAM de la laptop es justa: se baja con OLLAMA_KEEP_ALIVE.
                 // Con stream, la respuesta llega trozo a trozo y el tope de inactividad detecta un Ollama colgado a mitad de la generación.
                 body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: true, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
-                signal: controller.signal,
+                signal: change.signal ? AbortSignal.any([controller.signal, change.signal]) : controller.signal,
                 dispatcher: ollamaAgent
             }).catch(error => {
                 // Ollama apagado o inalcanzable: reintentar no sirve y el integrador necesita un código para reencolar.
@@ -681,6 +685,7 @@ module.exports = {
     pageName,
     clientRequest,
     chatOllama,
+    change,
     TIMEOUT_MINUTES,
     NUM_PREDICT,
     IMAGE_HINT,

@@ -387,6 +387,8 @@ async function inspectSite(stage = "before", options = {}) {
     try {
         const pages = {};
         for (const [i, file] of files.entries()) {
+            // Fuera del try: el tope total del cambio corta la inspección, no cuenta como una página que no cargó.
+            options.signal?.throwIfAborted();
             try {
                 pages[file] = await capped(file, i === 0);
             } catch (error) {

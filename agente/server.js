@@ -18,6 +18,7 @@ const {
   pageName,
   clientRequest,
   chatOllama,
+  change,
   TIMEOUT_MINUTES,
   NUM_PREDICT,
   IMAGE_HINT,
@@ -2043,7 +2044,7 @@ async function runChange(instruction, siteDir, uploadedImages, vision = []) {
   // puede caer en cualquiera y el header/footer se compara entre ellas. index.html primero.
   // shortcut: con cientos de páginas cada inspección tarda; inspeccionar solo las cambiadas + muestra si molesta.
   const pages = htmlFiles(originalFiles).sort((a, b) => (b === "index.html") - (a === "index.html"));
-  const beforeInspection = await inspectSite("before", { siteDir, pages });
+  const beforeInspection = await inspectSite("before", { siteDir, pages, signal: change.signal });
 
   if (!beforeInspection?.snapshot) {
     throw new Error("No se pudo inspeccionar el sitio antes del cambio.");
@@ -2053,7 +2054,7 @@ async function runChange(instruction, siteDir, uploadedImages, vision = []) {
   const notLoaded = Object.keys(beforeInspection.pages || {}).filter(file => !beforeInspection.pages[file].snapshot);
   if (notLoaded.length) {
     // La primera página va primero porque inspectSite lanza si falla la primera; una que vuelve a fallar queda sin snapshot.
-    const retry = await inspectSite("before-retry", { siteDir, pages: [pages[0], ...notLoaded] }).catch(() => null);
+    const retry = await inspectSite("before-retry", { siteDir, pages: [pages[0], ...notLoaded], signal: change.signal }).catch(() => null);
     for (const file of notLoaded) {
       if (!retry?.pages?.[file]?.snapshot) continue;
       beforeInspection.pages[file] = retry.pages[file];
@@ -2195,6 +2196,7 @@ if (!review && changes.length === 0) {
         changes = prepareChanges(plan);
         break;
       } catch (error) {
+        if (error.code === "CHANGE_TIMEOUT") throw error;
         if (tries) {
           return {
             success: false,
@@ -2231,6 +2233,7 @@ if (!review && changes.length === 0) {
           review = await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
         }
       } catch (error) {
+        if (error.code === "CHANGE_TIMEOUT") throw error;
         review = { ...review, issues: [...review.issues, error.message] };
       }
     }
@@ -2298,7 +2301,7 @@ let repairAttempts = 0;
       // Inspeccionar el sitio después de modificarlo.
       const afterInspection = await inspectSite(
         `attempt-${attempt}`,
-        { siteDir, pages }
+        { siteDir, pages, signal: change.signal }
       );
 
       // Comparar el resultado con la solicitud original.
@@ -2360,6 +2363,7 @@ let repairAttempts = 0;
           );
           repairedChanges = prepareChanges(repairedPlan);
         } catch (error) {
+          if (error.code === "CHANGE_TIMEOUT") throw error;
           // Un plan roto o que pide un archivo que el modelo no vio es un intento fallido, no un error del proceso.
           repairIssues = [...repairIssues, error.message];
           continue;
@@ -3174,14 +3178,29 @@ async function withLock(task) {
   }
 }
 
+// Tope total de un cambio, desde que toma el candado: cada llamada a Ollama tiene el suyo, pero juntas pueden pasar de 2 horas.
+const CHANGE_TIMEOUT_MS = Number(process.env.AGENT_CHANGE_TIMEOUT_MS) || 20 * 60 * 1000;
+
 function handleChange(instruction, images = [], id = undefined) {
   return withLock(async () => {
-    if (isGitRoot(SITE_DIR)) return changeInBranch(instruction, images, id);
-    // Sin git no hay vista previa ni aprobación: publicar directo solo si se pidió explícitamente.
-    if (process.env.AGENT_DIRECT_MODE !== "1") {
-      throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+    // Al vencer se aborta el trabajo y el error sube por los catch que restauran; el candado se suelta cuando terminan.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(Object.assign(
+      new Error(`El cambio tardó más de ${CHANGE_TIMEOUT_MS / 60000} minutos y se canceló`), { code: "CHANGE_TIMEOUT" }
+    )), CHANGE_TIMEOUT_MS);
+    change.signal = controller.signal;
+    try {
+      // await: sin él, el finally correría antes de terminar el cambio.
+      if (isGitRoot(SITE_DIR)) return await changeInBranch(instruction, images, id);
+      // Sin git no hay vista previa ni aprobación: publicar directo solo si se pidió explícitamente.
+      if (process.env.AGENT_DIRECT_MODE !== "1") {
+        throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+      }
+      return { ...(await performChange(instruction, SITE_DIR, images)), direct: true };
+    } finally {
+      clearTimeout(timer);
+      change.signal = undefined;
     }
-    return { ...(await performChange(instruction, SITE_DIR, images)), direct: true };
   });
 }
 
@@ -3286,8 +3305,8 @@ function logFailure(id, instruction, error, seconds) {
   }
 }
 
-// Un cambio en CPU tarda 2-5 min: a los 20 ya está colgado.
-const STUCK_CHANGE_MS = 20 * 60 * 1000;
+// Pasado el tope total (más 2 min para restaurar), el cambio debió cancelarse solo: si sigue, la cancelación no funcionó.
+const STUCK_CHANGE_MS = CHANGE_TIMEOUT_MS + 2 * 60 * 1000;
 // Uno o dos fallos pueden ser la solicitud; tres seguidos suelen ser el agente o Ollama.
 const MAX_CONSECUTIVE_FAILURES = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;

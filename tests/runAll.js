@@ -28,6 +28,7 @@ const tests = [
   "tests/testSizes.js",
   "tests/testBrowserRobustness.js",
   "tests/testOllamaTimeout.js",
+  "tests/testChangeTimeout.js",
   "tests/testAsyncChange.js",
   "tests/testVerifierBudget.js",
   "tests/testHttpInspection.js",

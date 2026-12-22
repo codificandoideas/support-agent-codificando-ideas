@@ -226,6 +226,7 @@ Códigos:
 | code | Evento | Significa |
 |---|---|---|
 | `OLLAMA_DOWN` | `change.failed` | el modelo no responde; reencola y reintenta en unos minutos |
+| `CHANGE_TIMEOUT` | `change.failed` | el cambio pasó del tope total (`AGENT_CHANGE_TIMEOUT_MS`, 20 min por defecto) y se canceló; el sitio queda como estaba. Pídelo de nuevo, más corto si se repite |
 | `DISK_FULL` | `change.failed` | el servidor se quedó sin disco; si fue al guardar el resultado llega después de su `change.pending`, `change.finished` o `change.not_possible` pero no los anula: un `change.pending` previo sigue aprobable (ver abajo) |
 | `interrupted` | `change.failed` | el agente se reinició a mitad del cambio; pídelo de nuevo |
 | `failed` | `change.failed` | cualquier otro error técnico |
