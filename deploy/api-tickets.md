@@ -108,6 +108,7 @@ Respuestas:
   - `Envía hasta 6 imágenes en "images".`
   - `Cada imagen debe traer base64 en texto.`
   - `Cada imagen debe pesar menos de 2 MB.`
+  - `Cada imagen debe tener como máximo 40 megapíxeles y 10.000 px por lado.` (no aplica a SVG)
   - `Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG.`
   - `El SVG trae scripts, eventos o enlaces externos; expórtalo como dibujo simple o súbelo como PNG.`
 - `409 { "success": false, "applied": false, "code": "CHANGE_IN_PROGRESS", "error": "Ya hay un cambio en curso." }`

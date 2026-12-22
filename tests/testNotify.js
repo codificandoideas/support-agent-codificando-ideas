@@ -643,7 +643,7 @@ async function main() {
 
       // Un PDF falso más una imagen válida: la nota del PDF llega en el webhook change.pending.
       title = "Adjunto";
-      const validPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16, 7)]).toString("base64");
+      const validPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]).toString("base64");
       const withPdf = await post({ instruction: "Cambia el título a Adjunto", images: [{ name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n%falso\n").toString("base64") }, { name: "logo.png", base64: validPng }] });
       assert.equal(withPdf.status, 202, JSON.stringify(withPdf.json));
       await until(() => events("change.pending", withPdf.json.id).length, "change.pending con PDF saltado");

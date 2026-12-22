@@ -87,6 +87,9 @@ const MAX_TOTAL_CHARS = 2000000;
 // Lo que cabe en el prompt del modelo (~3 caracteres por token, por debajo de OLLAMA_NUM_CTX menos la respuesta).
 const MAX_PROMPT_CHARS = 60000;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+// Un PNG liviano puede medir miles de píxeles por lado: Chromium usa ~4 bytes por píxel (o más) al inspeccionar la página.
+const MAX_IMAGE_SIDE = 10000;
+const MAX_IMAGE_PIXELS = 40000000;
 const MAX_IMAGES = 6;
 // Formatos que Ollama decodifica para la visión del modelo (gemma4); GIF, AVIF, ICO y SVG solo llegan como ruta.
 const VISION_TYPES = ["png", "jpg", "webp"];
@@ -3114,7 +3117,13 @@ function parseImage(image) {
   }
 
   if (!ext) throw Object.assign(httpError(400, "Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG."), { skippable: true });
-  return { buffer, ext, name: attachmentName(image), size: imageSize(buffer, ext) };
+  const size = imageSize(buffer, ext);
+  // El SVG es vectorial: un viewBox grande es normal.
+  // shortcut: sin medidas legibles (null) se acepta, y un JPG con relleno, un AVIF en mosaico o un ICO con un PNG dentro pueden declarar menos de lo que miden; decodificar la imagen si llegan así.
+  if (ext !== "svg" && size && (Math.max(...size) > MAX_IMAGE_SIDE || size[0] * size[1] > MAX_IMAGE_PIXELS)) {
+    throw httpError(400, "Cada imagen debe tener como máximo 40 megapíxeles y 10.000 px por lado.");
+  }
+  return { buffer, ext, name: attachmentName(image), size };
 }
 
 // El nombre original solo orienta al agente ("logo.png"): se limpia para que no altere el prompt.

@@ -633,6 +633,20 @@ const brokenExif = Buffer.from(exif); brokenExif.writeUInt32LE(0xfffff, 10);
 assert.deepEqual(parseImage({ base64: Buffer.concat([jpg.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, brokenExif.length + 2]), brokenExif, jpg.subarray(2)]).toString("base64") }).size, [400, 300]);
 console.log("✓ Se leen las medidas de PNG, JPG (con orientación EXIF), GIF, WEBP, AVIF, ICO y SVG.");
 
+// Píxeles: hasta 40 MP y 10.000 px por lado, pese lo que pese el archivo.
+const sizedPng = (width, height) => { const b = Buffer.from(png); b.writeUInt32BE(width, 16); b.writeUInt32BE(height, 20); return { base64: b.toString("base64") }; };
+const tooBig = error => error.status === 400 && error.message === "Cada imagen debe tener como máximo 40 megapíxeles y 10.000 px por lado.";
+for (const size of [[8000, 5000], [10000, 4000]]) assert.deepEqual(parseImage(sizedPng(...size)).size, size);
+for (const size of [[8001, 5000], [10001, 10], [10, 10001]]) assert.throws(() => parseImage(sizedPng(...size)), tooBig, String(size));
+const bigJpg = Buffer.from(jpg); bigJpg.writeUInt16BE(9000, 13); bigJpg.writeUInt16BE(9000, 15);
+assert.throws(() => parseImage({ base64: bigJpg.toString("base64") }), tooBig);
+const bigWebp = Buffer.from(webp); bigWebp.writeUIntLE(13999, 24, 3); bigWebp.writeUIntLE(13999, 27, 3);
+assert.throws(() => parseImage({ base64: bigWebp.toString("base64") }), tooBig);
+assert.deepEqual(parseImage(svg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21000 29700"></svg>')).size, [21000, 29700]);
+assert.equal(parseImage({ base64: png.subarray(0, 12).toString("base64") }).size, null);
+assert.throws(() => parseAttachments({ images: [{ name: "enorme.png", ...sizedPng(14000, 14000) }, { name: "logo.png", ...sizedPng(640, 480) }] }, "cambia el logo"), tooBig);
+console.log("✓ Más de 40 megapíxeles o 10.000 px por lado da 400 (salvo SVG), aunque venga con otra imagen válida.");
+
 for (const bad of [
   { base64: Buffer.from("<svg onload=alert(1)>").toString("base64") },
   svg('<svg><script>alert(1)</script></svg>'),
