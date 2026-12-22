@@ -103,7 +103,8 @@ const HAS_VERB = new RegExp(`(?<!\\p{L})${REQUEST_VERB}`, "iu");
 const REFERS_BACK = /(?<!\p{L})(?:su|sus|ahí|allí|ella|ellas)(?!\p{L})/iu;
 
 function splitImpossible(text) {
-  text = String(text);
+  // Saltos repetidos (\r\n o con espacios también) juntos: CLAUSE_BREAK tardaba segundos con cientos seguidos.
+  text = String(text).replace(/\s*\n\s*/g, "\n");
   // Mismo largo que el original: los cortes se buscan en el texto sin citas y se aplican al original.
   const masked = text.replace(QUOTED, match => "x".repeat(match.length));
   const clauses = [];

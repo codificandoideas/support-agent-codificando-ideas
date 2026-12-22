@@ -58,6 +58,13 @@ assert.equal(splitImpossible('cambia el texto a "Agrega una sección y listo"'),
 assert.equal(splitImpossible("agrega una imagen del equipo y cambia el título a Hola"), null, "una imagen sí se puede");
 assert.equal(splitImpossible("agrega un servicio igual a los otros y cambia el color a azul"), null, "repetir un bloque sí se puede");
 assert.deepEqual(splitImpossible("Cambia el horario a 10 a 19 y agrega una sección de preguntas y respuestas")?.impossible, ["agrega una sección de preguntas y respuestas"]);
+// Muchos saltos de línea seguidos no deben congelar el agente (el pedido llega hasta 3000 caracteres).
+for (const breaks of ["\n".repeat(2900), "\r\n".repeat(1450), " \n".repeat(1450)]) {
+  const started = Date.now();
+  assert.deepEqual(splitImpossible(`Cambia el título a Hola${breaks}Agrega una sección de testimonios`), { possible: "Cambia el título a Hola", impossible: ["Agrega una sección de testimonios"] });
+  assert.equal(splitImpossible(`Cambia el título${breaks}a Hola`), null); // sin verbo detrás de los saltos es el caso lento
+  assert.ok(Date.now() - started < 1000, "splitImpossible tardó demasiado");
+}
 // Ante la duda no se separa: editar lo que ya hay, una cita sin cerrar, o una parte que pierde su contexto.
 for (const text of ["cambia el título a Hola y pon secciones con más espacio", "cambia el título a Hola y pon testimonios en negrita", "cambia el texto a 'Hola, agrega una sección de testimonios", "agrega una sección nueva y cambia su fondo a azul", "En la portada, agrega una sección de testimonios y cambia el título a Hola"]) assert.equal(splitImpossible(text), null, text);
 

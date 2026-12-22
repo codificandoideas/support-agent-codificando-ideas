@@ -3015,8 +3015,9 @@ function rootToPrefix(text, prefix) {
 // DTD propio (entidades o atributos por defecto) ni enlaces fuera del propio archivo, salvo imágenes data: rasterizadas).
 // En CSS, image-set("...") carga sin url() y "\75 rl(" es url( escapado: se rechazan.
 // Un DOCTYPE con [...] se reconoce como SVG para avisar que es inseguro, no que no es una imagen.
-const SVG_START = /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE[^>\[]*(?:\[[\s\S]*?\])?\s*>\s*)*<svg\b/i;
-const UNSAFE_SVG = /<(?:[^\s<>/:]+:)?(?:script|foreignObject|iframe|embed|object|handler|listener)\b|xhtml|<!DOCTYPE[^>]*\[|javascript:|\son[a-z]+\s*=|@import|(?:xlink:)?href\s*=\s*(?!["']?(?:#|data:image\/(?:png|jpe?g|gif|webp);))|url\(\s*(?!["']?#)|image-set\(|\\|<(?:[^\s<>/:]+:)?(?:set|animate\w*)\b(?:[^>"']|"[^"]*"|'[^']*')*\sattributeName\s*=\s*["']?\s*(?:[^\s"'>:]+:)?(?:href|on)/i;
+// Un solo DOCTYPE y cada comentario con un único cierre posible: con más caminos, un archivo de cientos de bytes congela el proceso.
+const SVG_START = /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*(?:<!DOCTYPE[^>\[]*(?:\[[^\]]*\]\s*)?>\s*(?:<!--(?:(?!-->)[\s\S])*-->\s*)*)?<svg\b/i;
+const UNSAFE_SVG = /<(?:[^\s<>/:]+:)?(?:script|foreignObject|iframe|embed|object|handler|listener)\b|xhtml|<!DOCTYPE(?:(?!<!DOCTYPE)[^>])*\[|javascript:|\son[a-z]+\s*=|@import|(?:xlink:)?href\s*=\s*(?!["']?(?:#|data:image\/(?:png|jpe?g|gif|webp);))|url\(\s*(?!["']?#)|image-set\(|\\|\sattributeName\s*=\s*(?:["']\s*)?(?:[^\s"'>:]+:)?(?:href|on)/i;
 // Entidades numéricas ("Dise&#xF1;o" de Illustrator) decodificadas: "&#106;avascript:" queda como javascript: y se detecta.
 const decodeNumeric = text => text.replace(/&#x([0-9a-f]+);?|&#(\d+);?/gi, (_, hex, dec) => {
   const code = hex ? parseInt(hex, 16) : Number(dec);
@@ -3034,8 +3035,8 @@ function imageSize(b, ext) {
       return ispe > 0 ? [b.readUInt32BE(ispe + 8), b.readUInt32BE(ispe + 12)] : null;
     }
     if (ext === "svg") {
-      const root = /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(b.toString("utf8"))?.[0] || "";
-      const number = name => Number(new RegExp(`\\s${name}\\s*=\\s*["']?\\s*([\\d.]+)(?:px)?\\s*["'\\s/>]`).exec(root)?.[1]);
+      const root = /<svg\b(?:[^<>"']|"[^"]*"|'[^']*')*>/i.exec(b.toString("utf8"))?.[0] || "";
+      const number = name => Number(new RegExp(`\\s${name}\\s*=\\s*(?:["']\\s*)?([\\d.]+)(?:px)?\\s*["'\\s/>]`).exec(root)?.[1]);
       const box = /\sviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(root);
       const size = number("width") && number("height") ? [number("width"), number("height")] : box && [Number(box[1]), Number(box[2])];
       return size?.every(n => n > 0) ? size.map(Math.round) : null;
@@ -3108,7 +3109,7 @@ function parseImage(image) {
   if (!ext && SVG_START.test(buffer.toString("utf8"))) {
     const svgText = decodeNumeric(buffer.toString("utf8"));
     // Se revisa como UTF-8: otro encoding declarado (ISO-2022-JP cambia de juego con ESC) o bytes de control harían que el navegador lea otra cosa.
-    const otherEncoding = /<\?xml[^>]*\bencoding\s*=\s*["']?(?!["'])(?!(?:utf-?8|us-ascii)["'\s?])/i.test(svgText) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(svgText);
+    const otherEncoding = /<\?xml[^<>]*\bencoding\s*=\s*["']?(?!["'])(?!(?:utf-?8|us-ascii)["'\s?])/i.test(svgText) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(svgText);
     // El navegador ignora tabs y saltos dentro de una URL: "java&#x09;script:" sigue siendo javascript:.
     if (otherEncoding || UNSAFE_SVG.test(svgText) || /javascript:/i.test(svgText.replace(/&(?:tab|newline);|[\t\n\r]/gi, ""))) {
       throw httpError(400, "El SVG trae scripts, eventos o enlaces externos; expórtalo como dibujo simple o súbelo como PNG.");

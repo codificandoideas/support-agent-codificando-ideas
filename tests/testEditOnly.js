@@ -671,6 +671,23 @@ for (const bad of [
 }
 console.log("✓ Solo se aceptan PNG/JPG/GIF/WEBP/AVIF/ICO reales y SVG sin código, de hasta 2 MB.");
 
+// Un adjunto hecho para que una expresión regular se atasque congelaba el agente entero.
+const relleno = piece => piece.repeat(Math.ceil(500 * 1024 / piece.length));
+for (const text of ["<!-- a -->".repeat(45), "<!DOCTYPE a[]>".repeat(45), relleno("<!-- a -->"), "<!DOCTYPE" + " ".repeat(500 * 1024),
+  "<svg> attributeName=" + " ".repeat(500 * 1024), "<svg width=" + " ".repeat(500 * 1024) + ">",
+  ...["<!DOCTYPE", "<set ", "<?xml ", "<svg "].flatMap(piece => [relleno(piece), "<svg>" + relleno(piece)])]) {
+  const started = Date.now();
+  try { parseImage(svg(text)); } catch (error) { assert.equal(error.status, 400); }
+  assert.ok(Date.now() - started < 1000, `${text.slice(0, 30)}... tardó ${Date.now() - started} ms`);
+}
+for (const text of [
+  '<!-- a --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><!-- b -->\n<!-- c --><svg></svg>',
+  '\uFEFF<?xml version="1.0" encoding="utf-8"?>\n<!-- a -->\n<!DOCTYPE svg>\n<svg></svg>'
+]) assert.equal(parseImage(svg(text)).ext, "svg", text);
+for (const text of ['<?xml version="1.0" encoding="ISO-2022-JP"?><svg></svg>', '<svg><animate dur="1s" attributeName="xlink:href" to="x"/></svg>', '<svg><set to="x" attributeName = onclick /></svg>'])
+  assert.throws(() => parseImage(svg(text)), /scripts, eventos/, text);
+console.log("✓ Un adjunto con miles de comentarios, DOCTYPE o etiquetas repetidas responde en menos de 1 s.");
+
 // Plantillas con assets/css: ese CSS se lee; subidas, librerías y .min no.
 const plantilla = fs.mkdtempSync(path.join(os.tmpdir(), "edit-only-"));
 for (const file of ["index.html", "assets/css/main.css", "assets/js/main.min.js", "assets/vendor/bootstrap.css", "assets/uploads/x.js"]) {
