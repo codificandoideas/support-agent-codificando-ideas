@@ -455,6 +455,8 @@ const RAW_CLOSE = /<\/(?:title|textarea|noscript|iframe|noembed|noframes|xmp)\b/
 // Etiquetas dentro de un <style>. De <!-- --> y <![CDATA[ ]]> (sitios antiguos, SVG exportados) solo cuentan las marcas, no el CSS que envuelven.
 // El CDATA, solo si antes no hay otra etiqueta: tras un <p> el navegador sale del <svg> y lo cierra en el primer ">".
 const CSS_TAGS = /<!--(?:-?>)?|--!?>|<(?<=^[^<]*(?:<!--[^<]*)?<)!\[CDATA\[|\]\]>|<[a-z/!?][^>]*>?/gi;
+// "@media (400px<width)" compara, no abre una etiqueta; solo vale fuera de un <svg> o <math>, donde el navegador sí la leería como etiqueta.
+const CSS_TAGS_RANGE = new RegExp(CSS_TAGS.source.replace("<[a-z", "<(?!(?:width|height|inline-size|block-size|aspect-ratio|resolution)\\b)[a-z"), "gi");
 // Atributos como los lee el navegador: nombre exacto y valor; un atributo escondido dentro del valor de otro no cuenta.
 // Separadores del navegador ([\t\n\f\r ]), no \s: un NBSP dentro de title=x\u00a0style="..." es parte del valor y esconde el style.
 const TAG_ATTR = /[\t\n\f\r /]*([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/y;
@@ -630,11 +632,11 @@ function scriptSkeleton(tag) {
 }
 
 // Deja la etiqueta sin lo que el cliente sí puede editar (vacía su valor, no lo quita); lo que queda no debe cambiar.
-function editableRemoved(tag) {
+function editableRemoved(tag, foreign) {
   // Bloques <script> son código: no se edita nada dentro (salvo los textos del JSON-LD).
   if (/^<script\b/i.test(tag)) return scriptSkeleton(tag);
   // Una etiqueta dentro del CSS se compara completa: en un <svg> o un <noscript> el navegador la lee como etiqueta, aun en un comentario.
-  if (/^<style\b/i.test(tag)) return cssSkeleton(tag) + (tag.slice(1).match(CSS_TAGS) || []).join("");
+  if (/^<style\b/i.test(tag)) return cssSkeleton(tag) + (tag.slice(1).match(foreign ? CSS_TAGS : CSS_TAGS_RANGE) || []).join("");
   // <!doctype html> (estilo de Prettier) es lo mismo que <!DOCTYPE html>.
   if (/^<!doctype/i.test(tag)) return tag.toLowerCase().replace(/\s+/g, " ");
   const parsed = parseTag(tag);
@@ -722,7 +724,9 @@ function skeletonLines(html, imgClasses = new Set()) {
   const lines = [];
   const plain = [];
   let inRawText = 0;
-  for (const tag of html.match(HTML_TOKENS) || []) {
+  // shortcut: después del primer <svg> o <math> todo <style> cuenta como si estuviera dentro; mirar si ya cerró si un sitio real lo necesita.
+  const firstForeign = html.search(/<(?:svg|math)\b/i);
+  for (const { 0: tag, index } of html.matchAll(HTML_TOKENS)) {
     // Comentarios no se ven ni se ejecutan (editOnlyIssues revisa rawComments); un <br> sin atributos solo parte una línea de texto.
     if (/^<!--/.test(tag)) continue;
     const parsed = parseTag(tag);
@@ -732,7 +736,7 @@ function skeletonLines(html, imgClasses = new Set()) {
     // </head> es opcional: <body> lo cierra.
     if (parsed?.name === "body" && !parsed.close) inRawText = 0;
     plain[lines.length] = !inRawText && !rawClose && plainImage(parsed, imgClasses);
-    lines.push(editableRemoved(tag).replace(/\s+/g, " "));
+    lines.push(editableRemoved(tag, firstForeign !== -1 && firstForeign < index).replace(/\s+/g, " "));
     // <path/> o <circle/> de un SVG se cierran solos: sin su cierre quedarían abiertos.
     if (parsed?.selfClose && !parsed.close && !VOID_TAGS.has(parsed.name)) lines.push(`</${parsed.name}>`);
   }

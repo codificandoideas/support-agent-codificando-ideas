@@ -343,6 +343,17 @@ for (const [open, close] of [["<!--", "-->"], ["<![CDATA[", "]]>"], ["<!--/*--><
     fail(files, "index.html", open, "");
   }
 }
+// @media (400px<width) no abre una etiqueta, salvo en un <svg>: ahí el CSS puede ser un atributo que corre.
+for (const media of ["(400px<width)", "(400px<width<800px)", "(20em<inline-size)"]) {
+  const css = `<style>@media ${media} { .a { fill: red; font-size: 12px; } }</style>`;
+  const html = page(`<html><head>${css}</head><body><svg></svg></body></html>`);
+  pass(html, "index.html", "red", "blue");
+  pass(html, "index.html", "12px", "16px");
+  fail(html, "index.html", "red; ", `red; /* ${codigo} */ `);
+  fail(html, "index.html", "red; ", `red; /* </noscript>${codigo} */ `);
+  fail(html, "index.html", media, "(1px<height)");
+}
+fail(page("<svg><style>@media (400px<width) { .a { fill: red; } }</style></svg>"), "index.html", "red; ", "red; /* onfocus=alert(1) tabindex=0 autofocus */ ");
 // Tras un <p> el navegador ya no lee el CDATA: un ">" nuevo despertaría el <script> comentado que le sigue.
 fail(page("<svg><style>/* <p>nota</p> */<![CDATA[ .a { fill: red; } /* <script>alert(1)</script> */ ]]></style></svg>"), "index.html", "red; ", "red; /* > */ ");
 // Un mapa comentado que ya estaba se puede quitar; uno distinto no entra.
