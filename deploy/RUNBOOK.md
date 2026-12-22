@@ -259,7 +259,8 @@ En un monitor fuera del servidor (Uptime Kuma, Better Stack...), por cliente:
   la última publicación falló y `checks.publish.lastError` dice por qué). Un hosting caído no da 503: sin esta alerta
   no te enteras.
 - `AGENT_NOTIFY_URL` hacia un receptor tuyo (n8n, correo, Telegram) para `change.failed`, `publish.failed` y
-  `change.approve_failed` (ver deploy/api-tickets.md).
+  `change.approve_failed` (ver deploy/api-tickets.md). Exige `AGENT_PUBLIC_URL` y `AGENT_NOTIFY_SECRET` (16+
+  caracteres): sin ellas el agente no arranca.
 
 Cómo sé que quedó bien: parar Ollama (`sudo systemctl stop ollama`) dispara la alerta en ≤ 2 min; vuelve a arrancarlo.
 

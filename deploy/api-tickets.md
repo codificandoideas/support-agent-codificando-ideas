@@ -156,7 +156,7 @@ separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también 
 | `rejected` | rechazado; `reason` trae el motivo | sí |
 | `finished` | terminó sin vista previa: ya cumplido, modo directo o "no se pudo" (mira `result.success`) | sí |
 | `failed` | error técnico; `result.error` trae el detalle | sí |
-| `expired` | la vista previa caducó sin decisión (1 h por defecto, `AGENT_PENDING_TTL_MS`; un valor de más de 30 días o no finito usa 1 h) | sí |
+| `expired` | la vista previa caducó sin decisión (72 h por defecto, `AGENT_PENDING_TTL_MS`; un valor de más de 30 días o no finito usa 72 h) | sí |
 
 `result` (con token) es lo que antes devolvía el POST: `success`, `applied`, `status`, `message`/`error`,
 `previewUrl`, `reviewUrl`, `expiresAt` (si quedó pendiente), `direct` (modo directo), `seconds` y `httpStatus`
@@ -246,7 +246,8 @@ queda en `running` hasta el próximo arranque, que lo marca `failed` y avisa `ch
 
 ### Firma, reintento y duplicados
 
-- Con `AGENT_NOTIFY_SECRET`, cada aviso lleva `X-Agente-Firma: sha256=<hex>`: HMAC-SHA256 del cuerpo crudo
+- `AGENT_NOTIFY_SECRET` (16+ caracteres) es obligatoria con `AGENT_NOTIFY_URL`: sin ella el agente no arranca.
+  Cada aviso lleva `X-Agente-Firma: sha256=<hex>`: HMAC-SHA256 del cuerpo crudo
   (tal cual llegó, antes de `JSON.parse`) con ese secreto. Compárala en tiempo constante (ejemplo en
   `deploy/agente.env.ejemplo`).
 - Cada intento espera hasta 10 s. Si falla (red o respuesta no 2xx) hay **un solo** reintento a los

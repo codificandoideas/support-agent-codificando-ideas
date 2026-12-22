@@ -383,7 +383,7 @@ async function main() {
   assert.equal(readState()[id], undefined);
   assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 404);
   assert.match((await call("POST", `/api/change/${pending.json.id}/approve`)).json.error, /caducar/);
-  console.log("✓ Los pendientes caducan a la hora y el historial se recorta a 30 días.");
+  console.log("✓ Los pendientes caducan a las 72 h y el historial se recorta a 30 días.");
 
   // estado.json dañado: error claro, sin borrar nada y sin tumbar el servidor.
   fs.writeFileSync(stateFile, "{dañado");

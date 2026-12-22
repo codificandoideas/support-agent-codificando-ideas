@@ -116,17 +116,18 @@ No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atribut
   : "";
 const MAX_CHANGES = 12;
 const MAX_BACKUPS = 20;
-// Vista previa sin decidir: caduca a la hora (AGENT_PENDING_TTL_MS). Un valor negativo o que no es número caducaría todo al instante.
+// Vista previa sin decidir: caduca a las 72 h por defecto (AGENT_PENDING_TTL_MS): el cliente puede tardar días. Un valor negativo o que no es número caducaría todo al instante.
+const DEFAULT_PENDING_TTL_MS = 72 * 60 * 60 * 1000;
 const PENDING_TTL_MS = (() => {
   const raw = process.env.AGENT_PENDING_TTL_MS;
   const ms = Number(raw);
-  if (raw === undefined) return 60 * 60 * 1000;
+  if (raw === undefined) return DEFAULT_PENDING_TTL_MS;
   // Infinity o más de 30 días: el pendiente sobreviviría al historial (STATE_TTL_MS) y nunca caducaría.
   if (ms >= 60000 && ms <= 30 * 24 * 60 * 60 * 1000) return ms;
   // shortcut: un valor positivo menor a 1 min se respeta con aviso porque testNotify caduca con "100"; ignorarlo si esa prueba cambia.
   if (ms > 0 && ms < 60000) { console.warn(`AGENT_PENDING_TTL_MS=${raw} es menor a 60000 ms (1 min): las vistas previas caducarán casi al instante.`); return ms; }
-  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número entre 60000 ms y 30 días: se ignora y se usa 1 h.`);
-  return 60 * 60 * 1000;
+  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número entre 60000 ms y 30 días: se ignora y se usa 72 h.`);
+  return DEFAULT_PENDING_TTL_MS;
 })();
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
 // Pasado este plazo desde la decisión, el enlace del cliente ya no muestra el pedido: solo el estado.
@@ -3738,6 +3739,13 @@ if (require.main === module) {
   if (process.env.AGENT_NOTIFY_URL && process.env.AGENT_DIRECT_MODE === "1") {
     throw new Error("AGENT_DIRECT_MODE=1 no se puede usar con AGENT_NOTIFY_URL (tickets): cambiaría el sitio sin vista previa. Quita AGENT_DIRECT_MODE.");
   }
+  // Los avisos llevan el enlace de revisión y van firmados: sin estas dos, el cliente no podría abrirlo o el receptor los rechazaría.
+  if (process.env.AGENT_NOTIFY_URL && !PUBLIC_URL) {
+    throw new Error("AGENT_NOTIFY_URL requiere AGENT_PUBLIC_URL: sin ella el enlace de revisión apunta a este equipo y no le abriría al cliente.");
+  }
+  if (process.env.AGENT_NOTIFY_URL && (process.env.AGENT_NOTIFY_SECRET || "").length < 16) {
+    throw new Error("AGENT_NOTIFY_URL requiere AGENT_NOTIFY_SECRET de al menos 16 caracteres.");
+  }
   // Mejor no arrancar que rechazar cada pedido con 409: AGENT_SITE_DIR debe ser la raíz de su propio clon git.
   if (process.env.AGENT_DIRECT_MODE !== "1" && !isGitRoot(SITE_DIR)) {
     throw new Error(`AGENT_SITE_DIR (${SITE_DIR}) no es la raíz de un repo git propio: clona o copia el sitio y haz git init (deploy/RUNBOOK.md, paso 7). Nunca apuntes al sitio vivo del hosting.`);
@@ -3756,7 +3764,7 @@ if (require.main === module) {
   }
   syncSite();
 
-  // Las vistas previas caducan a la hora aunque nadie pida otro cambio; si hay uno en curso, se espera al siguiente minuto.
+  // Las vistas previas caducan (PENDING_TTL_MS) aunque nadie pida otro cambio; si hay uno en curso, se espera al siguiente minuto.
   setInterval(() => withLock(cleanOrphanPreviews).catch(() => {}), 60 * 1000);
 
   server.listen(PORT, "127.0.0.1", () => {

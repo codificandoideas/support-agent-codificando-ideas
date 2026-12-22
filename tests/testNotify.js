@@ -310,7 +310,7 @@ async function main() {
   assert.equal(JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"))["caduca-1"].status, "expired");
   console.log("✓ change.expired una sola vez al caducar.");
 
-  // AGENT_PENDING_TTL_MS=-5 se ignora (queda 1 h) con aviso en el log: el pendiente recién creado no caduca.
+  // AGENT_PENDING_TTL_MS=-5 se ignora (quedan 72 h) con aviso en el log: el pendiente recién creado no caduca.
   fs.writeFileSync(path.join(ttlPreviews, "estado.json"), JSON.stringify({
     "negativo-1": { status: "pending", instruction: "Cambia el título a Negativo", ref: "T-6b", updatedAt: new Date().toISOString() }
   }));
@@ -318,10 +318,25 @@ async function main() {
   const negativeLog = await new Promise((resolve, reject) => require("node:child_process").execFile(process.execPath, ["-e", child], {
     env: { ...process.env, AGENT_SITE_DIR: ttlSite, AGENT_PREVIEW_DIR: ttlPreviews, AGENT_BACKUP_DIR: path.join(ttlRoot, "backups"), AGENT_PENDING_TTL_MS: "-5" }
   }, (error, stdout, stderr) => error ? reject(error) : resolve(stderr)));
-  assert.match(negativeLog, /AGENT_PENDING_TTL_MS=-5 .*se usa 1 h/);
+  assert.match(negativeLog, /AGENT_PENDING_TTL_MS=-5 .*se usa 72 h/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"))["negativo-1"].status, "pending");
   assert.equal(events("change.expired", "negativo-1").length, 0);
-  console.log("✓ AGENT_PENDING_TTL_MS=-5 se ignora con aviso y queda 1 h.");
+  console.log("✓ AGENT_PENDING_TTL_MS=-5 se ignora con aviso y quedan 72 h.");
+
+  // Sin la variable, el plazo es de 72 h.
+  const hoursAgo = hours => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+  fs.writeFileSync(path.join(ttlPreviews, "estado.json"), JSON.stringify({
+    "horas-71": { status: "pending", instruction: "x", ref: "T-6c", updatedAt: hoursAgo(71) },
+    "horas-73": { status: "pending", instruction: "x", ref: "T-6d", updatedAt: hoursAgo(73) }
+  }));
+  for (const id of ["horas-71", "horas-73"]) fs.mkdirSync(path.join(ttlPreviews, id), { recursive: true });
+  await new Promise((resolve, reject) => require("node:child_process").execFile(process.execPath, ["-e", child], {
+    env: { ...process.env, AGENT_SITE_DIR: ttlSite, AGENT_PREVIEW_DIR: ttlPreviews, AGENT_BACKUP_DIR: path.join(ttlRoot, "backups"), AGENT_PENDING_TTL_MS: undefined }
+  }, error => error ? reject(error) : resolve()));
+  const defaultTtl = JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"));
+  assert.equal(defaultTtl["horas-71"].status, "pending");
+  assert.equal(defaultTtl["horas-73"].status, "expired");
+  console.log("✓ Sin AGENT_PENDING_TTL_MS la vista previa caduca a las 72 h.");
 
   console.log("\n--- publish.ok y publicación interrumpida al arrancar ---");
   process.env.AGENT_PUBLISH_CMD = "true";

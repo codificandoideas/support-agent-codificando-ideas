@@ -18,7 +18,9 @@ const base = {
   AGENT_TOKEN: "",
   AGENT_PUBLIC_URL: "",
   AGENT_PUBLISH_CMD: "",
-  AGENT_EDIT_ONLY: ""
+  AGENT_EDIT_ONLY: "",
+  AGENT_NOTIFY_URL: "",
+  AGENT_NOTIFY_SECRET: ""
 };
 // Solo carga el módulo: los errores de configuración salen al cargarlo, antes de escuchar o limpiar nada.
 const load = env => spawnSync(process.execPath, ["-e", "require('./agente/server')"], { cwd: path.join(__dirname, ".."), env: { ...base, ...env }, encoding: "utf8", timeout: 20000 });
@@ -58,6 +60,22 @@ try {
     assert.notEqual(noRepo.status, 0, dir);
     assert.match(noRepo.stderr, /no es la raíz de un repo git propio/, noRepo.stderr);
   }
+  // Con avisos: URL pública y secreto obligatorios. Con todo bien falla en la comprobación siguiente (sin git), así no queda un servidor escuchando.
+  const tickets = {
+    AGENT_SITE_DIR: plain, AGENT_DIRECT_MODE: "", AGENT_NOTIFY_URL: "http://127.0.0.1:1/avisos",
+    AGENT_PUBLIC_URL: "http://localhost:3999", AGENT_TOKEN: "token-de-prueba-123", AGENT_NOTIFY_SECRET: "s".repeat(16)
+  };
+  for (const [env, message] of [
+    [{ AGENT_PUBLIC_URL: "" }, /AGENT_NOTIFY_URL requiere AGENT_PUBLIC_URL/],
+    [{ AGENT_NOTIFY_SECRET: "" }, /AGENT_NOTIFY_URL requiere AGENT_NOTIFY_SECRET/],
+    [{ AGENT_NOTIFY_SECRET: "s".repeat(15) }, /AGENT_NOTIFY_URL requiere AGENT_NOTIFY_SECRET/],
+    [{}, /no es la raíz de un repo git propio/]
+  ]) {
+    const run = start({ ...tickets, ...env });
+    assert.notEqual(run.status, 0, run.stderr);
+    assert.match(run.stderr, message, run.stderr);
+  }
+  console.log("✓ AGENT_NOTIFY_URL sin AGENT_PUBLIC_URL o con AGENT_NOTIFY_SECRET ausente o corto: no arranca.");
   assert.ok(!fs.existsSync(path.join(tempRoot, "previews", "agente.pid")), "se negó antes de tomar el pid");
   console.log("✓ AGENT_SITE_DIR sin repo git propio (o subcarpeta de otro) y sin modo directo: no arranca.");
 
