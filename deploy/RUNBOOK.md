@@ -299,6 +299,43 @@ sudo systemctl --user -M agente@ is-active agente@CLIENTE
 
 Cómo sé que quedó bien: todo da `active` sin entrar como `agente`, y /api/health da 200 desde el monitor.
 
+## Deshacer un cambio aprobado
+
+No hay endpoint para deshacer. Solo el operador, a mano, como usuario `agente` y sin un cambio en curso.
+
+```sh
+S=~/clientes/CLIENTE/sitio
+# El id es el del enlace /review/<id>. zgrep también lee los meses ya rotados (.gz).
+zgrep -h '"status":"approved"' ~/clientes/CLIENTE/previews/historial.jsonl* | grep '"id":"ID"'   # copiar "commit"
+git -C $S status --short        # debe salir vacío
+git -C $S show COMMIT           # comprobar que es ese cambio
+# Solo si el sitio tiene origin: bajar antes lo de los devs.
+git -C $S fetch origin main && git -C $S merge --ff-only origin/main
+git -C $S -c user.name=Agente -c user.email=agente@localhost revert --no-edit COMMIT
+# Subirlo al hosting (publica el main actual).
+T=$(sed -n 's/^AGENT_TOKEN=//p' ~/clientes/CLIENTE/agente.env)
+curl -s -X POST -H "Authorization: Bearer $T" http://127.0.0.1:PUERTO/api/publish
+```
+
+- Los `-c user.*` son necesarios: sin identidad git el revert falla, deja el sitio con cambios sin commit y el agente
+  responde 409 a todo.
+- Si `merge --ff-only` falla porque divergieron, resuélvelo primero como `site_conflict` (paso 7).
+- Con `origin` y sin push habilitado, el revert queda solo en el sitio y en el hosting, como una aprobación: el próximo
+  push de un dev dará `site_conflict` (paso 7).
+- Si el revert da conflicto (un cambio posterior tocó lo mismo): `git -C $S revert --abort` y pide la corrección como un
+  cambio nuevo. Para deshacer varios, del más nuevo al más viejo.
+- Nunca `git reset` ni rebase en el sitio: el historial apunta a esos commits.
+- Respuestas de /api/publish: 200 publicado; 502 falló el comando de publicación (el motivo viene en `error` y
+  `output`); 409 hay un cambio en curso o el sitio tiene cambios sin commit; 400 no hay `AGENT_PUBLISH_CMD` (piloto:
+  basta el revert, no hay nada que subir); 401 token malo.
+- El portal no se entera: el cambio sigue como aprobado y el ticket como "Aceptado". Avisa al cliente a mano; si quiere
+  otra cosa, abre un ticket nuevo.
+- Una vista previa pendiente puede pedir al cliente revisarla otra vez, o pedir el cambio de nuevo si toca los mismos
+  archivos.
+
+Cómo sé que quedó bien: `git -C $S log --oneline -1` muestra `Revert "Cambio ..."`, `git -C $S status --short` sale
+vacío, /api/publish respondió `"published": true` (salvo piloto) y la página del hosting muestra lo anterior.
+
 ## Cuándo pasar a GPU
 
 Con más de 3 clientes, cambios de más de ~4 min o errores "Ollama tardó más de…" en el journal o en `change.failed`.
