@@ -2587,6 +2587,19 @@ function assertSiteCommitted() {
   }
 }
 
+// Un merge cortado a la mitad deja archivos a medio escribir y el agente rechazaría todo pedido por "cambios sin commit".
+// El sitio (limpio antes del merge) vuelve a before y solo se borra lo que target agrega: lo demás no es del agente.
+// También puede fallar (index.lock, disco lleno): no lanza, para no tapar el error original.
+function undoMerge(before, target) {
+  try {
+    const added = git(SITE_DIR, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", before, target).split("\0").filter(Boolean);
+    git(SITE_DIR, "reset", "-q", "--hard", before);
+    if (added.length) git(SITE_DIR, "--literal-pathspecs", "clean", "-fq", "--", ...added);
+  } catch (error) {
+    console.error(`No se pudo devolver el sitio a ${before}:`, error.stderr?.toString().trim() || error.message);
+  }
+}
+
 // Resultado del último syncSite. Solo lo ve el operador (/api/health e historial), nunca el cliente.
 let siteConflict = false;
 const SITE_CONFLICT = "El sitio del agente y el repo del cliente (origin/main) divergieron. Una persona tiene que unirlos antes de pedir más cambios.";
@@ -2623,7 +2636,7 @@ async function syncSite() {
     // Con un cambio en curso, edición sin commit o HEAD separado no se mueve main: startChange da el 409 de siempre.
     if (changeInProgress) return;
     try { assertSiteCommitted(); } catch { return; }
-    git(SITE_DIR, "merge", "--ff-only", "--quiet", remote);
+    try { git(SITE_DIR, "merge", "--ff-only", "--quiet", remote); } catch (error) { undoMerge(head, remote); throw error; }
   } catch (error) {
     console.error(`No se pudo sincronizar con origin/main: ${error.message}`);
   }
@@ -2764,11 +2777,16 @@ async function decideChange(id, action, reason = "") {
     throw httpError(409, `El cambio ya fue ${done[entry.status] || entry.status}.`);
   }
 
+  let undo;
   if (action === "approve") {
     assertSiteCommitted();
+    const before = git(SITE_DIR, "rev-parse", "HEAD");
+    undo = () => undoMerge(before, entry.branch);
     try {
       publishBranch(id, entry.branch);
     } catch (error) {
+      // Un 409 no movió main ni tocó el sitio: no hay nada que deshacer.
+      if (error.status !== 409) undo();
       console.error(`No se pudo aprobar ${id}:`, error.stderr?.toString().trim() || error.message);
       if (error.message === SITE_REBASED) {
         // La vista previa cambió: se renueva el plazo y se reenvía el enlace para que el cliente vuelva a revisarla.

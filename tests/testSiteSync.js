@@ -77,6 +77,20 @@ delete process.env.AGENT_NOTIFY_URL;
     fs.unlinkSync(path.join(siteDir, "borrador.txt"));
     console.log("✓ Sitio sin commit: 409 site_uncommitted y main quieto.");
 
+    console.log("\n--- El merge de origin/main falla a la mitad: el sitio vuelve a como estaba ---");
+    const bin = path.join(tempRoot, "bin");
+    fs.mkdirSync(bin);
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" merge --ff-only "*) echo parcial | tee "${siteDir}/index.html" > "${siteDir}/nuevo.html"; exit 128;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    let half;
+    try { half = await change("A medias"); } finally { process.env.PATH = originalPath; }
+    assert.equal(run(siteDir, "status", "--porcelain"), "", "el sitio queda limpio");
+    assert.equal(run(siteDir, "rev-parse", "HEAD"), before);
+    assert.equal((await post(`/api/change/${half}/reject`)).status, 200);
+    console.log("✓ Un merge de origin/main a medias se deshace y el cambio sigue con el sitio local.");
+
     console.log("\n--- El dev subió un archivo: el siguiente cambio lo ve ---");
     const first = await change("Uno");
     assert.equal(run(siteDir, "rev-parse", "HEAD"), devHead, "main avanzó por fast-forward al commit del dev");

@@ -248,6 +248,40 @@ async function main() {
   assert.ok(sentImages.some(([prompt, images]) => prompt.includes("agente de mantenimiento web") && images === undefined), "repite el plan sin imágenes");
   assert.equal((await decide(textOnly)).status, 200, "el cambio queda pendiente y se aprueba");
   console.log("✓ Si Ollama rechaza las imágenes, el plan se repite solo con texto.");
+
+  console.log("\n--- git merge que falla a la mitad (disco lleno) ---");
+  // Un git envuelto que, solo en el merge, no puede escribir archivos de más de 100 KB.
+  const bin = path.join(tempRoot, "bin");
+  fs.mkdirSync(bin);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" merge --ff-only "*) trap '' XFSZ; ulimit -f 200;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const originalPath = process.env.PATH;
+  const headBefore = git("rev-parse", "HEAD");
+  const bigPng = Buffer.concat([png, require("node:crypto").randomBytes(1024 * 1024)]);
+  const half = await request({ title: "Foto grande" }, { images: [{ name: "logo.png", base64: bigPng.toString("base64") }] });
+  fs.mkdirSync(path.join(siteDir, "cache", "tmp"), { recursive: true }); // git status no muestra carpetas vacías
+  process.env.PATH = `${bin}:${originalPath}`;
+  try { decision = await decide(half); } finally { process.env.PATH = originalPath; }
+  assert.equal(decision.status, 500, JSON.stringify(decision.json));
+  assert.match(decision.json.error, /unable to write file/, "llega el error original de git");
+  assert.equal(git("status", "--porcelain"), "", "el sitio queda limpio");
+  assert.equal(git("rev-parse", "HEAD"), headBefore);
+  assert.ok(fs.existsSync(path.join(siteDir, "cache", "tmp")), "lo que no es del cambio no se borra");
+  decision = await decide(half);
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.match(mainFile("index.html"), /<h1>Foto grande<\/h1>/);
+  assert.equal(git("status", "--porcelain"), "");
+  console.log("✓ Un merge a medias da 500, el sitio vuelve a como estaba y la segunda aprobación entra.");
+
+  const rebased = await request({ color: "orange" });
+  assert.equal((await decide(await request({ title: "Antes" }))).status, 200);
+  const devFile = path.join(siteDir, "dev.txt");
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" rebase "*) echo dev > "${devFile}";; esac\nexec "${realGit}" "$@"\n`);
+  process.env.PATH = `${bin}:${originalPath}`;
+  try { decision = await decide(rebased); } finally { process.env.PATH = originalPath; }
+  assert.equal(decision.status, 409, JSON.stringify(decision.json));
+  assert.equal(fs.readFileSync(devFile, "utf8"), "dev\n", "un 409 no borra lo que otra persona guardó mientras tanto");
+  console.log("✓ Un 409 por rebase no toca el trabajo ajeno en el sitio.");
 }
 
 main()
