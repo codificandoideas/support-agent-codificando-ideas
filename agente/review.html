@@ -178,7 +178,8 @@
           .map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(" / ");
 
     function load() {
-      $("#preview").src = `/${view.mode}/${id}/${encodeURI(view.page)}`;
+      // Nunca el id de esta página: los scripts del sitio leen la dirección del iframe y podrían aprobar.
+      $("#preview").src = `/${view.mode}/${current.previewId}/${encodeURI(view.page)}`;
       $("#preview").title = view.mode === "original" ? "Tu página como está ahora" : "Vista previa del cambio";
       $("#modo-aviso").textContent = view.mode === "original"
         ? "Estás viendo tu página como está publicada ahora (sin el cambio)."

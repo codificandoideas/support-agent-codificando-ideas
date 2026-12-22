@@ -10,7 +10,7 @@ const REVIEW_HTML = fs.readFileSync(path.join(__dirname, "../agente/review.html"
 const CHAT_HTML = fs.readFileSync(path.join(__dirname, "../agente/chat.html"), "utf8");
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const pending = extra => ({
-  id: "abc", status: "pending", instruction: "Cambia el color del botón", explanation: "",
+  id: "abc", previewId: "vista", status: "pending", instruction: "Cambia el color del botón", explanation: "",
   modifiedFiles: ["css/styles.css"], reason: null, result: null, diff: null,
   expiresAt: new Date(NOW + 7 * 24 * 3600 * 1000).toISOString(), ...extra
 });
@@ -26,7 +26,7 @@ async function open(html, url, handler) {
   await page.route("**/*", async route => {
     const requestUrl = new URL(route.request().url());
     if (requestUrl.origin !== BASE) return route.abort();
-    // La vista previa es una página fija: con review.html dentro, el iframe se anidaría pidiendo /preview/abc/ sin fin.
+    // La vista previa es una página fija: con review.html dentro, el iframe se anidaría pidiendo /preview/vista/ sin fin.
     if (/^\/(preview|original)\//.test(requestUrl.pathname)) return route.fulfill({ contentType: "text/html", body: "<p>vista</p>" });
     if (!requestUrl.pathname.startsWith("/api/")) {
       return requestUrl.pathname.endsWith(".png") ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "text/html", body: html });
@@ -218,8 +218,8 @@ async function main() {
     method === "GET" ? json(route, 200, pending()) : json(route, 409, { success: false, error: REBASED })));
   await page.locator("#approve:enabled").waitFor();
   // Espera la primera carga del iframe: así solo la recarga tras el 409 cumple el waitForRequest.
-  while (!page.frames().some(frame => frame.url().endsWith("/preview/abc/"))) await page.waitForTimeout(50);
-  const reloaded = page.waitForRequest(request => new URL(request.url()).pathname === "/preview/abc/", { timeout: 5000 });
+  while (!page.frames().some(frame => frame.url().endsWith("/preview/vista/"))) await page.waitForTimeout(50);
+  const reloaded = page.waitForRequest(request => new URL(request.url()).pathname === "/preview/vista/", { timeout: 5000 });
   await approve(page);
   await page.waitForFunction(text => document.querySelector("#status").textContent === text, REBASED);
   assert.equal(await page.isEnabled("#approve"), true);

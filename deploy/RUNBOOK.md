@@ -284,7 +284,8 @@ sudo fail2ban-client status agente      # la IP aparece en "Banned IP list"; lue
 
 - Publicación lenta: pon `AGENT_PUBLISH_CMD=sleep 120` en `agente.env`, reinicia, pide un cambio y apruébalo desde el
   enlace: debe dar 200 (no 504) a los ~2 min. Deja después el comando real y reinicia.
-- `/preview/`: `curl -s -D - -o /dev/null $U/preview/<id>/index.html` (GET, no `-I`) de un cambio pendiente trae
+- `/preview/`: `curl -s -D - -o /dev/null $U/preview/<previewId>/index.html` (GET, no `-I`; el `previewId` sale de
+  `GET /api/change/<id>`, no es el de `/review/`) de un cambio pendiente trae
   `content-security-policy: sandbox allow-scripts allow-forms allow-popups` (nginx no la pisa).
 - Un cambio real de punta a punta: pedido → enlace de revisión → aprobar → el sitio del hosting cambia.
 - Pide un cambio sobre la página más grande y mide `result.seconds` (o `last24h.avgSeconds` en /api/health). Si una

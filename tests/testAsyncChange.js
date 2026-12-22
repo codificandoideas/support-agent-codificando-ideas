@@ -52,7 +52,7 @@ global.fetch = async (url, options) => {
 };
 
 const { server, failInterruptedChanges } = require("../agente/server");
-const { waitChange } = require("./changeResult");
+const { waitChange, previewIdOf } = require("./changeResult");
 
 (async () => {
   try {
@@ -118,7 +118,7 @@ const { waitChange } = require("./changeResult");
     assert.equal(done.status, 200);
     assert.equal(done.body.httpStatus, 200);
     assert.equal(done.body.success, true);
-    assert.equal(done.body.previewUrl, `${base}/preview/${accepted.json.id}/`);
+    assert.equal(done.body.previewUrl, `${base}/preview/${previewIdOf(accepted.json.id)}/`);
     assert.equal(done.body.reviewUrl, `${base}/review/${accepted.json.id}`);
     assert.equal(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"), originalHTML, "el sitio vivo no cambia hasta aprobar");
     console.log("✓ Al terminar GET da pending con previewUrl, reviewUrl y httpStatus 200.");

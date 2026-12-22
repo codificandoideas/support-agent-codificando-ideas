@@ -88,7 +88,7 @@ const receiver = http.createServer((req, res) => {
 
 const server = require("../agente/server");
 const { postChange } = require("./changeResult");
-const { waitChange } = require("./changeResult");
+const { waitChange, previewIdOf } = require("./changeResult");
 const auth = { Authorization: `Bearer ${TOKEN}` };
 let base;
 
@@ -133,7 +133,7 @@ async function main() {
   await until(() => events("change.pending", pending).length, "change.pending");
   const [{ body: sent }] = events("change.pending", pending);
   assert.equal(sent.reviewUrl, `https://agente.ejemplo.com/review/${pending}`, "el link usa AGENT_PUBLIC_URL");
-  assert.equal(sent.previewUrl, `https://agente.ejemplo.com/preview/${pending}/`);
+  assert.equal(sent.previewUrl, `https://agente.ejemplo.com/preview/${previewIdOf(pending)}/`);
   assert.equal(sent.instruction, "Cambia el título a Uno");
   assert.equal(sent.explanation, "Cambio de prueba.");
   assert.ok(Date.parse(sent.expiresAt) > Date.now());
@@ -411,7 +411,7 @@ async function main() {
   assert.equal(renewed.rebased, true);
   assert.equal(renewed.ref, "T-10");
   assert.equal(renewed.reviewUrl, `https://agente.ejemplo.com/review/${toApprove}`);
-  assert.equal(renewed.previewUrl, `https://agente.ejemplo.com/preview/${toApprove}/`);
+  assert.equal(renewed.previewUrl, `https://agente.ejemplo.com/preview/${previewIdOf(toApprove)}/`);
   assert.ok(Date.parse(renewed.expiresAt) > Date.now());
   assert.equal(events("change.approve_failed", toApprove).length, 1, "SITE_REBASED no es approve_failed");
   assert.equal((await decide(toApprove, "approve")).status, 200);

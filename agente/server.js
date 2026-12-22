@@ -152,14 +152,14 @@ const busy = error => error.code === "CHANGE_IN_PROGRESS" ? RETRY_AFTER : {};
 
 // Las cabeceras se escriben al abrir el archivo: si no se puede abrir (borrado, sin permisos) aún cabe un 500.
 // Sin manejador de 'error' el stream tumbaría el proceso.
-function pipeFile(res, file, headers) {
+function pipeFile(res, file, headers, status = 200) {
   const stream = fs.createReadStream(file);
   stream.on("error", () => {
     if (res.headersSent) return res.destroy();
     send(res, 500, { error: "No se pudo leer el archivo." });
   });
   stream.on("open", () => {
-    res.writeHead(200, headers);
+    res.writeHead(status, headers);
     stream.pipe(res);
   });
 }
@@ -2687,7 +2687,7 @@ async function changeInBranch(instruction, images, id = newChangeId()) {
       status: "pending_approval",
       id,
       branch,
-      previewPath: `/preview/${id}/`,
+      previewPath: `/preview/${previewIdOf(id)}/`,
       reviewPath: `/review/${id}`,
       expiresAt: new Date(Date.now() + PENDING_TTL_MS).toISOString()
     };
@@ -2700,6 +2700,24 @@ async function changeInBranch(instruction, images, id = newChangeId()) {
 // El id va en la URL que se comparte con el cliente: debe ser difícil de adivinar.
 function newChangeId() {
   return `${Date.now().toString(36)}-${crypto.randomBytes(8).toString("hex")}`;
+}
+
+// S3: los scripts del sitio leen su propia URL en la vista previa: va un id derivado que solo sirve para ver, no para aprobar.
+function previewIdOf(id) {
+  return crypto.createHash("sha256").update(id).digest("hex").slice(0, 32);
+}
+
+// Los pendientes de antes de S3 guardaron el enlace con el id real, que ya da 404 (redirigirlo seguiría aceptando ese id en la URL).
+function updatePreviewLinks() {
+  const state = loadState();
+  const old = Object.keys(state).filter(id => state[id].status === "pending" && state[id].result?.previewPath === `/preview/${id}/`);
+  for (const id of old) {
+    const { result } = state[id];
+    const previewPath = `/preview/${previewIdOf(id)}/`;
+    state[id] = { ...state[id], result: { ...result, previewPath, ...(result.previewUrl && { previewUrl: result.previewUrl.replace(result.previewPath, previewPath) }) } };
+  }
+  // Sin saveState: renovaría updatedAt y alargaría el plazo para aprobar.
+  if (old.length) writeState(state);
 }
 
 // Un cambio que seguía "running" al arrancar se cortó (el proceso murió): fallido, para que el chat no espere siempre.
@@ -2971,21 +2989,22 @@ const MIME_TYPES = {
 const CONFIG_FILES = /^(package(-lock)?|composer|tsconfig.*|jsconfig|bower|\.?eslintrc|firebase|vercel|netlify|deno)\.json$/i;
 
 // shortcut: rutas absolutas del sitio ("/css/x.css") no funcionan bajo /preview/<id>/; usar un puerto o subdominio por vista previa si los sitios reales las usan.
-// /original/<id>/ sirve el sitio publicado mientras el cambio está pendiente, para comparar antes y después.
+// <id> es previewIdOf(id), nunca el que aprueba. /original/<id>/ sirve el sitio publicado mientras el cambio está pendiente, para comparar antes y después.
 function servePreview(req, res) {
   const { pathname } = new URL(req.url, "http://localhost");
   const [, kind, ...rest] = /^\/(preview|original)\/([a-z0-9-]+)(\/.*)?$/.exec(pathname) || [];
   const match = kind && [null, ...rest];
 
-  let entry;
+  let id;
   try {
-    entry = match && loadState()[match[1]];
+    const state = match ? loadState() : {};
+    id = Object.keys(state).find(key => state[key].status === "pending" && !isExpired(state[key]) && previewIdOf(key) === match[1]);
   } catch (error) {
     // Ruta sin contraseña: el detalle (rutas, estado.json) va al log, no a quien tenga el enlace.
     console.error(error);
     return send(res, 500, { error: authorized(req) ? error.message : "Error interno." });
   }
-  if (entry?.status !== "pending" || isExpired(entry)) {
+  if (!id) {
     return send(res, 404, { error: "Vista previa no encontrada." });
   }
 
@@ -2997,7 +3016,7 @@ function servePreview(req, res) {
   let root;
   let file;
   try {
-    root = fs.realpathSync(kind === "original" ? SITE_DIR : path.join(PREVIEW_DIR, match[1]));
+    root = fs.realpathSync(kind === "original" ? SITE_DIR : path.join(PREVIEW_DIR, id));
     const requested = decodeURIComponent(match[2]);
     file = fs.realpathSync(
       path.join(root, requested.endsWith("/") ? `${requested}index.html` : requested)
@@ -3035,7 +3054,7 @@ function servePreview(req, res) {
     "X-Content-Type-Options": "nosniff",
     // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.
     "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups",
-    // El id secreto va en la URL: un enlace del sitio no debe llevárselo a otro dominio.
+    // Un enlace del sitio no debe llevarse a otro dominio la dirección de la vista previa.
     "Referrer-Policy": "no-referrer"
   };
   if (![".html", ".htm", ".css"].includes(path.extname(file).toLowerCase())) return pipeFile(res, file, headers);
@@ -3517,14 +3536,18 @@ const server = http.createServer(async (req, res) => {
     return servePreview(req, res);
   }
 
-  if (req.method === "GET" && /^\/review\/[a-z0-9-]+$/.test(req.url)) {
+  const review = /^\/review\/([a-z0-9-]+)$/.exec(req.url);
+  if (req.method === "GET" && review) {
+    // La página sale igual con 404 (dice "No encontramos este cambio"); con estado.json dañado, la API da el error.
+    let known = true;
+    try { known = Boolean(loadState()[review[1]]); } catch {}
     return pipeFile(res, path.join(__dirname, "review.html"), {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       // Nadie puede incrustar la página y engañar al cliente para que pulse "Aceptar".
       "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer"
-    });
+    }, known ? 200 : 404);
   }
 
   const changeStatus = /^\/api\/change\/([a-z0-9-]+)$/.exec(req.url);
@@ -3549,6 +3572,8 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, {
         id,
+        // Para /preview/ y /original/, que solo existen mientras está pendiente.
+        previewId: status === "pending" ? previewIdOf(id) : null,
         status,
         published,
         publishing: publishingNow,
@@ -3837,6 +3862,7 @@ if (require.main === module) {
   claimPidFile();
 
   try {
+    updatePreviewLinks();
     const interrupted = failInterruptedChanges();
     if (interrupted.length) console.log(`Cambios interrumpidos marcados como fallidos: ${interrupted.join(", ")}`);
     notifyInterruptedPublishes();
@@ -3865,6 +3891,7 @@ module.exports = {
   limitToNamedPages,
   handleChange,
   failInterruptedChanges,
+  updatePreviewLinks,
   notifyInterruptedPublishes,
   collectSiteFiles,
   pruneBackups,

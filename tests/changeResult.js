@@ -24,4 +24,7 @@ async function postChange(base, body, headers = {}) {
   return waitChange(base, data.id, headers);
 }
 
-module.exports = { postChange, waitChange };
+// Copia a propósito: si el servidor cambia el derivado, los enlaces ya enviados dejan de abrir y la prueba lo dice.
+const previewIdOf = id => require("node:crypto").createHash("sha256").update(id).digest("hex").slice(0, 32);
+
+module.exports = { postChange, waitChange, previewIdOf };

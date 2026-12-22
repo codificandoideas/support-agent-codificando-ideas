@@ -136,7 +136,7 @@ aceptar un aviso con un `id` que aún no conoce y buscar el pedido por `ref`.
 
 ## GET /api/change/<id>
 
-`200` con `{ id, status, published, publishing, publishes, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
+`200` con `{ id, previewId, status, published, publishing, publishes, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
 `404 { "error": "Cambio no encontrado." }`, o `500 { "error" }` si no se pudo leer el estado (sin token el texto
 es solo `Error interno.`). Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
 `limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
@@ -148,6 +148,10 @@ de revisión dice "Aprobar" y "Aprobado. El equipo lo publicará en tu sitio." e
 Pedido mixto ("cambia el teléfono a 555-4321 y agrega una sección de testimonios"): la parte que crea algo nuevo
 se separa antes del modelo, que solo recibe la otra; `instruction` sigue siendo el pedido completo y cada parte
 separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también en `change.failed`.
+
+`previewId` (solo mientras está `pending`, si no `null`) es el id de `/preview/<previewId>/` y `/original/<previewId>/`:
+sirve para ver, no para decidir, porque los scripts del sitio lo leen en su propia dirección. Con él, esta ruta, aprobar,
+rechazar y `/review/` dan `404`; y con el `id` del cambio, `/preview/` y `/original/` dan `404`.
 
 `status`:
 
@@ -289,4 +293,4 @@ caracteres (lo exige `AGENT_PUBLIC_URL`).
 ## Límites conocidos
 
 - La vista previa no arregla el JS que arma rutas que empiezan con `/` (p. ej. `fetch("/datos.json")`): en
-  `/preview/<id>/` apuntan a la raíz del agente y fallan, aunque en el sitio publicado funcionen (#26).
+  `/preview/<previewId>/` apuntan a la raíz del agente y fallan, aunque en el sitio publicado funcionen (#26).

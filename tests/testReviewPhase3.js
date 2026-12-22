@@ -39,7 +39,7 @@ const BASE = "http://agente.test";
 const REVIEW_HTML = fs.readFileSync(path.join(__dirname, "../agente/review.html"), "utf8");
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const pending = extra => ({
-  id: "abc", status: "pending", instruction: "Cambia el color del botón", explanation: "Cambié el color.",
+  id: "abc", previewId: "vista", status: "pending", instruction: "Cambia el color del botón", explanation: "Cambié el color.",
   modifiedFiles: ["index.html"], reason: null, result: null, diff: null,
   expiresAt: new Date(NOW + 7 * 24 * 3600 * 1000).toISOString(), ...extra
 });
