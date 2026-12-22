@@ -78,6 +78,16 @@ for (const breaks of ["\n".repeat(2900), "\r\n".repeat(1450), " \n".repeat(1450)
   assert.equal(splitImpossible(`Cambia el título${breaks}a Hola`), null); // sin verbo detrás de los saltos es el caso lento
   assert.ok(Date.now() - started < 1000, "splitImpossible tardó demasiado");
 }
+// El texto citado llega tal cual, con sus líneas en blanco.
+for (const cita of ["Hola\n\nMundo\n\n\n  Fin", "Hola\r\n\r\nMundo"]) {
+  assert.deepEqual(splitImpossible(`Cambia el texto a "${cita}"\n\nAgrega una sección de testimonios`), { possible: `Cambia el texto a "${cita}"`, impossible: ["Agrega una sección de testimonios"] });
+}
+// También con 2 MB de espacios o saltos, y dentro de una cita.
+for (const piece of ["\n", "\r\n", " \n", " ", " y ", ", ", '"\n\n']) {
+  const started = Date.now();
+  splitImpossible(`Cambia el título${piece.repeat(2 * 1024 * 1024 / piece.length)}a Hola`);
+  assert.ok(Date.now() - started < 1000, `splitImpossible tardó ${Date.now() - started} ms con ${JSON.stringify(piece)}`);
+}
 // Ante la duda no se separa: editar lo que ya hay, una cita sin cerrar, o una parte que pierde su contexto.
 for (const text of ["cambia el título a Hola y pon secciones con más espacio", "cambia el título a Hola y pon testimonios en negrita", "cambia el texto a 'Hola, agrega una sección de testimonios", "agrega una sección nueva y cambia su fondo a azul", "En la portada, agrega una sección de testimonios y cambia el título a Hola"]) assert.equal(splitImpossible(text), null, text);
 
