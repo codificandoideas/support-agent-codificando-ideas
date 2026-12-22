@@ -330,6 +330,21 @@ const svgStyle = page('<svg><style>.a { fill: red; }</style></svg><p>Hola</p><!-
 fail(svgStyle, "index.html", "</style>", `/* ${codigo} */</style>`);
 fail(svgStyle, "index.html", "</style>", "/* <img src=x onerror=alert(1)> */</style>");
 pass(svgStyle, "index.html", "red", "blue");
+// El CSS entre <!-- y --> o en un CDATA se edita igual; sus marcas no se mueven ni entra código.
+for (const [open, close] of [["<!--", "-->"], ["<![CDATA[", "]]>"], ["<!--/*--><![CDATA[/*><!--*/", "/*]]>*/-->"]]) {
+  const css = `<style>${open}\n.a { fill: red; font-size: 12px; }\n/* <img src=x onerror=alert(1)> */\n${close}</style>`;
+  for (const files of [page(`<html><head>${css}</head><body><p>Hola</p></body></html>`), page(`<svg>${css}</svg>`), page(`<noscript>${css}</noscript>`)]) {
+    pass(files, "index.html", "red", "blue");
+    pass(files, "index.html", "12px", "16px");
+    fail(files, "index.html", "red; ", `red; /* ${close} */ `);
+    fail(files, "index.html", "red; ", "red; /* --!> */ ");
+    fail(files, "index.html", "red; ", `red; /* ${codigo} */ `);
+    fail(files, "index.html", "red; ", `red; /* </noscript>${codigo} */ `);
+    fail(files, "index.html", open, "");
+  }
+}
+// Tras un <p> el navegador ya no lee el CDATA: un ">" nuevo despertaría el <script> comentado que le sigue.
+fail(page("<svg><style>/* <p>nota</p> */<![CDATA[ .a { fill: red; } /* <script>alert(1)</script> */ ]]></style></svg>"), "index.html", "red; ", "red; /* > */ ");
 // Un mapa comentado que ya estaba se puede quitar; uno distinto no entra.
 pass(svgStyle, "index.html", '<!-- <iframe src="mapa.html"></iframe> -->', "");
 fail(svgStyle, "index.html", "mapa.html", "otro.html");

@@ -452,6 +452,9 @@ const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1(?=
 // Dentro de estas etiquetas el navegador no lee comentarios ni comillas: su cierre termina ahí aunque esté en un comentario o en un alt,
 // y lo que sigue ya es código de la página.
 const RAW_CLOSE = /<\/(?:title|textarea|noscript|iframe|noembed|noframes|xmp)\b/i;
+// Etiquetas dentro de un <style>. De <!-- --> y <![CDATA[ ]]> (sitios antiguos, SVG exportados) solo cuentan las marcas, no el CSS que envuelven.
+// El CDATA, solo si antes no hay otra etiqueta: tras un <p> el navegador sale del <svg> y lo cierra en el primer ">".
+const CSS_TAGS = /<!--(?:-?>)?|--!?>|<(?<=^[^<]*(?:<!--[^<]*)?<)!\[CDATA\[|\]\]>|<[a-z/!?][^>]*>?/gi;
 // Atributos como los lee el navegador: nombre exacto y valor; un atributo escondido dentro del valor de otro no cuenta.
 // Separadores del navegador ([\t\n\f\r ]), no \s: un NBSP dentro de title=x\u00a0style="..." es parte del valor y esconde el style.
 const TAG_ATTR = /[\t\n\f\r /]*([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/y;
@@ -631,7 +634,7 @@ function editableRemoved(tag) {
   // Bloques <script> son código: no se edita nada dentro (salvo los textos del JSON-LD).
   if (/^<script\b/i.test(tag)) return scriptSkeleton(tag);
   // Una etiqueta dentro del CSS se compara completa: en un <svg> o un <noscript> el navegador la lee como etiqueta, aun en un comentario.
-  if (/^<style\b/i.test(tag)) return cssSkeleton(tag) + (tag.slice(1).match(/<[a-z/!?][^>]*>?/gi) || []).join("");
+  if (/^<style\b/i.test(tag)) return cssSkeleton(tag) + (tag.slice(1).match(CSS_TAGS) || []).join("");
   // <!doctype html> (estilo de Prettier) es lo mismo que <!DOCTYPE html>.
   if (/^<!doctype/i.test(tag)) return tag.toLowerCase().replace(/\s+/g, " ");
   const parsed = parseTag(tag);
