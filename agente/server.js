@@ -2791,6 +2791,46 @@ function publishBranch(id, branch) {
   throw httpError(409, SITE_REBASED);
 }
 
+// Con comando de publicación se guarda ya como interrumpida: si el proceso muere antes de subirla, notifyInterruptedPublishes avisa al arrancar.
+function approvedState(commit) {
+  return { status: "approved", ...(process.env.AGENT_PUBLISH_CMD && { publish: { ok: false, error: "Publicación interrumpida", at: new Date().toISOString(), commit } }) };
+}
+
+// La decisión ya está guardada: sin historial igual se limpia, se publica y se avisa.
+function logDecision(id, entry, status, commit, reason = "") {
+  try {
+    fs.appendFileSync(HISTORY_FILE, JSON.stringify({
+      date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
+      modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
+    }) + "\n", { mode: 0o600 });
+  } catch (error) {
+    console.error(`No se pudo anotar ${id} (${status}${commit ? `, commit ${commit}` : ""}) en el historial: ${error.message}`);
+  }
+}
+
+// El proceso murió entre el merge y el guardado: el cambio ya está en main, y dejarlo pendiente haría mentir a "rechazado" o "caducado".
+// La rama siempre lleva un commit propio, así que solo es ancestro de main si se unió. Va antes de cleanOrphanPreviews, que borra la rama.
+function recoverMergedApprovals() {
+  if (!isGitRoot(SITE_DIR)) return [];
+  const merged = [];
+  for (const [id, entry] of Object.entries(loadState())) {
+    if (entry.status !== "pending") continue;
+    try {
+      const commit = git(SITE_DIR, "rev-parse", "--verify", "-q", `refs/heads/cambio/${id}`);
+      if (!isAncestor(commit, "HEAD")) continue;
+      saveState(id, approvedState(commit));
+      logDecision(id, entry, "approved", commit);
+      // Con comando de publicación avisa notifyInterruptedPublishes, con published: false.
+      if (!process.env.AGENT_PUBLISH_CMD) notify("change.approved", { id, ref: entry.ref ?? null, published: null });
+      merged.push(id);
+    } catch (error) {
+      // Un pendiente sin rama (o con git roto) no impide revisar los demás.
+      console.error(`No se pudo comprobar si ${id} ya estaba en main: ${error.message}`);
+    }
+  }
+  return merged;
+}
+
 async function decideChange(id, action, reason = "") {
   const entry = loadState()[id];
 
@@ -2833,22 +2873,14 @@ async function decideChange(id, action, reason = "") {
   let commit = null;
   try {
     if (action === "approve") commit = git(SITE_DIR, "rev-parse", "HEAD");
-    saveState(id, status === "rejected" ? { status, reason } : { status });
+    saveState(id, status === "rejected" ? { status, reason } : approvedState(commit));
   } catch (error) {
     // Sigue "pending": main vuelve atrás para que rechazar o caducar no deje el cambio publicado.
-    // shortcut: un SIGKILL entre el merge y el guardado no pasa por aquí; revisar al arrancar si llega a ocurrir.
+    // Un SIGKILL entre el merge y el guardado no pasa por aquí: lo resuelve recoverMergedApprovals al arrancar.
     undo?.();
     throw error;
   }
-  // La decisión ya está guardada: sin historial igual se limpia, se publica y se avisa.
-  try {
-    fs.appendFileSync(HISTORY_FILE, JSON.stringify({
-      date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
-      modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
-    }) + "\n", { mode: 0o600 });
-  } catch (error) {
-    console.error(`No se pudo anotar ${id} (${status}${commit ? `, commit ${commit}` : ""}) en el historial: ${error.message}`);
-  }
+  logDecision(id, entry, status, commit, reason);
   // Después de guardar: si saveState falla, la rama sigue y se puede reaprobar.
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
@@ -3865,6 +3897,8 @@ if (require.main === module) {
     updatePreviewLinks();
     const interrupted = failInterruptedChanges();
     if (interrupted.length) console.log(`Cambios interrumpidos marcados como fallidos: ${interrupted.join(", ")}`);
+    const merged = recoverMergedApprovals();
+    if (merged.length) console.log(`Cambios ya unidos a main que faltaba marcar como aprobados: ${merged.join(", ")}`);
     notifyInterruptedPublishes();
     const orphans = cleanOrphanPreviews();
     if (orphans.length) console.log(`Ramas huérfanas eliminadas: ${orphans.join(", ")}`);

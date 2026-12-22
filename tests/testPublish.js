@@ -237,6 +237,65 @@ async function main() {
   assert.equal(broken.status, 500, JSON.stringify(broken.json));
   console.log("✓ Health marca running sin dar la publicación por fallida; git roto da 500.");
 
+  console.log("\n--- SIGKILL entre el merge y el guardado de la aprobación ---");
+  const killedAfterMerge = async (heading, publishCmd) => {
+    process.env.AGENT_PUBLISH_CMD = "";
+    title = heading;
+    const { id } = (await postChange(base, { instruction: `Cambia el título a ${heading}`, ref: `T-${heading}` }, auth)).body;
+    title = `${heading} sin decidir`;
+    const other = (await postChange(base, { instruction: `Cambia el título a ${heading} sin decidir` }, auth)).body.id;
+    const tip = git("rev-parse", `cambio/${id}`);
+    // Un git que mata al agente (su padre) justo al terminar el merge; el servidor corre aparte sobre el mismo sitio.
+    const killerBin = path.join(tempRoot, `bin-${heading}`);
+    fs.mkdirSync(killerBin);
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(killerBin, "git"), `#!/bin/sh\n"${realGit}" "$@"\ncode=$?\ncase "$*" in *"merge --ff-only"*) kill -9 $PPID;; esac\nexit $code\n`, { mode: 0o755 });
+    const run = async PATH => {
+      const probe = require("node:net").createServer();
+      await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
+      const port = probe.address().port;
+      await new Promise(resolve => probe.close(resolve));
+      const child = require("node:child_process").spawn(process.execPath, [path.join(__dirname, "../agente/server.js")], {
+        env: { ...process.env, PATH, AGENT_PORT: String(port), AGENT_PUBLISH_CMD: publishCmd }, stdio: ["ignore", "pipe", "inherit"]
+      });
+      const exited = new Promise(resolve => child.on("exit", (code, signal) => resolve(signal)));
+      await new Promise((resolve, reject) => {
+        child.stdout.on("data", chunk => { if (String(chunk).includes("activo en")) resolve(); });
+        child.on("exit", () => reject(new Error("el servidor hijo terminó antes de escuchar")));
+      });
+      return { child, exited, url: `http://127.0.0.1:${port}` };
+    };
+    const first = await run(`${killerBin}:${process.env.PATH}`);
+    await originalFetch(`${first.url}/api/change/${id}/approve`, { method: "POST" }).catch(() => {});
+    assert.equal(await first.exited, "SIGKILL");
+    assert.equal(git("rev-parse", "HEAD"), tip, "el merge entró");
+    const stateFile = path.join(previewDir, "estado.json");
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, "utf8"))[id].status, "pending", "y el estado no lo sabe");
+
+    const second = await run(process.env.PATH);
+    try {
+      const after = await (await originalFetch(`${second.url}/api/change/${id}`)).json();
+      assert.equal(after.status, "approved");
+      assert.equal(after.published, publishCmd ? false : null, "nadie lo subió al hosting");
+      assert.equal((await originalFetch(`${second.url}/api/change/${id}/reject`, { method: "POST" })).status, 409, "ya no se puede rechazar lo que está en main");
+      assert.equal((await (await originalFetch(`${second.url}/api/change/${other}`)).json()).status, "pending", "el que no se unió sigue pendiente");
+      const line = fs.readFileSync(path.join(previewDir, "historial.jsonl"), "utf8").trim().split("\n").map(text => JSON.parse(text)).filter(item => item.id === id);
+      assert.equal(line.length, 1);
+      assert.equal(line[0].status, "approved");
+      assert.equal(line[0].commit, tip);
+      assert.equal(git("branch", "--list", "--format=%(refname:short)", `cambio/${id}`), "");
+      assert.equal((await originalFetch(`${second.url}/api/change/${other}/reject`, { method: "POST" })).status, 200);
+    } finally {
+      second.child.kill("SIGTERM");
+      await second.exited;
+    }
+    return id;
+  };
+  await killedAfterMerge("Piloto");
+  const cut = await killedAfterMerge("Hosting", "true");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(previewDir, "estado.json"), "utf8"))[cut].publish.notified, true, "sale el aviso de publicación interrumpida");
+  console.log("✓ Al arrancar, lo que ya está en main queda aprobado (con aviso y en el historial); lo demás sigue pendiente.");
+
   console.log("\n--- SIGTERM a mitad de la publicación ---");
   const childPreview = path.join(tempRoot, "previews-hijo");
   const { spawn } = require("node:child_process");
