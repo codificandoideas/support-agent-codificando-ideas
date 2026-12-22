@@ -311,6 +311,30 @@ fail(comentario, "index.html", "<!-- c -->", "<!-- a --!><img src=x onerror=aler
 fail(comentario, "index.html", "<!-- c -->", "<!---><img src=x onerror=alert(1)>-->");
 pass(comentario, "index.html", "<!-- c -->", "<!-- otro comentario -->");
 fail(comentario, "index.html", "</body>", '<img src=x onerror=alert(1) a=b"></body>'); // comilla suelta en un valor sin comillas
+// En <noscript>, <iframe>, <textarea> o <title> el navegador no lee comentarios ni comillas: el cierre escondido ahí deja correr lo que sigue.
+const crudo = page('<html><head><title>T</title><style>p { color: red; }</style></head><body><img src="img/a.png" alt="Foto"><textarea>t</textarea><iframe src="mapa.html">i</iframe><!-- <div class="viejo"><p>b</p></div> -->' +
+  '<noscript><p>n</p><picture><img src="img/a.png" alt="A"></picture><style>p { color: red; }</style></noscript></body></html>');
+const codigo = "<script>alert(1)</script>";
+fail(crudo, "index.html", "t</textarea>", `<!-- </textarea>${codigo} --></textarea>`);
+fail(crudo, "index.html", "T</title>", `T<!-- </title>${codigo} --></title>`);
+fail(crudo, "index.html", "<p>n</p>", `<p>n</p><!-- </noscript>${codigo} -->`);
+fail(crudo, "index.html", "i</iframe>", `<!-- </iframe>${codigo} --></iframe>`);
+fail(crudo, "index.html", 'alt="A"', `alt="</noscript>${codigo}"`);
+fail(crudo, "index.html", "<p>n</p>", `<p>n</p><img src="img/a.png" alt="</noscript>${codigo}">`);
+fail(crudo, "index.html", '<img src="img/a.png" alt="A">', `<source srcset="img/a.png" sizes="</noscript>${codigo}"><img src="img/a.png" alt="A">`);
+fail(crudo, "index.html", "</style></noscript>", `/* </noscript>${codigo} */</style></noscript>`);
+// "</style x>" también cierra el bloque.
+fail(crudo, "index.html", "</style></head>", "/* </style x><script>alert(1)</script x> */</style></head>");
+// En un <svg>, <style> no es texto: las etiquetas de su CSS corren.
+const svgStyle = page('<svg><style>.a { fill: red; }</style></svg><p>Hola</p><!-- <iframe src="mapa.html"></iframe> --><p>Fin</p>');
+fail(svgStyle, "index.html", "</style>", `/* ${codigo} */</style>`);
+fail(svgStyle, "index.html", "</style>", "/* <img src=x onerror=alert(1)> */</style>");
+pass(svgStyle, "index.html", "red", "blue");
+// Un mapa comentado que ya estaba se puede quitar; uno distinto no entra.
+pass(svgStyle, "index.html", '<!-- <iframe src="mapa.html"></iframe> -->', "");
+fail(svgStyle, "index.html", "mapa.html", "otro.html");
+pass(crudo, "index.html", '<!-- <div class="viejo"><p>b</p></div> -->', "");
+pass(crudo, "index.html", 'alt="A"', 'alt="Fachada"');
 const entidades = page('<img src="img/a.png" srcset="img/a.png 1x" alt="A">');
 fail(entidades, "index.html", "img/a.png 1x", "img/a.png?&#44;&#32;https://evil.example/x.png 2x");
 fail(entidades, "index.html", "img/a.png 1x", "img/a.png?&comma; https://evil.example/x.png 2x");

@@ -448,7 +448,10 @@ REGLAS OBLIGATORIAS:
 // Etiquetas, comentarios y bloques <script>/<style> completos: todo lo que no es texto.
 // Como en el navegador: "<!-->" y "--!>" también cierran un comentario; un ">" solo queda protegido entre comillas
 // que abren justo después de "=" (a=b" es un valor sin comillas, no abre nada); "<12 años" es texto.
-const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1\s*>|<[a-z/!?](?:[^>=]|=(?![\t\n\f\r ]*["'])|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'))*>/gi;
+const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1(?=[\s/>])[^>]*>|<[a-z/!?](?:[^>=]|=(?![\t\n\f\r ]*["'])|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'))*>/gi;
+// Dentro de estas etiquetas el navegador no lee comentarios ni comillas: su cierre termina ahí aunque esté en un comentario o en un alt,
+// y lo que sigue ya es código de la página.
+const RAW_CLOSE = /<\/(?:title|textarea|noscript|iframe|noembed|noframes|xmp)\b/i;
 // Atributos como los lee el navegador: nombre exacto y valor; un atributo escondido dentro del valor de otro no cuenta.
 // Separadores del navegador ([\t\n\f\r ]), no \s: un NBSP dentro de title=x\u00a0style="..." es parte del valor y esconde el style.
 const TAG_ATTR = /[\t\n\f\r /]*([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/y;
@@ -627,7 +630,8 @@ function scriptSkeleton(tag) {
 function editableRemoved(tag) {
   // Bloques <script> son código: no se edita nada dentro (salvo los textos del JSON-LD).
   if (/^<script\b/i.test(tag)) return scriptSkeleton(tag);
-  if (/^<style\b/i.test(tag)) return cssSkeleton(tag);
+  // Una etiqueta dentro del CSS se compara completa: en un <svg> o un <noscript> el navegador la lee como etiqueta, aun en un comentario.
+  if (/^<style\b/i.test(tag)) return cssSkeleton(tag) + (tag.slice(1).match(/<[a-z/!?][^>]*>?/gi) || []).join("");
   // <!doctype html> (estilo de Prettier) es lo mismo que <!DOCTYPE html>.
   if (/^<!doctype/i.test(tag)) return tag.toLowerCase().replace(/\s+/g, " ");
   const parsed = parseTag(tag);
@@ -639,7 +643,8 @@ function editableRemoved(tag) {
   const attrs = [];
   for (const [attr, value] of parsed.attrs) {
     // Un atributo repetido se compara completo: el navegador solo usa el primero, así que ni un style de solo colores se puede sumar.
-    if (parsed.attrs.filter(([other]) => other === attr).length > 1) {
+    // También el que trae un cierre de RAW_CLOSE.
+    if (parsed.attrs.filter(([other]) => other === attr).length > 1 || RAW_CLOSE.test(value)) {
       attrs.push(` ${attr}=${JSON.stringify(value)}`);
       continue;
     }
@@ -715,20 +720,23 @@ function skeletonLines(html, imgClasses = new Set()) {
   const plain = [];
   let inRawText = 0;
   for (const tag of html.match(HTML_TOKENS) || []) {
-    // Comentarios no se ven ni se ejecutan; un <br> sin atributos solo parte una línea de texto.
+    // Comentarios no se ven ni se ejecutan (editOnlyIssues revisa rawComments); un <br> sin atributos solo parte una línea de texto.
     if (/^<!--/.test(tag)) continue;
     const parsed = parseTag(tag);
-    if ((parsed?.name === "br" && !parsed.attrs.length) || optionalSource(parsed)) continue;
+    const rawClose = RAW_CLOSE.test(tag);
+    if ((parsed?.name === "br" && !parsed.attrs.length) || (!rawClose && optionalSource(parsed))) continue;
     if (["head", "title", "textarea"].includes(parsed?.name)) inRawText = Math.max(0, inRawText + (parsed.close ? -1 : 1));
     // </head> es opcional: <body> lo cierra.
     if (parsed?.name === "body" && !parsed.close) inRawText = 0;
-    plain[lines.length] = !inRawText && plainImage(parsed, imgClasses);
+    plain[lines.length] = !inRawText && !rawClose && plainImage(parsed, imgClasses);
     lines.push(editableRemoved(tag).replace(/\s+/g, " "));
     // <path/> o <circle/> de un SVG se cierran solos: sin su cierre quedarían abiertos.
     if (parsed?.selfClose && !parsed.close && !VOID_TAGS.has(parsed.name)) lines.push(`</${parsed.name}>`);
   }
   return { lines, plain };
 }
+// Comentarios con un cierre de RAW_CLOSE: solo se aceptan los que el sitio ya tenía, idénticos (un mapa comentado se puede quitar).
+const rawComments = html => (html.match(HTML_TOKENS) || []).filter(tag => /^<!--/.test(tag) && RAW_CLOSE.test(tag));
 const htmlSkeleton = html => collapseRepeats(skeletonLines(html).lines);
 
 // Sin las <img src alt> insertadas: solo se quitan las que no calzan, en orden, con una línea del original;
@@ -1208,6 +1216,8 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
       continue;
     } else if (repeated) {
       issues.push(`${file}: una etiqueta <${repeated.name}> repite el atributo ${duplicateAttr(repeated)}; el navegador usa solo el primero. Cambia el valor del atributo que ya existe en vez de agregar otro.`);
+    } else if (rawComments(content).some(tag => !rawComments(original).includes(tag))) {
+      issues.push(`${file}: un comentario HTML nuevo o cambiado contiene un cierre como </noscript> o </iframe>; deja los comentarios como estaban.`);
     } else if (htmlSkeleton(content) !== htmlSkeleton(original) && withoutAddedImages(content, original) !== htmlSkeleton(original)) {
       // La primera etiqueta distinta orienta la reparación (atributo cambiado, bloque que no es idéntico...).
       const now = htmlSkeleton(content).split("\n");
