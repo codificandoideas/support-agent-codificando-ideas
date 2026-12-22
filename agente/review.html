@@ -269,7 +269,8 @@
       load();
     }
 
-    // attempt: reintentos tras un 409 "en curso" (el agente está aplicando otro cambio); hasta 4, cada 15 s.
+    // attempt: reintentos tras un 409 "en curso" (el agente está aplicando otro cambio); hasta 120, cada 15 s
+    // (30 min: un cambio largo de 20 min más una publicación de 10 min).
     // Un 5xx o la red caída pueden llegar con la decisión ya aplicada: si ya no está pendiente, se muestra ese estado.
     async function settled() {
       const change = await fetch(`/api/change/${id}`).then(r => r.ok ? r.json() : null).catch(() => null);
@@ -280,9 +281,11 @@
 
     async function decide(action, reason, attempt = 0) {
       setButtons(false);
-      // En el celular el estado queda arriba, lejos de los botones: así se ve "Procesando…" o el error.
-      $("#status").scrollIntoView({ block: "nearest" });
-      if (!attempt) $("#status").textContent = "Procesando…";
+      if (!attempt) {
+        // En el celular el estado queda arriba, lejos de los botones: así se ve "Procesando…" o el error.
+        $("#status").scrollIntoView({ block: "nearest" });
+        $("#status").textContent = "Procesando…";
+      }
 
       let response;
       try {
@@ -308,8 +311,8 @@
         return show({ ...current, status: { aprobado: "approved", rechazado: "rejected", descartado: "expired" }[decided], diff: null });
       }
       if (response.status === 409 && /en curso/.test(data.error)) {
-        if (attempt < 4) {
-          $("#status").textContent = "El agente está ocupado, reintenta en un minuto. Lo intentaremos de nuevo solos.";
+        if (attempt < 120) {
+          $("#status").textContent = "El agente está ocupado con otro cambio. Tu decisión se enviará sola cuando termine; no cierres esta página.";
           return setTimeout(() => decide(action, reason, attempt + 1), 15000);
         }
         $("#status").textContent = "El agente sigue ocupado. Intenta de nuevo en unos minutos.";

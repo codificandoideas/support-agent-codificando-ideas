@@ -90,7 +90,7 @@ async function main() {
   await page.context().close();
   console.log("✓ publishes=false: \"Aprobar\" y \"Aprobado. El equipo lo publicará en tu sitio.\"; publishes=true sigue igual.");
 
-  console.log("\n--- 409 \"en curso\": reintenta cada 15 s hasta 4 veces ---");
+  console.log("\n--- 409 \"en curso\": reintenta cada 15 s hasta 120 veces (30 min) ---");
   let decisions = 0;
   let calls;
   ({ page, calls } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
@@ -101,24 +101,28 @@ async function main() {
   await page.locator("#approve:enabled").waitFor();
   await approve(page);
   await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
-  assert.match(await status(page), /^El agente está ocupado, reintenta en un minuto/);
+  assert.match(await status(page), /^El agente está ocupado con otro cambio\. Tu decisión se enviará sola cuando termine; no cierres esta página\.$/);
   assert.equal(await page.isDisabled("#approve"), true, "mientras reintenta, no se puede volver a pulsar");
   await page.clock.fastForward(14000);
   assert.equal(decisions, 1, "no reintenta antes de 15 s");
-  for (let i = 2; i <= 5; i++) {
+  for (let i = 2; i <= 121; i++) {
+    // El texto se borra para saber cuándo se procesó la respuesta (y quedó puesto el siguiente reintento).
+    await page.evaluate(() => { document.querySelector("#status").textContent = ""; });
     await page.clock.fastForward(1000);
-    await page.waitForTimeout(100);
+    await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
     assert.equal(decisions, i, `intento ${i}`);
+    if (i === 121) break;
+    assert.equal(await page.isDisabled("#approve"), true, `sigue desactivado en el intento ${i}`);
     await page.clock.fastForward(14000);
   }
   await page.clock.fastForward(60000);
   await page.waitForTimeout(100);
-  assert.equal(decisions, 5, "1 intento + 4 reintentos, y para");
+  assert.equal(decisions, 121, "1 intento + 120 reintentos, y para");
   assert.equal(await status(page), "El agente sigue ocupado. Intenta de nuevo en unos minutos.");
   assert.equal(await page.isEnabled("#approve"), true, "al rendirse vuelve a dejar decidir");
   assert.ok(calls.every(call => call === "GET /api/change/abc" || call === "POST /api/change/abc/approve"));
   await page.context().close();
-  console.log("✓ 1 intento + 4 reintentos cada 15 s; luego avisa y reactiva los botones.");
+  console.log("✓ 1 intento + 120 reintentos cada 15 s; luego avisa y reactiva los botones.");
 
   decisions = 0;
   ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
@@ -135,6 +139,49 @@ async function main() {
   assert.equal(decisions, 3);
   await page.context().close();
   console.log("✓ Si en un reintento ya está libre, se aprueba.");
+
+  const reasons = [];
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+    if (method === "GET") return json(route, 200, pending());
+    reasons.push([url, route.request().postDataJSON()]);
+    return reasons.length <= 6
+      ? json(route, 409, { success: false, error: "Ya hay un cambio en curso." })
+      : json(route, 200, { success: true, status: "rejected", reason: "El azul es muy oscuro" });
+  }));
+  await page.locator("#reject:enabled").waitFor();
+  await page.click("#reject");
+  await page.fill("#reason", "El azul es muy oscuro");
+  await page.click("#reason-form button[type=submit]");
+  await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate(() => { document.querySelector("#status").textContent = ""; });
+    await page.clock.fastForward(15000);
+    await page.waitForFunction(() => document.querySelector("#status").textContent);
+  }
+  assert.match(await status(page), /Tu comentario: “El azul es muy oscuro”/);
+  assert.deepEqual(reasons, Array(7).fill(["/api/change/abc/reject", { reason: "El azul es muy oscuro" }]));
+  await page.context().close();
+  console.log("✓ Rechazar con motivo: tras 6 respuestas 409 se envía, con el mismo motivo en cada intento.");
+
+  decisions = 0;
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+    if (method === "GET") return json(route, 200, pending({ explanation: "Cambié el color del botón. ".repeat(80) }));
+    decisions++;
+    return json(route, 409, { success: false, error: "Ya hay un cambio en curso." });
+  }));
+  await page.setViewportSize({ width: 375, height: 500 });
+  await page.locator("#approve:enabled").waitFor();
+  await approve(page);
+  await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const scrollY = await page.evaluate(() => window.scrollY);
+  assert.ok(scrollY > 500, `la página es larga y quedó al fondo (${scrollY})`);
+  await page.clock.fastForward(15000);
+  await page.waitForTimeout(200);
+  assert.equal(decisions, 2, "hubo otro intento");
+  assert.equal(await page.evaluate(() => window.scrollY), scrollY, "el reintento no mueve la pantalla");
+  await page.context().close();
+  console.log("✓ En el celular, los reintentos no mueven la pantalla.");
 
   console.log("\n--- Errores claros ---");
   const cases = [
