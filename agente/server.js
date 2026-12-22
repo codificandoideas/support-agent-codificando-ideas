@@ -2534,8 +2534,8 @@ function isExpired(entry) {
 }
 
 function removePreview(id) {
-  fs.rmSync(path.join(PREVIEW_DIR, id), { recursive: true, force: true });
-  // Cada paso por separado: si uno falla, los demás igual limpian.
+  // Cada paso por separado: si uno falla, los demás igual limpian; una carpeta que no se deja borrar se reintenta en la próxima limpieza.
+  try { fs.rmSync(path.join(PREVIEW_DIR, id), { recursive: true, force: true }); } catch (error) { console.error(`No se pudo borrar la vista previa ${id}: ${error.message}`); }
   try { git(SITE_DIR, "worktree", "prune"); } catch {}
   try { git(SITE_DIR, "branch", "-D", `cambio/${id}`); } catch {}
 }
@@ -2815,10 +2815,15 @@ async function decideChange(id, action, reason = "") {
     undo?.();
     throw error;
   }
-  fs.appendFileSync(HISTORY_FILE, JSON.stringify({
-    date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
-    modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
-  }) + "\n", { mode: 0o600 });
+  // La decisión ya está guardada: sin historial igual se limpia, se publica y se avisa.
+  try {
+    fs.appendFileSync(HISTORY_FILE, JSON.stringify({
+      date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
+      modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
+    }) + "\n", { mode: 0o600 });
+  } catch (error) {
+    console.error(`No se pudo anotar ${id} (${status}${commit ? `, commit ${commit}` : ""}) en el historial: ${error.message}`);
+  }
   // Después de guardar: si saveState falla, la rama sigue y se puede reaprobar.
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.

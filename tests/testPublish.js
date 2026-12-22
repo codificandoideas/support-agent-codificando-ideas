@@ -43,7 +43,9 @@ delete process.env.AGENT_PUBLISH_CMD;
 let title = "";
 const originalFetch = global.fetch;
 const reply = data => ({ ok: true, status: 200, json: async () => ({ message: { content: JSON.stringify(data) } }), text: async () => "" });
+const notices = [];
 global.fetch = async (url, options) => {
+  if (url === "http://127.0.0.1:1/aviso") return notices.push(JSON.parse(options.body)), { ok: true, status: 200 };
   if (!String(url).startsWith("http://127.0.0.1:1/")) return originalFetch(url, options);
   if (String(url).endsWith("/api/tags")) return { ok: true, status: 200, json: async () => ({ models: [{ name: "test-model" }] }) };
   const [{ content: prompt }] = JSON.parse(options.body).messages;
@@ -60,11 +62,12 @@ const { postChange } = require("./changeResult");
 const auth = { Authorization: `Bearer ${TOKEN}` };
 let base;
 
-async function approved(heading) {
+async function approved(heading, beforeApproving = () => {}) {
   title = heading;
   const result = await postChange(base, { instruction: `Cambia el título a ${heading}` }, auth);
   assert.equal(result.status, 200, JSON.stringify(result.body));
   const { id } = result.body;
+  beforeApproving();
   const response = await originalFetch(`${base}/api/change/${id}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   return { id, status: response.status, json: await response.json() };
 }
@@ -108,6 +111,33 @@ async function main() {
   assert.ok(Date.parse(saved.at));
   assert.equal((await view(decision.id)).publishes, true);
   console.log("✓ Corre en el sitio con AGENT_COMMIT y AGENT_CHANGE_ID: published=true (publishes=true).");
+
+  console.log("\n--- historial.jsonl no escribible ---");
+  const historyFile = path.join(previewDir, "historial.jsonl");
+  // Justo antes de aprobar: la limpieza al pedir un cambio borra toda carpeta desconocida de previews.
+  decision = await approved("Sin historial", () => {
+    fs.renameSync(historyFile, `${historyFile}.bueno`);
+    fs.mkdirSync(historyFile);
+    process.env.AGENT_NOTIFY_URL = "http://127.0.0.1:1/aviso";
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  delete process.env.AGENT_NOTIFY_URL;
+  fs.rmdirSync(historyFile);
+  fs.renameSync(`${historyFile}.bueno`, historyFile);
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal(decision.json.published, true);
+  assert.equal(fs.readFileSync(out, "utf8").trim(), git("rev-parse", "HEAD"));
+  assert.ok(["publish.ok", "change.approved"].every(event => notices.some(notice => notice.event === event && notice.id === decision.id)), JSON.stringify(notices));
+  assert.equal(git("branch", "--list", "cambio/*"), "", "la vista previa se limpia");
+  console.log("✓ Sin poder anotar el historial, aprobar da 200, publica y avisa.");
+
+  const rmSync = fs.rmSync;
+  decision = await approved("Vista fija", () => {
+    fs.rmSync = (target, ...rest) => { if (path.dirname(target) === previewDir) throw new Error("EACCES simulado"); return rmSync(target, ...rest); };
+  }).finally(() => { fs.rmSync = rmSync; });
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.equal(decision.json.published, true, "una vista previa que no se puede borrar no impide publicar");
+  console.log("✓ Sin poder borrar la vista previa, aprobar da 200 y publica.");
 
   console.log("\n--- Comando que falla ---");
   process.env.AGENT_PUBLISH_CMD = "echo 'host caído' >&2; exit 3";
