@@ -65,7 +65,9 @@ Limpieza del ticket: el pedido puede llegar tal cual del correo. Antes de usarlo
 `cambia:\n> viejo\npor:\n> nuevo`: ahí son parte del pedido), todo desde el hilo anterior (`El ... escribió:`, `On ... wrote:`, `-----Original Message-----`,
 `----- Mensaje original -----` o un par `De:`/`From:` + `Enviado:`/`Sent:`/`Fecha:`/`Date:`), desde una línea de
 firma `--`, desde una línea que sea solo una despedida (`Saludos`, `Un saludo`, `Atte.`, `Atentamente`,
-`Cordialmente`, `Gracias`, `Muchas gracias`, `Enviado desde mi ...`, con el nombre detrás) y la primera línea si es
+`Cordialmente`, `Gracias`, `Muchas gracias`, `Enviado desde mi ...`, con el nombre detrás; no corta si va justo debajo
+de una línea que termina en `:` o si más abajo otra línea pide algo: empieza con un verbo de pedido o dice `también`,
+`además`, `necesito`, `quiero` o `quisiera`) y la primera línea si es
 solo un saludo (`Hola Ana,`, `Buenos días`, `Estimados:`). Si se quitó algo, el estado guarda el texto original en
 `rawInstruction`; `instruction` (en el estado y en los avisos) es siempre el pedido limpio. Más de 10000
 caracteres crudos, o más de 3000 ya limpio, da el mismo `400` de instrucción.

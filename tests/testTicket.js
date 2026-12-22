@@ -35,6 +35,19 @@ assert.equal(cleanTicket("Pon el logo nuevo\nDe: Ana <a@b.c>\nEnviado: lunes\nAs
 assert.equal(cleanTicket("Pon el logo nuevo\nEnviado desde mi iPhone").text, "Pon el logo nuevo");
 assert.equal(cleanTicket("Cambia el teléfono a 555-1234.\r\n\r\nDe: Ana <a@x.com>\r\nEnviado el: lunes, 1 de diciembre de 2025 10:00\r\nPara: soporte\r\n\r\nPon el horario de 9 a 18.").text, "Cambia el teléfono a 555-1234.");
 assert.equal(cleanTicket("Cambia el teléfono a 555-1234.\n\nEl lun, 1 dic 2025 a las 10:00, Juan Pérez Gómez (<juan.perez@empresa.com>)\nescribió:\n\n> viejo").text, "Cambia el teléfono a 555-1234.");
+// La despedida no se lleva un pedido que sigue debajo ni el texto que hay que poner.
+for (const text of ["Cambia el título a Casa Ana\nGracias.\nTambién cambia el teléfono a 555-9999", "Cambia el título del pie de página a:\nMuchas gracias"]) assert.deepEqual(cleanTicket(text), { text, cleaned: false });
+assert.equal(cleanTicket("Cambia el color a rojo\n\nSaludos,\nAna Pérez\nVentas\nTel 555").text, "Cambia el color a rojo");
+assert.equal(cleanTicket("Cambia el color a rojo\nGracias.\nCambia el teléfono a 555\nSaludos,\nAna").text, "Cambia el color a rojo\nGracias.\nCambia el teléfono a 555");
+for (const more of ["También cámbiame el teléfono a 555-9999", "Ponle el teléfono 555", "El teléfono también debe ser 555", "Además necesito que actualicen el teléfono", "Quisiera el teléfono en el pie", "Y arregla el teléfono: 555", "Por favor cambien el teléfono", "Sustituye el logo por el nuevo", "Usa la foto nueva"]) {
+  const text = `Cambia el color a rojo\nGracias.\n${more}`;
+  assert.deepEqual(cleanTicket(text), { text, cleaned: false }, more);
+}
+for (const signature of ["Ana Pérez\nMiami, FL, USA\nTel 5", "Ana\nEste mensaje incluye información confidencial, elimina este correo.", "Ana\nHaz clic aquí: x.com", "Ana\nAgencia Pon tu Marca", "Ana Ponce\nCreaciones Ana\nQuito, Ecuador"])
+  assert.equal(cleanTicket(`Cambia el color a rojo\n\nSaludos,\n${signature}`).text, "Cambia el color a rojo", signature);
+assert.equal(cleanTicket("Cambia el logo por este:\n\nSaludos\nAna Pérez\nTel 555").text, "Cambia el logo por este:", "los dos puntos no salvan una firma");
+assert.equal(cleanTicket("Pon en el pie:\n\nMuchas gracias").cleaned, false);
+assert.equal(cleanTicket("Cambia el color a rojo\nGracias\nAna\n\nEl lun, 1 dic 2025, Soporte escribió:\n> Cambia el logo").text, "Cambia el color a rojo", "un verbo del hilo anterior no cuenta");
 assert.equal(vagueRequest("Agrega la sección 'Mejora tu hogar' debajo del hero", false), null);
 assert.equal(vagueRequest("Agrega la sección ‘Mejora tu hogar’ debajo del hero", false), null);
 assert.equal(vagueRequest("Agrega el link a aloika.com/precios y mejora el texto del botón", false), null);

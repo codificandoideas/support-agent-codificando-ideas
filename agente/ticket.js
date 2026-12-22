@@ -9,6 +9,11 @@ const onlyWithName = (line, start) => {
   return !!match && NAME_TAIL.test(line.trim().slice(match[0].length));
 };
 
+// ¿La línea de debajo de una despedida pide algo? Verbo solo al inicio: "Miami, FL, USA" o "Este mensaje incluye..." son firma.
+// shortcut: lista corta de verbos y un aviso legal con "también" o que empiece por "elimine" se queda en el pedido; ampliar si un caso real se pierde.
+const FOLLOW_UP = /(?<!\p{L})(?:tambien|ademas|necesito|necesitamos|quiero|queremos|quisiera)(?!\p{L})|^[\s¿¡*-]*(?:(?:y|e|por favor|porfa|luego)[\s,]+)*(?:us(?:a|e|en|ar)(?=\s+\p{L})|(?:(?:cambi|quit|agreg|agregu|reemplaz|reemplac|actualiz|actualic|elimin|borr|cre|insert|modific|modifiqu|arregl|coloc|coloqu)(?:a|e|en|ar)|pon|ponga|pongan|poner|anad(?:e|an|ir)|sub(?:e|an|ir)|inclu(?:ye|yan|ir)|corri(?:ge|jan)|corregir|sustitu(?:ye|yan|ir))(?:me|nos|se|les?|l[oa]s?)*(?!\p{L}))/iu;
+const asksMore = line => !line.startsWith(">") && FOLLOW_UP.test(line.normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+
 function cleanTicket(text) {
   const lines = String(text).split(/\r?\n/);
   let kept = lines, changed = false;
@@ -21,10 +26,17 @@ function cleanTicket(text) {
       || (/^(El|On)\s/.test(t) && /^(escribió|wrote):$/i.test((kept[i + 1] || "").trim()))
       || /^-{3,}\s*(Original Message|Mensaje original)\s*-{3,}$/i.test(t)
       || (/^(De|From):\s*\S/i.test(t) && /^(Enviado|Sent|Fecha|Date)(\s+el)?:/i.test((kept[i + 1] || "").trim()))
-      || line === "--" || line === "-- "
-      || (i > first && onlyWithName(line, FAREWELL));
+      || line === "--" || line === "-- ";
   });
   if (cut !== -1) { kept = kept.slice(0, cut); changed = true; }
+
+  // Una despedida no corta si es el texto pedido ("pon en el pie:" + "Muchas gracias") o si más abajo sigue otro pedido.
+  // Va después del corte del hilo y sin mirar citas: un verbo del correo anterior no cuenta.
+  const lastText = kept.findLastIndex(line => line.trim());
+  const farewell = kept.findIndex((line, i) => i > first && onlyWithName(line, FAREWELL)
+    && !((kept[i - 1].trim() || i === lastText) && kept.slice(0, i).findLast(above => above.trim()).trim().endsWith(":"))
+    && !kept.slice(i + 1).some(asksMore));
+  if (farewell !== -1) { kept = kept.slice(0, farewell); changed = true; }
 
   // Tras el corte, solo el bloque citado del final es el hilo anterior; citas en medio ("cambia:\n> viejo\npor:\n> nuevo") son el pedido.
   const last = kept.findLastIndex(line => line.trim() && !line.startsWith(">"));
