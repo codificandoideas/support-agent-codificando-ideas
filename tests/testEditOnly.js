@@ -252,6 +252,21 @@ fail(texto, "index.html", "</p>", '</p><img src="assets/uploads/abc.png" alt="E"
 fail(texto, "index.html", "</p>", '</p><img src="https://evil.example/x.png" alt="E">');
 fail(texto, "index.html", '<img src="img/a.png" alt="A"></section>', '<img src="img/a.png" alt="A"><img src="img/a.png"></section>'); // repetida sin alt
 
+// Foto nueva en una <img> sin medidas: gemma agrega width/height. Agregarlas vale; quitar o mover las que había, no.
+const foto = '<img src="img/a.png" alt="A">', subida = 'src="assets/uploads/abc.png" alt="A';
+const sinMedidas = page(`<section>${foto}<p>x</p><img src="img/b.png" alt="B" width="90" height="60"></section>`);
+pass(sinMedidas, "index.html", foto, `<img ${subida} &quot;1&quot;" width="800" height="600">`, UPLOAD);
+pass(sinMedidas, "index.html", foto, `<img width="800" ${subida}">`, UPLOAD);
+for (const extra of ['width="0"', 'width="-5"', 'width="800" onload="alert(1)"', 'onclick="a width=1"', 'style="width:0"', 'width="800" width="700"']) {
+  fail(sinMedidas, "index.html", foto, `<img ${subida}" ${extra}>`, UPLOAD);
+}
+fail(sinMedidas, "index.html", ' width="90" height="60"', "");
+fail(sinMedidas, "index.html", `${foto}<p>x</p><img src="img/b.png" alt="B" width="90" height="60">`, '<img src="img/a.png" alt="A" width="90" height="60"><p>x</p><img src="img/b.png" alt="B">');
+// También en una tarjeta repetida, donde las posiciones no calzan.
+const conFotos = page('<ul><li><img src="img/a.png" alt="A"></li></ul>');
+pass(conFotos, "index.html", "</ul>", `<li><img ${subida}" width="800" height="600"></li></ul>`, UPLOAD);
+fail(conFotos, "index.html", "</ul>", `<li><img ${subida}" width="0"></li></ul>`, UPLOAD);
+
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');
 pass(pic, "index.html", 'src="img/foto.jpg"', 'src="assets/uploads/abc.png"', UPLOAD);

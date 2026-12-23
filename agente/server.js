@@ -759,6 +759,27 @@ function withoutAddedImages(content, original) {
     .map(line => line.replace(/^\0/, "")));
 }
 
+// Al cambiar una foto, gemma agrega width/height a una <img> que no los traía: esas medidas no se comparan. Las que ya había
+// siguen contando (quitarlas o moverlas a otra <img> se rechaza): el resultado aún debe ser igual al original.
+function withoutAddedSizes(content, original) {
+  const images = html => (html.match(HTML_TOKENS) || []).filter(tag => parseTag(tag)?.name === "img" && !parseTag(tag).close);
+  const old = images(original);
+  const lines = new Set(old.map(tag => editableRemoved(tag)));
+  // Con un bloque repetido las posiciones no calzan: se busca una <img> igual sin medidas.
+  const paired = images(content).length === old.length;
+  let next = 0;
+  return content.replace(HTML_TOKENS, tag => {
+    const parsed = parseTag(tag);
+    if (parsed?.name !== "img" || parsed.close) return tag;
+    const was = paired && parseTag(old[next++]);
+    const attrs = parsed.attrs.filter(([attr, value]) =>
+      !(["width", "height"].includes(attr) && /^[1-9]\d*$/.test(value) && (!was || attrOf(was, attr) == null)));
+    if (attrs.length === parsed.attrs.length) return tag;
+    const bare = `<img${attrs.map(([attr, value]) => ` ${attr}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`).join("")}>`;
+    return paired || (!lines.has(editableRemoved(tag)) && lines.has(editableRemoved(bare))) ? bare : tag;
+  });
+}
+
 // Hermanos consecutivos con las mismas etiquetas cuentan una vez: repetir o quitar una tarjeta o un <li> no es crear estructura.
 function collapseRepeats(lines) {
   const root = { line: "", children: [] };
@@ -1200,6 +1221,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
   for (const { file, content, edits } of changes) {
     const ext = path.extname(file).toLowerCase();
     const original = originalFiles[file];
+    const compared = ext === ".html" ? withoutAddedSizes(content, original) : content;
     // Un repetido que el original ya tenía en esa etiqueta no cuenta (el esqueleto lo compara completo).
     const repeated = ext === ".html" && tagsOf(content).find(tag => duplicateAttr(tag) &&
       !tagsOf(original).some(old => old.name === tag.name && duplicateAttr(old) === duplicateAttr(tag)));
@@ -1225,9 +1247,9 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
       issues.push(`${file}: una etiqueta <${repeated.name}> repite el atributo ${duplicateAttr(repeated)}; el navegador usa solo el primero. Cambia el valor del atributo que ya existe en vez de agregar otro.`);
     } else if (rawComments(content).some(tag => !rawComments(original).includes(tag))) {
       issues.push(`${file}: un comentario HTML nuevo o cambiado contiene un cierre como </noscript> o </iframe>; deja los comentarios como estaban.`);
-    } else if (htmlSkeleton(content) !== htmlSkeleton(original) && withoutAddedImages(content, original) !== htmlSkeleton(original)) {
+    } else if (htmlSkeleton(compared) !== htmlSkeleton(original) && withoutAddedImages(compared, original) !== htmlSkeleton(original)) {
       // La primera etiqueta distinta orienta la reparación (atributo cambiado, bloque que no es idéntico...).
-      const now = htmlSkeleton(content).split("\n");
+      const now = htmlSkeleton(compared).split("\n");
       const was = htmlSkeleton(original).split("\n");
       const at = now.findIndex((line, i) => line !== was[i]);
       issues.push(`${file}: se agregaron, quitaron o cambiaron etiquetas o atributos; solo se permite cambiar textos, imágenes, enlaces, colores, márgenes y tamaños, mapas/videos, title/placeholder/aria-label, metadatos de texto, agregar <img src alt> y repetir o quitar bloques iguales. Primera diferencia: ${(now[at] ?? "(falta) " + was[now.length]).slice(0, 160)}${editHints(file, edits, originalFiles)}`);
