@@ -35,6 +35,7 @@ process.env.AGENT_SITE_DIR = siteDir;
 process.env.AGENT_DIRECT_MODE = "1"; // sitio sin git: modo directo explícito
 process.env.AGENT_BACKUP_DIR = backupDir;
 process.env.AGENT_SCREENSHOT_DIR = screenshotDir;
+process.env.AGENT_PREVIEW_DIR = path.join(tempRoot, "previews"); // si no, escribe en el previews/estado.json real
 process.env.AGENT_PORT = "0";
 process.env.OLLAMA_URL = "http://127.0.0.1:1/mock";
 process.env.OLLAMA_MODEL = "test-model";

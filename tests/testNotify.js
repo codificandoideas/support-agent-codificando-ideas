@@ -88,7 +88,7 @@ const receiver = http.createServer((req, res) => {
 
 const server = require("../agente/server");
 const { postChange } = require("./changeResult");
-const { waitChange } = require("./changeResult");
+const { waitChange, previewIdOf } = require("./changeResult");
 const auth = { Authorization: `Bearer ${TOKEN}` };
 let base;
 
@@ -133,7 +133,7 @@ async function main() {
   await until(() => events("change.pending", pending).length, "change.pending");
   const [{ body: sent }] = events("change.pending", pending);
   assert.equal(sent.reviewUrl, `https://agente.ejemplo.com/review/${pending}`, "el link usa AGENT_PUBLIC_URL");
-  assert.equal(sent.previewUrl, `https://agente.ejemplo.com/preview/${pending}/`);
+  assert.equal(sent.previewUrl, `https://agente.ejemplo.com/preview/${previewIdOf(pending)}/`);
   assert.equal(sent.instruction, "Cambia el título a Uno");
   assert.equal(sent.explanation, "Cambio de prueba.");
   assert.ok(Date.parse(sent.expiresAt) > Date.now());
@@ -310,7 +310,7 @@ async function main() {
   assert.equal(JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"))["caduca-1"].status, "expired");
   console.log("✓ change.expired una sola vez al caducar.");
 
-  // AGENT_PENDING_TTL_MS=-5 se ignora (queda 1 h) con aviso en el log: el pendiente recién creado no caduca.
+  // AGENT_PENDING_TTL_MS=-5 se ignora (quedan 72 h) con aviso en el log: el pendiente recién creado no caduca.
   fs.writeFileSync(path.join(ttlPreviews, "estado.json"), JSON.stringify({
     "negativo-1": { status: "pending", instruction: "Cambia el título a Negativo", ref: "T-6b", updatedAt: new Date().toISOString() }
   }));
@@ -318,10 +318,25 @@ async function main() {
   const negativeLog = await new Promise((resolve, reject) => require("node:child_process").execFile(process.execPath, ["-e", child], {
     env: { ...process.env, AGENT_SITE_DIR: ttlSite, AGENT_PREVIEW_DIR: ttlPreviews, AGENT_BACKUP_DIR: path.join(ttlRoot, "backups"), AGENT_PENDING_TTL_MS: "-5" }
   }, (error, stdout, stderr) => error ? reject(error) : resolve(stderr)));
-  assert.match(negativeLog, /AGENT_PENDING_TTL_MS=-5 .*se usa 1 h/);
+  assert.match(negativeLog, /AGENT_PENDING_TTL_MS=-5 .*se usa 72 h/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"))["negativo-1"].status, "pending");
   assert.equal(events("change.expired", "negativo-1").length, 0);
-  console.log("✓ AGENT_PENDING_TTL_MS=-5 se ignora con aviso y queda 1 h.");
+  console.log("✓ AGENT_PENDING_TTL_MS=-5 se ignora con aviso y quedan 72 h.");
+
+  // Sin la variable, el plazo es de 72 h.
+  const hoursAgo = hours => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+  fs.writeFileSync(path.join(ttlPreviews, "estado.json"), JSON.stringify({
+    "horas-71": { status: "pending", instruction: "x", ref: "T-6c", updatedAt: hoursAgo(71) },
+    "horas-73": { status: "pending", instruction: "x", ref: "T-6d", updatedAt: hoursAgo(73) }
+  }));
+  for (const id of ["horas-71", "horas-73"]) fs.mkdirSync(path.join(ttlPreviews, id), { recursive: true });
+  await new Promise((resolve, reject) => require("node:child_process").execFile(process.execPath, ["-e", child], {
+    env: { ...process.env, AGENT_SITE_DIR: ttlSite, AGENT_PREVIEW_DIR: ttlPreviews, AGENT_BACKUP_DIR: path.join(ttlRoot, "backups"), AGENT_PENDING_TTL_MS: undefined }
+  }, error => error ? reject(error) : resolve()));
+  const defaultTtl = JSON.parse(fs.readFileSync(path.join(ttlPreviews, "estado.json"), "utf8"));
+  assert.equal(defaultTtl["horas-71"].status, "pending");
+  assert.equal(defaultTtl["horas-73"].status, "expired");
+  console.log("✓ Sin AGENT_PENDING_TTL_MS la vista previa caduca a las 72 h.");
 
   console.log("\n--- publish.ok y publicación interrumpida al arrancar ---");
   process.env.AGENT_PUBLISH_CMD = "true";
@@ -396,7 +411,7 @@ async function main() {
   assert.equal(renewed.rebased, true);
   assert.equal(renewed.ref, "T-10");
   assert.equal(renewed.reviewUrl, `https://agente.ejemplo.com/review/${toApprove}`);
-  assert.equal(renewed.previewUrl, `https://agente.ejemplo.com/preview/${toApprove}/`);
+  assert.equal(renewed.previewUrl, `https://agente.ejemplo.com/preview/${previewIdOf(toApprove)}/`);
   assert.ok(Date.parse(renewed.expiresAt) > Date.now());
   assert.equal(events("change.approve_failed", toApprove).length, 1, "SITE_REBASED no es approve_failed");
   assert.equal((await decide(toApprove, "approve")).status, 200);
@@ -600,6 +615,11 @@ async function main() {
       assert.match(details.message, /Necesitamos más detalles/);
       assert.match(details.example, /Bienvenidos a Casa Ana/);
       assert.equal(modelCalls, callsBefore, "el pedido vago no llama al modelo");
+      // Cambiar algo sin decir qué ni a qué: antes gemma inventaba el cambio.
+      const noTargetText = "Necesito cambiar una palabra"; // en variable: testTicket exige que los instruction: "..." no sean vagos
+      const noTarget = await post({ instruction: noTargetText });
+      await until(() => events("change.needs_details", noTarget.json.id).length, "change.needs_details sin qué ni a qué");
+      assert.equal(modelCalls, callsBefore, "\"Necesito cambiar una palabra\" no llama al modelo");
       const vagueEntry = await getChange(vague.json.id);
       assert.equal(vagueEntry.result.status, "needs_details");
       assert.equal(vagueEntry.result.example, details.example);
@@ -623,7 +643,7 @@ async function main() {
 
       // Un PDF falso más una imagen válida: la nota del PDF llega en el webhook change.pending.
       title = "Adjunto";
-      const validPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16, 7)]).toString("base64");
+      const validPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]).toString("base64");
       const withPdf = await post({ instruction: "Cambia el título a Adjunto", images: [{ name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n%falso\n").toString("base64") }, { name: "logo.png", base64: validPng }] });
       assert.equal(withPdf.status, 202, JSON.stringify(withPdf.json));
       await until(() => events("change.pending", withPdf.json.id).length, "change.pending con PDF saltado");

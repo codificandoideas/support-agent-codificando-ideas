@@ -19,7 +19,7 @@ const html = (heading, logo = "img/logo.png") => `<!DOCTYPE html>
 <body><main><h1>${heading}</h1><img src="${logo}" alt="Logo"></main></body>
 </html>`;
 const css = color => `h1 { color: ${color}; }`;
-const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16, 7)]);
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
 
 fs.mkdirSync(path.join(siteDir, "css"), { recursive: true });
 fs.mkdirSync(path.join(siteDir, "img"));
@@ -41,12 +41,15 @@ process.env.OLLAMA_MODEL = "test-model";
 
 // Qué archivo cambia el modelo simulado: "titulo:X" → h1 de index.html; "color:X" → css/styles.css.
 let next = {};
+const sentImages = [];
 const originalFetch = global.fetch;
 const reply = data => ({ ok: true, status: 200, json: async () => ({ message: { content: JSON.stringify(data) } }), text: async () => "" });
 
 global.fetch = async (url, options) => {
   if (!String(url).includes("/mock")) return originalFetch(url, options);
-  const [{ content: prompt }, { content: user }] = JSON.parse(options.body).messages;
+  const [{ content: prompt }, { content: user, images }] = JSON.parse(options.body).messages;
+  sentImages.push([prompt.slice(0, 40), images, user]);
+  if (next.noVision && images) return { ok: false, status: 500, text: async () => "this model is missing data required for image input" };
   const upload = /assets\/uploads\/[a-f0-9]+\.png/.exec(user)?.[0];
   const changes = next.color
     ? [{ file: "css/styles.css", content: css(next.color) }]
@@ -89,6 +92,11 @@ async function main() {
 
   console.log("\n--- Imagen subida que el .gitignore del sitio ignora ---");
   const withImage = await request({ title: "Con imagen" }, { images: [{ name: "logo.png", base64: png.toString("base64") }] });
+  // B4: el plan lleva la imagen (base64 sin data:) para que el modelo vea qué muestra; revisión y verificación no.
+  const planCall = sentImages.find(([prompt]) => prompt.includes("agente de mantenimiento web"));
+  assert.deepEqual(planCall[1], [png.toString("base64")], "el plan envía la imagen al modelo");
+  assert.match(planCall[2], /\("logo\.png"\) \(es la imagen adjunta número 1[^)]*\).*: assets\/uploads\/[a-f0-9]+\.png/, "nombre, número y ruta de la imagen");
+  assert.ok(sentImages.filter(([prompt]) => !/agente de mantenimiento|Corrige una propuesta/.test(prompt)).every(([, images]) => images === undefined));
   let decision = await decide(withImage);
   assert.equal(decision.status, 200, JSON.stringify(decision.json));
   const uploaded = /assets\/uploads\/[a-f0-9]+\.png/.exec(mainFile("index.html"))?.[0];
@@ -200,6 +208,7 @@ async function main() {
   decision = await decide(unsaved);
   assert.equal(decision.status, 500, JSON.stringify(decision.json));
   assert.equal(branches(), `cambio/${unsaved}`, "la rama sobrevive si no se pudo guardar el estado");
+  assert.equal(mainFile("css/styles.css"), css("purple"), "main vuelve atrás: el cambio sigue pendiente");
   fs.rmSync(tmp, { recursive: true });
   decision = await decide(unsaved);
   assert.equal(decision.status, 200, JSON.stringify(decision.json));
@@ -207,6 +216,17 @@ async function main() {
   assert.equal(branches(), "");
   assert.equal(mainFile("css/styles.css"), css("teal"));
   console.log("✓ Si no se puede guardar el estado, la rama sigue y reaprobar termina bien.");
+
+  const regretted = await request({ color: "black" });
+  const beforeRegret = git("rev-parse", "HEAD");
+  fs.mkdirSync(tmp);
+  assert.equal((await decide(regretted)).status, 500);
+  fs.rmSync(tmp, { recursive: true });
+  assert.equal((await decide(regretted, "reject")).status, 200);
+  assert.equal(git("rev-parse", "HEAD"), beforeRegret);
+  assert.equal(mainFile("css/styles.css"), css("teal"), "lo rechazado no queda en el sitio");
+  assert.equal(git("status", "--porcelain"), "");
+  console.log("✓ Si aprobar no se pudo guardar y luego se rechaza, el cambio no queda en main.");
 
   console.log("\n--- Adjuntos que no son imagen e imágenes sin usar ---");
   const pdf = { name: "factura.pdf", base64: Buffer.from("%PDF-1.4\n%falso\n").toString("base64") };
@@ -233,6 +253,47 @@ async function main() {
   assert.deepEqual(fs.readdirSync(path.join(previewDir, unusedImage, "assets", "uploads")), [path.basename(uploaded)]);
   assert.equal((await decide(unusedImage, "reject")).status, 200);
   console.log("✓ Una imagen subida que el plan no usa no queda en la rama de la vista previa.");
+
+  console.log("\n--- Modelo sin visión ---");
+  sentImages.length = 0;
+  const textOnly = await request({ title: "Sin vision", noVision: true }, { images: [{ name: "logo.png", base64: png.toString("base64") }] });
+  assert.ok(sentImages.some(([prompt, images]) => prompt.includes("agente de mantenimiento web") && images === undefined), "repite el plan sin imágenes");
+  assert.equal((await decide(textOnly)).status, 200, "el cambio queda pendiente y se aprueba");
+  console.log("✓ Si Ollama rechaza las imágenes, el plan se repite solo con texto.");
+
+  console.log("\n--- git merge que falla a la mitad (disco lleno) ---");
+  // Un git envuelto que, solo en el merge, no puede escribir archivos de más de 100 KB.
+  const bin = path.join(tempRoot, "bin");
+  fs.mkdirSync(bin);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" merge --ff-only "*) trap '' XFSZ; ulimit -f 200;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const originalPath = process.env.PATH;
+  const headBefore = git("rev-parse", "HEAD");
+  const bigPng = Buffer.concat([png, require("node:crypto").randomBytes(1024 * 1024)]);
+  const half = await request({ title: "Foto grande" }, { images: [{ name: "logo.png", base64: bigPng.toString("base64") }] });
+  fs.mkdirSync(path.join(siteDir, "cache", "tmp"), { recursive: true }); // git status no muestra carpetas vacías
+  process.env.PATH = `${bin}:${originalPath}`;
+  try { decision = await decide(half); } finally { process.env.PATH = originalPath; }
+  assert.equal(decision.status, 500, JSON.stringify(decision.json));
+  assert.match(decision.json.error, /unable to write file/, "llega el error original de git");
+  assert.equal(git("status", "--porcelain"), "", "el sitio queda limpio");
+  assert.equal(git("rev-parse", "HEAD"), headBefore);
+  assert.ok(fs.existsSync(path.join(siteDir, "cache", "tmp")), "lo que no es del cambio no se borra");
+  decision = await decide(half);
+  assert.equal(decision.status, 200, JSON.stringify(decision.json));
+  assert.match(mainFile("index.html"), /<h1>Foto grande<\/h1>/);
+  assert.equal(git("status", "--porcelain"), "");
+  console.log("✓ Un merge a medias da 500, el sitio vuelve a como estaba y la segunda aprobación entra.");
+
+  const rebased = await request({ color: "orange" });
+  assert.equal((await decide(await request({ title: "Antes" }))).status, 200);
+  const devFile = path.join(siteDir, "dev.txt");
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" rebase "*) echo dev > "${devFile}";; esac\nexec "${realGit}" "$@"\n`);
+  process.env.PATH = `${bin}:${originalPath}`;
+  try { decision = await decide(rebased); } finally { process.env.PATH = originalPath; }
+  assert.equal(decision.status, 409, JSON.stringify(decision.json));
+  assert.equal(fs.readFileSync(devFile, "utf8"), "dev\n", "un 409 no borra lo que otra persona guardó mientras tanto");
+  console.log("✓ Un 409 por rebase no toca el trabajo ajeno en el sitio.");
 }
 
 main()

@@ -101,12 +101,53 @@ printf 'wp-config.php\n.env\n*.sql\n' >> .gitignore
 git init -b main && git add -A && git commit -m "Sitio inicial"
 cp ~/agente-local-prueba/deploy/agente.env.ejemplo ~/clientes/CLIENTE/agente.env
 chmod 600 ~/clientes/CLIENTE/agente.env
-openssl rand -hex 24   # pegar como AGENT_TOKEN=... en agente.env
+openssl rand -hex 24   # AGENT_TOKEN=... en agente.env, solo si NO va con el portal de tickets (ver abajo)
 ```
+
+`sitio` es siempre un clon o una copia: nunca la carpeta del hosting ni el clon de trabajo de un dev. El agente no
+arranca si `AGENT_SITE_DIR` no es la raíz de su propio repo git (sin `AGENT_DIRECT_MODE=1`, que con `AGENT_NOTIFY_URL`
+tampoco arranca).
 
 En `agente.env`: rutas con `/home/agente/clientes/CLIENTE/...`, `AGENT_PORT=PUERTO` (uno distinto por cliente),
 `AGENT_TOKEN=<lo generado>`, `AGENT_PUBLIC_URL=https://agente-CLIENTE.DOMINIO` (solo el origen: con ruta el agente no
-arranca) y `AGENT_PENDING_TTL_MS=259200000` si hay tickets. Con 2 clientes en CPU, `OLLAMA_TIMEOUT_MS=600000` en ambos.
+arranca) y `AGENT_PENDING_TTL_MS=259200000` si hay tickets.
+Con el portal de tickets, token y secreto son los de esa empresa y salen de su fila en `agentes_claves`
+(`insert ... returning token, secreto`, ver `puente/README.md` del portal): `AGENT_TOKEN=<token>`,
+`AGENT_NOTIFY_SECRET=<secreto>` y `AGENT_NOTIFY_URL=http://127.0.0.1:8787/avisos/<empresa_id>` (uuid en minúsculas).
+Nunca el mismo token o secreto para dos clientes: con uno filtrado se podría pedir o aprobar cambios en el sitio de otro. Con 2 clientes en CPU, `OLLAMA_TIMEOUT_MS=600000` en ambos.
+
+Repo del cliente (la versión oficial del sitio: los devs suben ahí y nunca editan el hosting a mano). Con el remote
+`origin`, antes de cada cambio el agente hace `git fetch origin main` (tope 5 s; sin red sigue con lo local) y baja lo
+nuevo solo por fast-forward. Si el sitio del agente y `origin/main` divergieron, rechaza los cambios nuevos con
+`409 site_conflict`, lo anota en `historial.jsonl` y lo marca en `/api/health` (`checks.site.conflicto`); no toca
+ninguno de los dos. Sin `origin`, todo sigue como antes.
+
+```sh
+ssh-keygen -t ed25519 -N '' -C agente-CLIENTE -f ~/.ssh/repo-CLIENTE   # .pub como deploy key de SOLO LECTURA en el repo
+# En ~/.ssh/config: Host repo-CLIENTE / HostName github.com / User git / IdentityFile ~/.ssh/repo-CLIENTE / IdentitiesOnly yes
+# Cliente nuevo: en vez de copiar + git init, clonar (deja origin puesto). La carpeta sitio debe estar vacía.
+git clone repo-CLIENTE:EMPRESA/SITIO.git ~/clientes/CLIENTE/sitio
+# O bien, sitio que ya salió de ese repo (misma historia): solo agregar el remote.
+git -C ~/clientes/CLIENTE/sitio remote add origin repo-CLIENTE:EMPRESA/SITIO.git
+git -C ~/clientes/CLIENTE/sitio fetch origin main && git -C ~/clientes/CLIENTE/sitio merge --ff-only origin/main
+```
+
+Un sitio hecho con `git init` tiene otra historia que el repo: el agente lo vería como divergido (`site_conflict`)
+desde el primer pedido.
+
+El agente **no sube** al repo del cliente: no pongas `git push origin main` en `AGENT_PUBLISH_CMD` hasta que Victor
+lo habilite para ese cliente (es escribir en un repo ajeno y la deploy key de arriba es de solo lectura). Mientras
+tanto, los cambios aprobados por el agente quedan solo en el sitio y en el hosting, así que **todo** push de un dev
+posterior a una aprobación deja `site_conflict` y el agente rechaza los pedidos hasta que el operador lo resuelva.
+Resolverlo (sin rebase: los commits del agente están anotados en el historial), desde un clon del repo del cliente
+en la máquina del operador, con su propia clave de escritura:
+
+```sh
+git pull --no-rebase ssh://SERVIDOR/home/agente/clientes/CLIENTE/sitio main   # une lo del agente con lo de los devs
+git push origin main   # el próximo pedido baja ese merge por fast-forward y el conflicto se va solo
+```
+
+Si eso pasa seguido con un cliente, es la señal para que Victor habilite el push de ese cliente.
 
 Cómo sé que quedó bien: `git -C ~/clientes/CLIENTE/sitio status --short` vacío, `git ls-files | grep -E 'wp-config|\.env|\.sql$'`
 vacío, y `ls -l ~/clientes/CLIENTE/agente.env` da `-rw-------`.
@@ -116,6 +157,11 @@ vacío, y `ls -l ~/clientes/CLIENTE/agente.env` da `-rw-------`.
 Decide el tipo de hosting y usa el ejemplo de `AGENT_PUBLISH_CMD` que toca en `agente.env` (rsync con alias
 `hosting-CLIENTE` en `~/.ssh/config`, FTPS con lftp, o git push). Las credenciales van en `~/.ssh` o `~/.netrc` de
 `agente` (chmod 600), nunca en el repo.
+
+Con repo del cliente (`origin`) y push apagado, la aprobación no vuelve a mirar `origin` y puede llegar horas después
+de la vista previa: si mientras tanto los devs subieron algo, publicar pisaría su trabajo. Antepone este freno al
+comando (corre en el sitio; sin red usa el último `origin/main` conocido) y no despliegues por otro lado:
+`timeout 5 git fetch -q origin main; git merge-base --is-ancestor origin/main HEAD || { echo 'origin/main avanzó: resolver como site_conflict' >&2; exit 1; }; <el comando de publicación>`.
 
 ```sh
 cd ~/clientes/CLIENTE/sitio
@@ -217,7 +263,8 @@ En un monitor fuera del servidor (Uptime Kuma, Better Stack...), por cliente:
   la última publicación falló y `checks.publish.lastError` dice por qué). Un hosting caído no da 503: sin esta alerta
   no te enteras.
 - `AGENT_NOTIFY_URL` hacia un receptor tuyo (n8n, correo, Telegram) para `change.failed`, `publish.failed` y
-  `change.approve_failed` (ver deploy/api-tickets.md).
+  `change.approve_failed` (ver deploy/api-tickets.md). Exige `AGENT_PUBLIC_URL` y `AGENT_NOTIFY_SECRET` (16+
+  caracteres): sin ellas el agente no arranca.
 
 Cómo sé que quedó bien: parar Ollama (`sudo systemctl stop ollama`) dispara la alerta en ≤ 2 min; vuelve a arrancarlo.
 
@@ -237,7 +284,8 @@ sudo fail2ban-client status agente      # la IP aparece en "Banned IP list"; lue
 
 - Publicación lenta: pon `AGENT_PUBLISH_CMD=sleep 120` en `agente.env`, reinicia, pide un cambio y apruébalo desde el
   enlace: debe dar 200 (no 504) a los ~2 min. Deja después el comando real y reinicia.
-- `/preview/`: `curl -s -D - -o /dev/null $U/preview/<id>/index.html` (GET, no `-I`) de un cambio pendiente trae
+- `/preview/`: `curl -s -D - -o /dev/null $U/preview/<previewId>/index.html` (GET, no `-I`; el `previewId` sale de
+  `GET /api/change/<id>`, no es el de `/review/`) de un cambio pendiente trae
   `content-security-policy: sandbox allow-scripts allow-forms allow-popups` (nginx no la pisa).
 - Un cambio real de punta a punta: pedido → enlace de revisión → aprobar → el sitio del hosting cambia.
 - Pide un cambio sobre la página más grande y mide `result.seconds` (o `last24h.avgSeconds` en /api/health). Si una
@@ -255,6 +303,43 @@ sudo systemctl --user -M agente@ is-active agente@CLIENTE
 ```
 
 Cómo sé que quedó bien: todo da `active` sin entrar como `agente`, y /api/health da 200 desde el monitor.
+
+## Deshacer un cambio aprobado
+
+No hay endpoint para deshacer. Solo el operador, a mano, como usuario `agente` y sin un cambio en curso.
+
+```sh
+S=~/clientes/CLIENTE/sitio
+# El id es el del enlace /review/<id>. zgrep también lee los meses ya rotados (.gz).
+zgrep -h '"status":"approved"' ~/clientes/CLIENTE/previews/historial.jsonl* | grep '"id":"ID"'   # copiar "commit"
+git -C $S status --short        # debe salir vacío
+git -C $S show COMMIT           # comprobar que es ese cambio
+# Solo si el sitio tiene origin: bajar antes lo de los devs.
+git -C $S fetch origin main && git -C $S merge --ff-only origin/main
+git -C $S -c user.name=Agente -c user.email=agente@localhost revert --no-edit COMMIT
+# Subirlo al hosting (publica el main actual).
+T=$(sed -n 's/^AGENT_TOKEN=//p' ~/clientes/CLIENTE/agente.env)
+curl -s -X POST -H "Authorization: Bearer $T" http://127.0.0.1:PUERTO/api/publish
+```
+
+- Los `-c user.*` son necesarios: sin identidad git el revert falla, deja el sitio con cambios sin commit y el agente
+  responde 409 a todo.
+- Si `merge --ff-only` falla porque divergieron, resuélvelo primero como `site_conflict` (paso 7).
+- Con `origin` y sin push habilitado, el revert queda solo en el sitio y en el hosting, como una aprobación: el próximo
+  push de un dev dará `site_conflict` (paso 7).
+- Si el revert da conflicto (un cambio posterior tocó lo mismo): `git -C $S revert --abort` y pide la corrección como un
+  cambio nuevo. Para deshacer varios, del más nuevo al más viejo.
+- Nunca `git reset` ni rebase en el sitio: el historial apunta a esos commits.
+- Respuestas de /api/publish: 200 publicado; 502 falló el comando de publicación (el motivo viene en `error` y
+  `output`); 409 hay un cambio en curso o el sitio tiene cambios sin commit; 400 no hay `AGENT_PUBLISH_CMD` (piloto:
+  basta el revert, no hay nada que subir); 401 token malo.
+- El portal no se entera: el cambio sigue como aprobado y el ticket como "Aceptado". Avisa al cliente a mano; si quiere
+  otra cosa, abre un ticket nuevo.
+- Una vista previa pendiente puede pedir al cliente revisarla otra vez, o pedir el cambio de nuevo si toca los mismos
+  archivos.
+
+Cómo sé que quedó bien: `git -C $S log --oneline -1` muestra `Revert "Cambio ..."`, `git -C $S status --short` sale
+vacío, /api/publish respondió `"published": true` (salvo piloto) y la página del hosting muestra lo anterior.
 
 ## Cuándo pasar a GPU
 

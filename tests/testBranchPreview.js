@@ -72,8 +72,8 @@ global.fetch = async (url, options) => {
   throw new Error("Prompt no reconocido: " + prompt.slice(0, 80));
 };
 
-const { server, cleanOrphanPreviews } = require("../agente/server");
-const { waitChange } = require("./changeResult");
+const { server, cleanOrphanPreviews, updatePreviewLinks } = require("../agente/server");
+const { waitChange, previewIdOf } = require("./changeResult");
 let base;
 
 async function call(method, urlPath, body, headers = {}) {
@@ -132,7 +132,7 @@ async function main() {
   assert.equal(first.json.status, "pending_approval");
   const id = first.json.id;
   assert.equal(first.json.branch, `cambio/${id}`);
-  assert.equal(first.json.previewUrl, `${base}/preview/${id}/`);
+  assert.equal(first.json.previewUrl, `${base}/preview/${previewIdOf(id)}/`);
   assert.equal(mainHTML(), html("Original"), "main no debe cambiar sin aprobación");
   assert.match(git("log", "-1", "--format=%s", `cambio/${id}`), /^Cambio /);
   console.log("✓ El cambio quedó en su rama con commit y main sigue intacto.");
@@ -149,30 +149,106 @@ async function main() {
   console.log("✓ Si la verificación falla se borran worktree y rama.");
 
   console.log("\n--- TAREA 3: vista previa ---");
-  const page = await call("GET", `/preview/${id}/`);
+  const page = await call("GET", `/preview/${previewIdOf(id)}/`);
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
   assert.match(page.text, /Primero/);
-  const css = await call("GET", `/preview/${id}/css/styles.css?v=1`);
+  const css = await call("GET", `/preview/${previewIdOf(id)}/css/styles.css?v=1`);
   assert.equal(css.status, 200);
   assert.match(css.type, /text\/css/);
-  assert.equal((await call("GET", `/preview/${id}`)).status, 301);
+  assert.equal((await call("GET", `/preview/${previewIdOf(id)}`)).status, 301);
   // Antes/después: /original/<id>/ sirve el sitio publicado (sin el cambio) con el mismo sandbox.
-  const original = await call("GET", `/original/${id}/`);
+  const original = await call("GET", `/original/${previewIdOf(id)}/`);
   assert.equal(original.status, 200);
   assert.match(original.text, /Original/);
   assert.doesNotMatch(original.text, /Primero/);
   assert.match(original.csp, /sandbox/);
   assert.equal(original.referrer, "no-referrer");
-  assert.equal((await call("GET", `/preview/${id}/`)).referrer, "no-referrer", "los enlaces del sitio no se llevan el id secreto");
-  assert.equal((await call("GET", `/original/${id}/.git/config`)).status, 404);
+  assert.equal((await call("GET", `/preview/${previewIdOf(id)}/`)).referrer, "no-referrer", "los enlaces del sitio no se llevan el id secreto");
+  assert.equal((await call("GET", `/original/${previewIdOf(id)}/.git/config`)).status, 404);
   // Archivos sin versionar del sitio vivo (notas, backups) no se sirven; lo versionado y sus carpetas sí.
   fs.writeFileSync(path.join(siteDir, "notas.txt"), "privado");
-  assert.equal((await call("GET", `/original/${id}/notas.txt`)).status, 404);
-  assert.equal((await call("GET", `/original/${id}/`)).status, 200);
-  assert.equal((await call("GET", `/original/${id}/css`)).status, 301);
+  assert.equal((await call("GET", `/original/${previewIdOf(id)}/notas.txt`)).status, 404);
+  assert.equal((await call("GET", `/original/${previewIdOf(id)}/`)).status, 200);
+  assert.equal((await call("GET", `/original/${previewIdOf(id)}/css`)).status, 301);
   fs.unlinkSync(path.join(siteDir, "notas.txt"));
   assert.equal((await call("GET", "/original/no-existe/")).status, 404);
+
+  // A1: aunque estén en el sitio (y versionados), código fuente e internos no se sirven; lo estático sí.
+  const internals = ["config.php", "dump.sql", ".env", "index.html.bak", "package.json", "composer.json"];
+  const statics = ["extra.css", "foto.png", "productos.json"];
+  for (const name of [...internals, ...statics]) {
+    fs.writeFileSync(path.join(previewDir, id, name), "x");
+    fs.writeFileSync(path.join(siteDir, name), "x");
+  }
+  git("add", "-f", "--", ...internals, ...statics);
+  for (const kind of ["preview", "original"]) {
+    for (const name of internals) assert.equal((await call("GET", `/${kind}/${previewIdOf(id)}/${name}`)).status, 404, `${kind} ${name}`);
+    for (const name of statics) assert.equal((await call("GET", `/${kind}/${previewIdOf(id)}/${name}`)).status, 200, `${kind} ${name}`);
+  }
+  assert.match((await call("GET", `/preview/${previewIdOf(id)}/foto.png`)).type, /image\/png/);
+  git("rm", "-q", "--cached", "--", ...internals, ...statics);
+  for (const name of [...internals, ...statics]) {
+    fs.unlinkSync(path.join(previewDir, id, name));
+    fs.unlinkSync(path.join(siteDir, name));
+  }
+  console.log("✓ La vista previa y el original no sirven .php, .sql, .env ni backups; sí .css e imágenes.");
+
+  // S3: el id de la vista previa solo sirve para ver; el que aprueba no abre la vista previa ni sale en su dirección.
+  const viewId = (await call("GET", `/api/change/${id}`)).json.previewId;
+  assert.equal(viewId, previewIdOf(id));
+  assert.equal((await call("GET", `/api/change/${viewId}`)).status, 404);
+  for (const action of ["approve", "reject"]) assert.equal((await call("POST", `/api/change/${viewId}/${action}`)).status, 404, action);
+  assert.equal((await call("GET", `/review/${viewId}`)).status, 404);
+  assert.equal((await call("GET", `/review/${id}`)).status, 200);
+  for (const kind of ["preview", "original"]) assert.equal((await call("GET", `/${kind}/${id}/`)).status, 404, `${kind} con el id que aprueba`);
+
+  // Lo que ve un script de terceros del sitio, en la página de revisión real y en las dos versiones.
+  const browser = await require("playwright").chromium.launch({ headless: true });
+  try {
+    const tab = await browser.newPage();
+    await tab.goto(`${base}/review/${id}`);
+    for (const kind of ["preview", "original"]) {
+      await tab.click(`[data-modo=${kind}]`);
+      let frame;
+      while (!(frame = tab.frames().find(item => item.url().includes(`/${kind}/`)))) await tab.waitForTimeout(50);
+      await frame.waitForLoadState();
+      const seen = await frame.evaluate(() => {
+        const read = get => { try { return String(get()); } catch (error) { return error.name; } };
+        return {
+          parent: read(() => window.parent.location.href), top: read(() => window.top.location.href),
+          parentDocument: read(() => window.parent.document.URL), frameElement: read(() => window.frameElement),
+          storage: read(() => localStorage.length), opener: read(() => window.opener), cookie: read(() => document.cookie), referrer: document.referrer,
+          rest: [location.href, document.baseURI, window.name, ...location.ancestorOrigins,
+            ...performance.getEntries().map(entry => entry.name), document.documentElement.outerHTML].join("\n")
+        };
+      });
+      assert.ok(seen.rest.includes(viewId), "la prueba lee la página de verdad");
+      assert.ok(!JSON.stringify(seen).includes(id), `el sitio en /${kind}/ no puede leer el id que aprueba: ${JSON.stringify(seen)}`);
+      for (const key of ["parent", "top", "parentDocument", "storage"]) assert.equal(seen[key], "SecurityError", key);
+      assert.equal(seen.referrer, "");
+      // Preguntar por postMessage no obtiene respuesta de la página de revisión.
+      const answers = await frame.evaluate(() => new Promise(resolve => {
+        const got = [];
+        addEventListener("message", event => got.push(event.data));
+        window.parent.postMessage("id", "*");
+        setTimeout(() => resolve(got), 300);
+      }));
+      assert.deepEqual(answers, []);
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log("✓ S3: el sitio en la vista previa no puede leer el id que aprueba, y con el suyo no se decide nada.");
+
+  // Al actualizar: un pendiente guardado con el enlace viejo lo cambia por el nuevo sin alargar el plazo.
+  const savedState = path.join(previewDir, "estado.json");
+  const beforeUpdate = fs.readFileSync(savedState, "utf8");
+  fs.writeFileSync(savedState, beforeUpdate.replaceAll(viewId, id));
+  updatePreviewLinks();
+  assert.deepEqual(JSON.parse(fs.readFileSync(savedState, "utf8")), JSON.parse(beforeUpdate));
+  assert.ok(beforeUpdate.includes(`${base}/preview/${viewId}/`));
+  console.log("✓ S3: los enlaces de los cambios ya pendientes se actualizan al arrancar; el viejo da 404.");
 
   assert.match(page.csp, /^sandbox /, "la vista previa debe ir en sandbox");
   for (const origin of ["null", "http://evil.example"]) {
@@ -183,11 +259,11 @@ async function main() {
 
   fs.symlinkSync("/etc/hostname", path.join(previewDir, id, "fuga.html"));
   for (const bad of [
-    `/preview/${id}/%2e%2e/%2e%2e/etc/passwd`,
-    `/preview/${id}/..%2f..%2fetc%2fpasswd`,
-    `/preview/${id}/.git`,
-    `/preview/${id}/fuga.html`,
-    `/preview/${id}/no-existe.html`,
+    `/preview/${previewIdOf(id)}/%2e%2e/%2e%2e/etc/passwd`,
+    `/preview/${previewIdOf(id)}/..%2f..%2fetc%2fpasswd`,
+    `/preview/${previewIdOf(id)}/.git`,
+    `/preview/${previewIdOf(id)}/fuga.html`,
+    `/preview/${previewIdOf(id)}/no-existe.html`,
     "/preview/no-existe/",
     "/preview/../estado.json"
   ]) {
@@ -202,9 +278,9 @@ async function main() {
   assert.equal(mainHTML(), html("Primero"), "main debe recibir el cambio aprobado");
   assert.equal(branches(), "");
   assert.equal(fs.existsSync(path.join(previewDir, id)), false);
-  assert.equal((await call("GET", `/preview/${id}/`)).status, 404);
+  assert.equal((await call("GET", `/preview/${previewIdOf(id)}/`)).status, 404);
   assert.equal((await call("POST", `/api/change/${id}/approve`)).status, 409);
-  assert.equal((await call("GET", `/original/${id}/`)).status, 404, "el original solo se ve mientras está pendiente");
+  assert.equal((await call("GET", `/original/${previewIdOf(id)}/`)).status, 404, "el original solo se ve mientras está pendiente");
   const history = fs.readFileSync(path.join(previewDir, "historial.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(history.at(-1).id, id);
   assert.equal(history.at(-1).status, "approved");
@@ -248,9 +324,9 @@ async function main() {
   const imageId = withImage.json.id;
   assert.equal(withImage.json.reviewUrl, `${base}/review/${imageId}`);
 
-  const uploaded = /assets\/uploads\/[a-f0-9]+\.png/.exec((await call("GET", `/preview/${imageId}/`)).text)?.[0];
+  const uploaded = /assets\/uploads\/[a-f0-9]+\.png/.exec((await call("GET", `/preview/${previewIdOf(imageId)}/`)).text)?.[0];
   assert.ok(uploaded, "la vista previa debe usar la imagen subida");
-  const servedImage = await call("GET", `/preview/${imageId}/${uploaded}`);
+  const servedImage = await call("GET", `/preview/${previewIdOf(imageId)}/${uploaded}`);
   assert.equal(servedImage.status, 200);
   assert.equal(servedImage.type, "image/png");
   assert.equal(fs.existsSync(path.join(siteDir, uploaded)), false, "la imagen no llega a main sin aprobar");
@@ -268,7 +344,7 @@ async function main() {
   assert.equal(info.json.explanation, "Cambio de prueba.", "el cliente ve lo que hizo el agente");
   assert.match(info.json.diff, /^\+.*Con imagen/m, "la página de revisión debe mostrar el código que cambia");
   assert.deepEqual(info.json.modifiedFiles, ["index.html"], "la revisión debe saber qué páginas cambiaron");
-  assert.equal((await call("GET", `/preview/${imageId}/css`)).status, 301, "una subcarpeta sin barra redirige a carpeta/");
+  assert.equal((await call("GET", `/preview/${previewIdOf(imageId)}/css`)).status, 301, "una subcarpeta sin barra redirige a carpeta/");
   assert.equal((await call("GET", "/api/change/no-existe")).status, 404);
   console.log("✓ Página de aprobación y estado del cambio disponibles.");
 
@@ -324,7 +400,7 @@ async function main() {
 
   const pending = await requestChange("Pendiente");
   assert.equal(pending.status, 200, pending.text);
-  const nosniff = await originalFetch(`${base}/preview/${pending.json.id}/`);
+  const nosniff = await originalFetch(`${base}/preview/${previewIdOf(pending.json.id)}/`);
   assert.equal(nosniff.headers.get("x-content-type-options"), "nosniff");
   console.log("✓ La vista previa envía nosniff.");
 
@@ -334,7 +410,7 @@ async function main() {
   assert.deepEqual(cleanOrphanPreviews().sort(), ["carpeta-suelta", "huerfano-1", "solo-rama"]);
   assert.equal(branches(), `cambio/${pending.json.id}`, "el cambio pendiente debe sobrevivir");
   assert.deepEqual(fs.readdirSync(previewDir).sort(), [pending.json.id, "estado.json", "historial.jsonl"].sort());
-  assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 200);
+  assert.equal((await call("GET", `/preview/${previewIdOf(pending.json.id)}/`)).status, 200);
   console.log("✓ Al arrancar se borran ramas y carpetas huérfanas, no las pendientes.");
 
   assert.equal(fs.existsSync(path.join(previewDir, "estado.json.tmp")), false);
@@ -352,7 +428,7 @@ async function main() {
   fs.writeFileSync(stateFile, JSON.stringify(state));
   // Vencido pero aún sin limpiar: ya no se ve ni se decide.
   assert.equal((await call("GET", `/api/change/${pending.json.id}`)).json.status, "expired");
-  assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 404);
+  assert.equal((await call("GET", `/preview/${previewIdOf(pending.json.id)}/`)).status, 404);
   const expiredApprove = await call("POST", `/api/change/${pending.json.id}/approve`);
   assert.equal(expiredApprove.status, 409);
   assert.equal(expiredApprove.json.error, "El cambio caducó; pídelo de nuevo");
@@ -361,15 +437,15 @@ async function main() {
   assert.equal(branches(), "");
   assert.equal(readState()[pending.json.id].status, "expired");
   assert.equal(readState()[id], undefined);
-  assert.equal((await call("GET", `/preview/${pending.json.id}/`)).status, 404);
+  assert.equal((await call("GET", `/preview/${previewIdOf(pending.json.id)}/`)).status, 404);
   assert.match((await call("POST", `/api/change/${pending.json.id}/approve`)).json.error, /caducar/);
-  console.log("✓ Los pendientes caducan a la hora y el historial se recorta a 30 días.");
+  console.log("✓ Los pendientes caducan a las 72 h y el historial se recorta a 30 días.");
 
   // estado.json dañado: error claro, sin borrar nada y sin tumbar el servidor.
   fs.writeFileSync(stateFile, "{dañado");
   assert.throws(() => cleanOrphanPreviews(), /está dañado/);
   assert.equal((await call("GET", `/api/change/${imageId}`)).status, 500);
-  assert.equal((await call("GET", `/preview/${imageId}/`)).status, 500);
+  assert.equal((await call("GET", `/preview/${previewIdOf(imageId)}/`)).status, 500);
   const damaged = await call("GET", "/api/health");
   assert.equal(damaged.status, 503, "con estado.json dañado ningún cambio puede guardarse");
   assert.match(damaged.text, /estado.json está dañado/);

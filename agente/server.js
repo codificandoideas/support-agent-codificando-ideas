@@ -2,7 +2,8 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync, execFile, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
 const { domainToUnicode } = require("node:url");
 
 const { inspectSite } = require("./browser");
@@ -17,6 +18,7 @@ const {
   pageName,
   clientRequest,
   chatOllama,
+  change,
   TIMEOUT_MINUTES,
   NUM_PREDICT,
   IMAGE_HINT,
@@ -85,7 +87,12 @@ const MAX_TOTAL_CHARS = 2000000;
 // Lo que cabe en el prompt del modelo (~3 caracteres por token, por debajo de OLLAMA_NUM_CTX menos la respuesta).
 const MAX_PROMPT_CHARS = 60000;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+// Un PNG liviano puede medir miles de píxeles por lado: Chromium usa ~4 bytes por píxel (o más) al inspeccionar la página.
+const MAX_IMAGE_SIDE = 10000;
+const MAX_IMAGE_PIXELS = 40000000;
 const MAX_IMAGES = 6;
+// Formatos que Ollama decodifica para la visión del modelo (gemma4); GIF, AVIF, ICO y SVG solo llegan como ruta.
+const VISION_TYPES = ["png", "jpg", "webp"];
 // Las imágenes viajan en base64 dentro del JSON (~4/3 de su tamaño).
 // 40000 de margen: 10000 caracteres crudos de instruction en UTF-8 con escapes JSON (\uXXXX) caben.
 const MAX_REQUEST_BYTES = 40000 + MAX_IMAGES * Math.ceil(MAX_IMAGE_BYTES * 4 / 3 + 200);
@@ -113,17 +120,18 @@ No agregues otras etiquetas (tampoco <meta> ni <link>), no cambies otros atribut
   : "";
 const MAX_CHANGES = 12;
 const MAX_BACKUPS = 20;
-// Vista previa sin decidir: caduca a la hora (AGENT_PENDING_TTL_MS). Un valor negativo o que no es número caducaría todo al instante.
+// Vista previa sin decidir: caduca a las 72 h por defecto (AGENT_PENDING_TTL_MS): el cliente puede tardar días. Un valor negativo o que no es número caducaría todo al instante.
+const DEFAULT_PENDING_TTL_MS = 72 * 60 * 60 * 1000;
 const PENDING_TTL_MS = (() => {
   const raw = process.env.AGENT_PENDING_TTL_MS;
   const ms = Number(raw);
-  if (raw === undefined) return 60 * 60 * 1000;
+  if (raw === undefined) return DEFAULT_PENDING_TTL_MS;
   // Infinity o más de 30 días: el pendiente sobreviviría al historial (STATE_TTL_MS) y nunca caducaría.
   if (ms >= 60000 && ms <= 30 * 24 * 60 * 60 * 1000) return ms;
   // shortcut: un valor positivo menor a 1 min se respeta con aviso porque testNotify caduca con "100"; ignorarlo si esa prueba cambia.
   if (ms > 0 && ms < 60000) { console.warn(`AGENT_PENDING_TTL_MS=${raw} es menor a 60000 ms (1 min): las vistas previas caducarán casi al instante.`); return ms; }
-  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número entre 60000 ms y 30 días: se ignora y se usa 1 h.`);
-  return 60 * 60 * 1000;
+  console.warn(`AGENT_PENDING_TTL_MS=${raw} no es un número entre 60000 ms y 30 días: se ignora y se usa 72 h.`);
+  return DEFAULT_PENDING_TTL_MS;
 })();
 const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;    // historial de cambios decididos: 30 días
 // Pasado este plazo desde la decisión, el enlace del cliente ya no muestra el pedido: solo el estado.
@@ -144,14 +152,14 @@ const busy = error => error.code === "CHANGE_IN_PROGRESS" ? RETRY_AFTER : {};
 
 // Las cabeceras se escriben al abrir el archivo: si no se puede abrir (borrado, sin permisos) aún cabe un 500.
 // Sin manejador de 'error' el stream tumbaría el proceso.
-function pipeFile(res, file, headers) {
+function pipeFile(res, file, headers, status = 200) {
   const stream = fs.createReadStream(file);
   stream.on("error", () => {
     if (res.headersSent) return res.destroy();
     send(res, 500, { error: "No se pudo leer el archivo." });
   });
   stream.on("open", () => {
-    res.writeHead(200, headers);
+    res.writeHead(status, headers);
     stream.pipe(res);
   });
 }
@@ -273,15 +281,46 @@ function modelSite(instruction, files) {
 }
 
 function parseModelJson(content) {
+  let data;
   try {
-    return JSON.parse(content);
+    data = JSON.parse(content);
   } catch {
     throw new Error("Ollama devolvió una respuesta que no es JSON válido.");
   }
+  // Estos textos los lee el cliente (revisión y chat del portal): sin nombres de archivo ni etiquetas.
+  if (data && typeof data === "object") {
+    if (typeof data.explanation === "string") data.explanation = forClient(data.explanation);
+    for (const key of ["limitations", "completedTasks"]) {
+      if (Array.isArray(data[key])) data[key] = data[key].map(text => typeof text === "string" ? forClient(text) : text);
+    }
+  }
+  return data;
 }
 
-async function askOllama(messages) {
+// "Cambié el título en index.html" → "Cambié el título". Respaldo de la regla del prompt: Gemma a veces la ignora.
+function forClient(text) {
+  return text
+    .replace(/<(h[1-6]|p|a|img|button|title)\b[^<>]*>/gi, (_, tag) => ({ p: "párrafo", a: "enlace", img: "imagen", button: "botón", title: "título de la pestaña" })[tag.toLowerCase()] ?? "título")
+    .replace(/<\/?[a-z][\w-]*[^<>]*>/gi, "")
+    .replace(/\s*\b(?:(?:en|del|de|al|a)\s+)?(?:(?:el|la|los)\s+)?(?:archivos?\s+|página\s+)?[\w./-]+\.(?:html?|css|js|json|xml|php|svg|txt|md)\b/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+// images: base64 sin prefijo data:, para el modelo con visión; Ollama las lee del mensaje del usuario.
+async function askOllama(messages, images = []) {
   try {
+    if (images.length) {
+      try {
+        return parseModelJson(await chatOllama(messages.map((message, i) => i === messages.length - 1 ? { ...message, images } : message)));
+      } catch (error) {
+        // Un modelo sin visión rechaza las imágenes: se repite sin ellas (la pista de texto ya lleva nombre y ruta).
+        if (!/^Ollama respondió [45]\d\d:.*(image|vision)/is.test(error.message)) throw error;
+        console.warn(`El modelo ${MODEL} no acepta imágenes; se envía solo el texto.`);
+      }
+    }
     return parseModelJson(await chatOllama(messages));
   } catch (error) {
     if (error.name === "AbortError") {
@@ -316,13 +355,21 @@ function selectContext(instruction, files, extraChars = 0) {
       words.filter(word => word.length >= 4 && normalize(titles[file]).includes(word)).length;
   };
   const best = Math.max(0, ...pages.map(score));
-  const chosen = best ? pages.filter(file => score(file) === best) : [pages.includes("index.html") ? "index.html" : pages[0]];
+  // Una página nombrada gana a las palabras: "en contacto cambia Fuentes de agua" no es fuentes.html.
+  const named = namedPages(instruction, pages);
+  // La de más palabras va detrás, si cabe: "en contacto.html copia el horario de servicios.html" necesita las dos.
+  const scored = best ? pages.filter(file => score(file) === best) : [];
+  const chosen = named.length || best ? [...new Set([...named, ...scored])] : [pages.includes("index.html") ? "index.html" : pages[0]];
   // Después el CSS (colores e imágenes de fondo) y el JS (en Solo editar, solo si tiene rutas de imagen); mientras quepan.
   const others = Object.keys(files).filter(file => !pages.includes(file) &&
     (!EDIT_ONLY || path.extname(file).toLowerCase() === ".css" || rawImageRefs(file, files[file]).length));
 
   // Un pedido de estilo necesita el CSS antes que la página, si no caben los dos.
-  const styleFirst = /colou?r|fondo|css|estilo|fuente|tipograf|tamano|margen|borde|sombra/.test(normalize(instruction));
+  // Si nombra una página, sin mirar los textos del sitio: citados, lo que va tras "por" (salvo "por favor" y "por el color rojo") y nombres con mayúscula ("Fuentes de agua").
+  // shortcut: un texto viejo en minúsculas y sin comillas ("cambia fondo de retiro por…") aún cuenta como estilo.
+  const request = !named.length ? instruction : instruction
+    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|\spor\s(?!favor\b|(?:\p{L}+\s+)?color\b)[^.,;\n]*/giu, " ").replace(/(?<=\S\s+)\p{Lu}\p{Ll}+/gu, " ");
+  const styleFirst = /colou?r|fondo|css|estilo|fuente|tipograf|tamano|margen|borde|sombra/.test(normalize(request));
   const contextFiles = {};
   let size = 0;
   for (const file of (styleFirst ? [...others, ...chosen] : [...chosen, ...others]).filter(Boolean)) {
@@ -381,6 +428,7 @@ REGLAS OBLIGATORIAS:
 - El header, el nav y el footer se repiten en todas las páginas: edítalos en una sola; el mismo cambio se copia solo a las demás.
 - "Título", "título principal", "título de la página" o "encabezado" es el <h1> (o h2) visible; el título de la pestaña es <title> y solo se cambia si la solicitud nombra la pestaña, el navegador, buscadores o SEO.
 - Antes de responder, comprueba mentalmente que cada parte de la solicitud esté reflejada en el contenido final.
+- "explanation", "limitations" y "completedTasks" los lee el cliente, que no sabe de código: describe lo que verá en su página (p. ej. 'El título principal ahora dice "Hola"'), sin nombres de archivo, etiquetas HTML, CSS ni términos técnicos.
 - Devuelve exclusivamente JSON con esta estructura:
 {
   "explanation": "una frase corta (máx. 20 palabras)",
@@ -408,7 +456,15 @@ REGLAS OBLIGATORIAS:
 // Etiquetas, comentarios y bloques <script>/<style> completos: todo lo que no es texto.
 // Como en el navegador: "<!-->" y "--!>" también cierran un comentario; un ">" solo queda protegido entre comillas
 // que abren justo después de "=" (a=b" es un valor sin comillas, no abre nada); "<12 años" es texto.
-const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1\s*>|<[a-z/!?](?:[^>=]|=(?![\t\n\f\r ]*["'])|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'))*>/gi;
+const HTML_TOKENS = /<!--(?:-?>|[\s\S]*?--!?>)|<(script|style)\b[\s\S]*?<\/\1(?=[\s/>])[^>]*>|<[a-z/!?](?:[^>=]|=(?![\t\n\f\r ]*["'])|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'))*>/gi;
+// Dentro de estas etiquetas el navegador no lee comentarios ni comillas: su cierre termina ahí aunque esté en un comentario o en un alt,
+// y lo que sigue ya es código de la página.
+const RAW_CLOSE = /<\/(?:title|textarea|noscript|iframe|noembed|noframes|xmp)\b/i;
+// Etiquetas dentro de un <style>. De <!-- --> y <![CDATA[ ]]> (sitios antiguos, SVG exportados) solo cuentan las marcas, no el CSS que envuelven.
+// El CDATA, solo si antes no hay otra etiqueta: tras un <p> el navegador sale del <svg> y lo cierra en el primer ">".
+const CSS_TAGS = /<!--(?:-?>)?|--!?>|<(?<=^[^<]*(?:<!--[^<]*)?<)!\[CDATA\[|\]\]>|<[a-z/!?][^>]*>?/gi;
+// "@media (400px<width)" compara, no abre una etiqueta; solo vale fuera de un <svg> o <math>, donde el navegador sí la leería como etiqueta.
+const CSS_TAGS_RANGE = new RegExp(CSS_TAGS.source.replace("<[a-z", "<(?!(?:width|height|inline-size|block-size|aspect-ratio|resolution)\\b)[a-z"), "gi");
 // Atributos como los lee el navegador: nombre exacto y valor; un atributo escondido dentro del valor de otro no cuenta.
 // Separadores del navegador ([\t\n\f\r ]), no \s: un NBSP dentro de title=x\u00a0style="..." es parte del valor y esconde el style.
 const TAG_ATTR = /[\t\n\f\r /]*([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/y;
@@ -547,11 +603,12 @@ const duplicateAttr = tag => tag && tag.attrs.find(([attr], i) => tag.attrs.find
 // image-set("a.png" 1x) → image-set(url("a.png") 1x): así esas rutas cuentan como url().
 const imageSetUrls = css => css.replace(/((?:-webkit-)?image-set\()([^;{}]*)/gi,
   (_, start, inner) => start + inner.replace(/(["'])([^"'<>\\()]*)\1/g, "url($1$2$1)"));
-const cssUrls = css => [...imageSetUrls(css.replace(new RegExp(CSS_NOT_IMAGES.source, "gi"), "")).matchAll(CSS_URL)]
+// Sin comentarios: "/*@font-face{*/" se llevaba la regla siguiente con su url().
+const cssUrls = css => [...imageSetUrls(withoutCssComments(css).replace(new RegExp(CSS_NOT_IMAGES.source, "gi"), "")).matchAll(CSS_URL)]
   .map(match => match[2] ?? match[3]);
 
-// Los comentarios no se ven: "color:#333 /* texto */" es un color. Los "/*" dentro de un string no abren comentario.
-const withoutCssComments = css => css.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\/\*[\s\S]*?\*\//g, (_, string) => string ?? " ");
+// Los comentarios no se ven: "color:#333 /* texto */" es un color. Los "/*" dentro de un string o de un url() sin comillas no abren comentario.
+const withoutCssComments = css => css.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|url\(\s*(?!["'\s])(?:[^)\\]|\\[\s\S])*\))|\/\*[\s\S]*?\*\//gi, (_, string) => string ?? " ");
 
 const cssSkeleton = css => withoutCssComments(css).split(CSS_NOT_IMAGES)
   .map((part, i) => i % 2 ? part : imageSetUrls(part)
@@ -584,10 +641,11 @@ function scriptSkeleton(tag) {
 }
 
 // Deja la etiqueta sin lo que el cliente sí puede editar (vacía su valor, no lo quita); lo que queda no debe cambiar.
-function editableRemoved(tag) {
+function editableRemoved(tag, foreign) {
   // Bloques <script> son código: no se edita nada dentro (salvo los textos del JSON-LD).
   if (/^<script\b/i.test(tag)) return scriptSkeleton(tag);
-  if (/^<style\b/i.test(tag)) return cssSkeleton(tag);
+  // Una etiqueta dentro del CSS se compara completa: en un <svg> o un <noscript> el navegador la lee como etiqueta, aun en un comentario.
+  if (/^<style\b/i.test(tag)) return cssSkeleton(tag) + (tag.slice(1).match(foreign ? CSS_TAGS : CSS_TAGS_RANGE) || []).join("");
   // <!doctype html> (estilo de Prettier) es lo mismo que <!DOCTYPE html>.
   if (/^<!doctype/i.test(tag)) return tag.toLowerCase().replace(/\s+/g, " ");
   const parsed = parseTag(tag);
@@ -599,13 +657,14 @@ function editableRemoved(tag) {
   const attrs = [];
   for (const [attr, value] of parsed.attrs) {
     // Un atributo repetido se compara completo: el navegador solo usa el primero, así que ni un style de solo colores se puede sumar.
-    if (parsed.attrs.filter(([other]) => other === attr).length > 1) {
+    // También el que trae un cierre de RAW_CLOSE.
+    if (parsed.attrs.filter(([other]) => other === attr).length > 1 || RAW_CLOSE.test(value)) {
       attrs.push(` ${attr}=${JSON.stringify(value)}`);
       continue;
     }
     // Opcionales e inofensivos: se pueden poner o quitar. alt también (al repetir una tarjeta cuya <img> no tenía,
     // la copia lo lleva); quitarlo lo detecta noAlt. El href de <a> se valida aparte (linkTargets): un botón sin enlace puede recibirlo.
-    if (TEXT_ATTRS.has(attr) || attr === "alt" || (name === "a" && attr === "href") ||
+    if (attr === "alt" || (name === "a" && attr === "href") ||
       (IMAGE_TAGS.has(name) && (IMAGE_SET_ATTRS.includes(attr) || attr === "sizes"))) continue;
     // Un style que solo trae colores o fondos se puede poner (dar color a un <p> que lo heredaba); colorIssues valida el valor.
     if (attr === "style" && !cssSkeleton(value)) continue;
@@ -614,12 +673,14 @@ function editableRemoved(tag) {
       (attr === "name" && ["input", "textarea", "select"].includes(name))) continue;
     if (name === "a" && ((attr === "target" && /^_(?:blank|self)$/i.test(value)) ||
       (attr === "rel" && /^\s*(?:(?:noopener|noreferrer|nofollow)\s*)+$/i.test(value)))) continue;
-    if (DATA_TEXT_ATTRS.has(attr) && !value.includes("<")) continue;
+    // Un tooltip con html:true también inserta el title como HTML: "Talla < 40" vale, lo que abre una etiqueta no.
+    if ((TEXT_ATTRS.has(attr) && !/<[a-z\/!?]/i.test(value)) || (DATA_TEXT_ATTRS.has(attr) && !value.includes("<"))) continue;
     // Al subir un PNG para un <source media> (versión móvil), su type pasa de image/webp a image/png.
     if ((icon || name === "source") && attr === "type" && IMAGE_MIME.test(value)) continue;
     if (icon && ((attr === "sizes" && /^(?:\s*\d+x\d+)+\s*$|^any$/i.test(value)) || (attr === "color" && COLOR_VALUE.test(value)))) continue;
 
-    const editable = ID_ATTRS.has(attr) || LAZY_BG_ATTRS.includes(attr) ||
+    // Un id con "<" no existe; Bootstrap 3 lo pasa a jQuery, que lo inserta como HTML.
+    const editable = (ID_ATTRS.has(attr) && !value.includes("<")) || LAZY_BG_ATTRS.includes(attr) ||
       (IMAGE_TAGS.has(name) && [...IMAGE_URL_ATTRS, "width", "height"].includes(attr)) ||
       // Logo en <svg> y alto del mapa o video: width/height numéricos.
       (["svg", "iframe"].includes(name) && ["width", "height"].includes(attr) && /^[1-9]\d*(?:\.\d+)?(?:px|%)?$/.test(value)) ||
@@ -674,21 +735,27 @@ function skeletonLines(html, imgClasses = new Set()) {
   const lines = [];
   const plain = [];
   let inRawText = 0;
-  for (const tag of html.match(HTML_TOKENS) || []) {
-    // Comentarios no se ven ni se ejecutan; un <br> sin atributos solo parte una línea de texto.
-    if (/^<!--/.test(tag)) continue;
+  // shortcut: después del primer <svg> o <math> todo <style> cuenta como si estuviera dentro; mirar si ya cerró si un sitio real lo necesita.
+  const firstForeign = html.search(/<(?:svg|math)\b/i);
+  for (const { 0: tag, index } of html.matchAll(HTML_TOKENS)) {
+    // Comentarios no se ven ni se ejecutan (editOnlyIssues revisa rawComments); un <br> sin atributos solo parte una línea de texto.
+    // Uno sin cerrar sí cuenta: el navegador esconde todo lo que sigue.
+    if (/^<!--(?:-?>|[\s\S]*?--!?>)$/.test(tag)) continue;
     const parsed = parseTag(tag);
-    if ((parsed?.name === "br" && !parsed.attrs.length) || optionalSource(parsed)) continue;
+    const rawClose = RAW_CLOSE.test(tag);
+    if ((parsed?.name === "br" && !parsed.attrs.length) || (!rawClose && optionalSource(parsed))) continue;
     if (["head", "title", "textarea"].includes(parsed?.name)) inRawText = Math.max(0, inRawText + (parsed.close ? -1 : 1));
     // </head> es opcional: <body> lo cierra.
     if (parsed?.name === "body" && !parsed.close) inRawText = 0;
-    plain[lines.length] = !inRawText && plainImage(parsed, imgClasses);
-    lines.push(editableRemoved(tag).replace(/\s+/g, " "));
+    plain[lines.length] = !inRawText && !rawClose && plainImage(parsed, imgClasses);
+    lines.push(editableRemoved(tag, firstForeign !== -1 && firstForeign < index).replace(/\s+/g, " "));
     // <path/> o <circle/> de un SVG se cierran solos: sin su cierre quedarían abiertos.
     if (parsed?.selfClose && !parsed.close && !VOID_TAGS.has(parsed.name)) lines.push(`</${parsed.name}>`);
   }
   return { lines, plain };
 }
+// Comentarios con un cierre de RAW_CLOSE: solo se aceptan los que el sitio ya tenía, idénticos (un mapa comentado se puede quitar).
+const rawComments = html => (html.match(HTML_TOKENS) || []).filter(tag => /^<!--/.test(tag) && RAW_CLOSE.test(tag));
 const htmlSkeleton = html => collapseRepeats(skeletonLines(html).lines);
 
 // Sin las <img src alt> insertadas: solo se quitan las que no calzan, en orden, con una línea del original;
@@ -702,6 +769,27 @@ function withoutAddedImages(content, original) {
   let next = 0;
   return collapseRepeats(marked.filter(line => line.replace(/^\0/, "") === old[next] ? ++next : !line.startsWith("\0"))
     .map(line => line.replace(/^\0/, "")));
+}
+
+// Al cambiar una foto, gemma agrega width/height a una <img> que no los traía: esas medidas no se comparan. Las que ya había
+// siguen contando (quitarlas o moverlas a otra <img> se rechaza): el resultado aún debe ser igual al original.
+function withoutAddedSizes(content, original) {
+  const images = html => (html.match(HTML_TOKENS) || []).filter(tag => parseTag(tag)?.name === "img" && !parseTag(tag).close);
+  const old = images(original);
+  const lines = new Set(old.map(tag => editableRemoved(tag)));
+  // Con un bloque repetido las posiciones no calzan: se busca una <img> igual sin medidas.
+  const paired = images(content).length === old.length;
+  let next = 0;
+  return content.replace(HTML_TOKENS, tag => {
+    const parsed = parseTag(tag);
+    if (parsed?.name !== "img" || parsed.close) return tag;
+    const was = paired && parseTag(old[next++]);
+    const attrs = parsed.attrs.filter(([attr, value]) =>
+      !(["width", "height"].includes(attr) && /^[1-9]\d*$/.test(value) && (!was || attrOf(was, attr) == null)));
+    if (attrs.length === parsed.attrs.length) return tag;
+    const bare = `<img${attrs.map(([attr, value]) => ` ${attr}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`).join("")}>`;
+    return paired || (!lines.has(editableRemoved(tag)) && lines.has(editableRemoved(bare))) ? bare : tag;
+  });
 }
 
 // Hermanos consecutivos con las mismas etiquetas cuentan una vez: repetir o quitar una tarjeta o un <li> no es crear estructura.
@@ -762,8 +850,8 @@ function colorIssues(file, before, after) {
   const existing = new Set(old.map(decl => decl.join("\0")));
   return colorDecls(file, after).flatMap(([prop, value]) => {
     if (existing.has(`${prop}\0${value}`)) return [];
-    // Un paréntesis sin cerrar se traga las reglas siguientes.
-    const valid = value.split("(").length === value.split(")").length && /^[#\w\s,.%()/+*!-]*$/.test(value) &&
+    // Un paréntesis o un comentario sin cerrar se traga las reglas siguientes (los comentarios cerrados ya se quitaron).
+    const valid = !value.includes("/*") && value.split("(").length === value.split(")").length && /^[#\w\s,.%()/+*!-]*$/.test(value) &&
       (SIZE_PROP.test(prop) ? SIZE_VALUE.test(value) && !sizeHides(prop, value)
         // Una variable sigue siendo de lo que era: de color a color, de medida a medida (--gap: 1rem → 2rem); --display no cambia.
         : !prop.startsWith("--") || [COLOR_VAR, SIZE_VAR].some(kind => kind.test(value) && old.some(([name, previous]) => name === prop && kind.test(previous))));
@@ -829,7 +917,8 @@ function linkDomains(href) {
 function safeHref(href, extraProtocols = []) {
   // El navegador decodifica entidades: "&#106;avascript:" o "javascript&colon;" serían javascript:.
   // Ya decodificadas: "&tab=reviews" de una URL real no es la entidad &tab;.
-  if (/&(?:#|colon;|tab;|newline;)/i.test(href)) return false;
+  // Con "<", Bootstrap 3 inserta el href de un modal o acordeón como HTML; una URL normal lo lleva como %3C.
+  if (/&(?:#|colon;|tab;|newline;)|</i.test(href)) return false;
   try {
     return ["http:", "https:", "mailto:", "tel:", "sms:", ...extraProtocols].includes(new URL(href, "https://sitio.local/").protocol);
   } catch {
@@ -872,6 +961,8 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
     // Destino aceptado: ruta del sitio, uno que el sitio ya tenía, o el número, correo, URL o dominio que el cliente escribió.
     target(href, knownLinks) {
       if (knownLinks.has(href)) return true;
+      // "https:otro.com" (sin //) parece una ruta del sitio por https, pero en un sitio http el navegador va a otro.com.
+      if (/^https?:(?!\/\/)/i.test(href.replace(/[\0-\x20]/g, ""))) return false;
       let url;
       try { url = new URL(href, "https://sitio.local/"); } catch { return false; }
       const host = url.host.replace(/^www\./, "");
@@ -1145,6 +1236,7 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
   for (const { file, content, edits } of changes) {
     const ext = path.extname(file).toLowerCase();
     const original = originalFiles[file];
+    const compared = ext === ".html" ? withoutAddedSizes(content, original) : content;
     // Un repetido que el original ya tenía en esa etiqueta no cuenta (el esqueleto lo compara completo).
     const repeated = ext === ".html" && tagsOf(content).find(tag => duplicateAttr(tag) &&
       !tagsOf(original).some(old => old.name === tag.name && duplicateAttr(old) === duplicateAttr(tag)));
@@ -1168,9 +1260,11 @@ function editOnlyIssues(originalFiles, changes, uploadedImages = [], allowedText
       continue;
     } else if (repeated) {
       issues.push(`${file}: una etiqueta <${repeated.name}> repite el atributo ${duplicateAttr(repeated)}; el navegador usa solo el primero. Cambia el valor del atributo que ya existe en vez de agregar otro.`);
-    } else if (htmlSkeleton(content) !== htmlSkeleton(original) && withoutAddedImages(content, original) !== htmlSkeleton(original)) {
+    } else if (rawComments(content).some(tag => !rawComments(original).includes(tag))) {
+      issues.push(`${file}: un comentario HTML nuevo o cambiado contiene un cierre como </noscript> o </iframe>; deja los comentarios como estaban.`);
+    } else if (htmlSkeleton(compared) !== htmlSkeleton(original) && withoutAddedImages(compared, original) !== htmlSkeleton(original)) {
       // La primera etiqueta distinta orienta la reparación (atributo cambiado, bloque que no es idéntico...).
-      const now = htmlSkeleton(content).split("\n");
+      const now = htmlSkeleton(compared).split("\n");
       const was = htmlSkeleton(original).split("\n");
       const at = now.findIndex((line, i) => line !== was[i]);
       issues.push(`${file}: se agregaron, quitaron o cambiaron etiquetas o atributos; solo se permite cambiar textos, imágenes, enlaces, colores, márgenes y tamaños, mapas/videos, title/placeholder/aria-label, metadatos de texto, agregar <img src alt> y repetir o quitar bloques iguales. Primera diferencia: ${(now[at] ?? "(falta) " + was[now.length]).slice(0, 160)}${editHints(file, edits, originalFiles)}`);
@@ -1364,11 +1458,12 @@ No ejecutes ni propongas comandos.`
   ]);
 }
 
-async function repairChanges(instruction, before, proposed, issues, clientContent = "") {
+async function repairChanges(instruction, before, proposed, issues, clientContent = "", images = []) {
   return askOllama([
     {
       role: "system",
       content: `Corrige una propuesta de cambios web que un revisor encontró incompleta.
+Los textos de "explanation", "limitations" y "completedTasks" los lee el cliente: describe lo que verá en su página, sin nombres de archivo, etiquetas HTML ni términos técnicos.
 Devuelve exclusivamente JSON con:
 {
   "explanation": "una frase corta (máx. 20 palabras)",
@@ -1385,7 +1480,7 @@ Devuelve TODOS los archivos que editaste tú (no las copias del header/nav/foote
       role: "user",
       content: `${conceptsFor(instruction)}SOLICITUD ORIGINAL:\n${instruction}\n\n${clientContent}ARCHIVOS ANTES:\n${JSON.stringify(before)}\n\nPROPUESTA INCOMPLETA:\n${JSON.stringify(proposed.map(({ file, content, edits }) => edits ? { file, edits } : { file, content }))}\n\nPROBLEMAS DETECTADOS:\n${JSON.stringify(issues)}`
     }
-  ]);
+  ], images);
 }
 
 // gemma corta el CSS largo justo después de la regla que edita y repite el corte aunque se le pida el archivo completo
@@ -1503,6 +1598,9 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
         if (original.includes("\r\n")) replace = replace.replace(/\r?\n/g, "\r\n");
       }
     }
+    // "Contacto" suele estar igual en el menú y en el pie, y gemma no alarga el find: si el pedido nombra solo uno, es el de ahí.
+    const zoned = at !== -1 && original.indexOf(find, at + 1) !== -1 ? zonedAt(original, find, instruction) : -1;
+    if (zoned !== -1) [at, end] = [zoned, zoned + find.length];
     const moved = at === -1 && !looseTwice && rebasedEdit(edit, file, original, files);
     if (moved) {
       at = original.indexOf(moved.find);
@@ -1513,7 +1611,7 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
       missing.push(edit.find);
       problems.push(`el find ${cut(edit.find)} no aparece; ${closestLine(original, edit.find)}`);
     }
-    else if (looseTwice || original.indexOf(find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
+    else if (looseTwice || (zoned === -1 && original.indexOf(find, at + 1) !== -1)) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
     // Solo find/replace: un "at"/"end" que mande el modelo no puede mover el reemplazo.
     else {
       const found = original.slice(at, end);
@@ -1538,6 +1636,20 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
     pos = spot.end;
   }
   return { content: content + original.slice(pos), edits: effective };
+}
+
+// Posición de find dentro del menú o del pie, según cuál nombre el pedido; -1 si nombra los dos, ninguno, o ahí no está una sola vez.
+function zonedAt(original, find, instruction) {
+  // "la página del menú" es menu.html (un restaurante), y en "el título Menú" es el texto: solo vale como lugar ("en el menú").
+  const request = normalize(clientRequest(instruction)).replace(/\bpagina (?:de la |del |de )?menu\b|\bmenu\.html?\b/g, " ");
+  const footer = /\bpie\b(?! de (?:foto|imagen))|\bfooter\b/.test(request);
+  if (footer ? /\bmenu\b|\bnav\b/.test(request) : !/\b(?:en|del|al|el|nuestro|(?:barra|enlace|boton|opcion) de) (?:el )?(?:menu|nav)\b|\bmenu principal\b|^\s*menu:/.test(request)) return -1;
+  const hits = [...original.matchAll(SHARED_REGION)].filter(match => isFooter(match[0]) === footer).flatMap(match => {
+    const spots = [];
+    for (let at = match[0].indexOf(find); at !== -1; at = match[0].indexOf(find, at + 1)) spots.push(match.index + at);
+    return spots;
+  });
+  return hits.length === 1 ? hits[0] : -1;
 }
 
 // Un find copiado de otra página (el nav de blog/post.html, con ../) se reescribe con las rutas de esta, solo si no hay duda:
@@ -1754,6 +1866,7 @@ function validateChanges(plan, originalFiles, instruction = "") {
 // header/nav/footer de una página, en orden (un <nav> dentro del <header> va con él).
 const SHARED_REGION = /<(header|nav|footer)\b[\s\S]*?<\/\1\s*>/gi;
 const sharedRegions = html => html.match(SHARED_REGION) || [];
+const isFooter = region => /^<footer/i.test(region);
 
 // Fragmento que cambió, ampliado hasta el borde del texto o la etiqueta: "1234" suelto no sirve para encontrar "555-1234" en otra página.
 function changedFragment(original, content) {
@@ -1795,13 +1908,22 @@ function rebase(fragment, from, to) {
 }
 
 // El modelo edita una página; lo que cambió en su header/nav/footer se copia, solo dentro del header/nav/footer,
-// a las demás páginas que tienen el fragmento original. Si se pidió en todas las páginas y el cambio está fuera de
+// a las demás páginas que tienen el fragmento original: lo del footer al footer y lo del menú al menú ("Contacto" suele estar
+// en los dos). Si se pidió en todas las páginas y el cambio está fuera de
 // esas zonas, se copia en toda la página. Un pedido sobre una sola página no se copia.
 function propagateShared(changes, originalFiles, instruction) {
   const pages = htmlFiles(originalFiles);
   const everywhere = EVERYWHERE.test(clientRequest(instruction));
-  if (!everywhere && singlePageRequest(instruction, pages)) return changes;
+  if (!everywhere && singlePageRequest(instruction, pages)) {
+    // Si el modelo tocó por su cuenta el menú de páginas no pedidas, se completa en todas: en unas sí y en otras no es peor.
+    // Con "solo en contacto", o si el pedido nombra las que tocó, no se copia a más.
+    const named = namedPages(instruction, pages);
+    const touched = changes.map(change => change.file).filter(file => pages.includes(file));
+    if (touched.length < 2 || touched.every(file => named.includes(file)) || /\b(?:solo|unicamente) (?:en|para)\b/.test(normalize(clientRequest(instruction)))) return changes;
+  }
   const propagated = {};
+  const asked = normalize(clientRequest(instruction));
+  const zoneAsked = /\bpie\b|\bfooter\b/.test(asked) !== /\bmenu\b|\bnav\b|\bheader\b|\bencabezado\b/.test(asked);
 
   for (const { file, content } of changes) {
     if (path.extname(file).toLowerCase() !== ".html") continue;
@@ -1810,22 +1932,25 @@ function propagateShared(changes, originalFiles, instruction) {
     const newRegions = sharedRegions(content);
     // Si cambió la cantidad de zonas no se sabe emparejarlas; el chequeo de coherencia lo avisa.
     const pairs = oldRegions.length !== newRegions.length ? [] : oldRegions
-      .map((region, i) => [...changedFragment(region, newRegions[i]), true])
+      .map((region, i) => [...changedFragment(region, newRegions[i]), region])
       // Si en la propia zona quedó alguna copia sin cambiar, no se sabe cuál cambiar en las demás.
       .filter(([from], i) => oldRegions[i] !== newRegions[i] && from.trim() && !newRegions[i].includes(from));
     if (!pairs.length && everywhere) {
       const [from, to] = changedFragment(original, content);
-      if (from.trim() && !content.includes(from)) pairs.push([from, to, false]);
+      if (from.trim() && !content.includes(from)) pairs.push([from, to]);
     }
 
     for (const other of pages) {
       if (changes.some(change => change.file === other)) continue;
       let current = propagated[other] ?? originalFiles[other];
-      for (const [oldFragment, newFragment, scoped] of pairs) {
+      for (const [oldFragment, newFragment, source] of pairs) {
         const from = rebase(oldFragment, file, other);
         const to = rebase(newFragment, file, other);
-        current = scoped
-          ? current.replace(SHARED_REGION, region => region.split(from).join(to))
+        // Un teléfono o correo puede ir arriba en una página y en el pie de otra; si aquí queda igual en la otra zona o el pedido nombra una, no se cruza.
+        // 7 cifras: un año del pie no es el "Desde 2024" del encabezado.
+        const anyZone = !zoneAsked && /(?:\d\D{0,2}){7}|@/.test(oldFragment) && !newRegions.some(region => region.includes(oldFragment));
+        current = source
+          ? current.replace(SHARED_REGION, region => anyZone || isFooter(region) === isFooter(source) ? region.split(from).join(to) : region)
           : current.split(from).join(to);
       }
       if (current !== originalFiles[other]) propagated[other] = current;
@@ -1944,11 +2069,15 @@ function restoreOriginalFiles(backupPath, originalFiles, siteDir = SITE_DIR) {
 
 async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   const uploadedImages = images.map(image => `assets/uploads/${crypto.randomBytes(8).toString("hex")}.${image.ext}`);
+  // B4: el modelo mira las imágenes que su visión decodifica, en el orden de las pistas; las demás solo llevan nombre y ruta.
+  const vision = images.filter(image => VISION_TYPES.includes(image.ext)).map(image => image.buffer.toString("base64"));
+  let seen = 0;
   if (images.length) fs.mkdirSync(path.join(siteDir, "assets", "uploads"), { recursive: true });
   images.forEach((image, i) => {
     fs.writeFileSync(path.join(siteDir, uploadedImages[i]), image.buffer);
     const size = image.size ? `, mide ${image.size[0]}x${image.size[1]} px` : "";
-    instruction += `${IMAGE_HINT}${image.name ? ` ("${image.name}")` : ""}${size}: ${uploadedImages[i]} (ruta desde la raíz del sitio; desde una página en una subcarpeta, como blog/post.html, escribe ../${uploadedImages[i]}). Úsala donde corresponda (src, srcset, <source>, url() de CSS, favicon u og:image) con una ruta relativa (nunca empieces con "/") y, si la etiqueta tiene width/height, ajústalos a su proporción. No agregues etiquetas <meta> ni <link> nuevas.`;
+    const look = VISION_TYPES.includes(image.ext) ? ` (es la imagen adjunta número ${++seen}: mírala para saber qué muestra)` : "";
+    instruction += `${IMAGE_HINT}${image.name ? ` ("${image.name}")` : ""}${look}${size}: ${uploadedImages[i]} (ruta desde la raíz del sitio; desde una página en una subcarpeta, como blog/post.html, escribe ../${uploadedImages[i]}). Úsala donde corresponda (src, srcset, <source>, url() de CSS, favicon u og:image) con una ruta relativa (nunca empieces con "/") y, si la etiqueta tiene width/height, ajústalos a su proporción. No agregues etiquetas <meta> ni <link> nuevas.`;
   });
 
   // Las imágenes subidas solo se conservan si el cambio queda aplicado.
@@ -1963,7 +2092,7 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   if (siteDir === SITE_DIR) activeChange = tracked;
 
   try {
-    const result = await runChange(instruction, siteDir, uploadedImages);
+    const result = await runChange(instruction, siteDir, uploadedImages, vision);
     if (!result.applied) removeUploads();
     else {
       // Una imagen subida que el plan no usó no debe quedar en el sitio (ni en la rama de la vista previa).
@@ -1980,7 +2109,7 @@ async function performChange(instruction, siteDir = SITE_DIR, images = []) {
   }
 }
 
-async function runChange(instruction, siteDir, uploadedImages) {
+async function runChange(instruction, siteDir, uploadedImages, vision = []) {
   const clientContent = readClientContent();
   const originalFiles = readSite(siteDir);
   const originalHashes = hashSiteFiles(siteDir);
@@ -2002,7 +2131,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   // puede caer en cualquiera y el header/footer se compara entre ellas. index.html primero.
   // shortcut: con cientos de páginas cada inspección tarda; inspeccionar solo las cambiadas + muestra si molesta.
   const pages = htmlFiles(originalFiles).sort((a, b) => (b === "index.html") - (a === "index.html"));
-  const beforeInspection = await inspectSite("before", { siteDir, pages });
+  const beforeInspection = await inspectSite("before", { siteDir, pages, signal: change.signal });
 
   if (!beforeInspection?.snapshot) {
     throw new Error("No se pudo inspeccionar el sitio antes del cambio.");
@@ -2012,7 +2141,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
   const notLoaded = Object.keys(beforeInspection.pages || {}).filter(file => !beforeInspection.pages[file].snapshot);
   if (notLoaded.length) {
     // La primera página va primero porque inspectSite lanza si falla la primera; una que vuelve a fallar queda sin snapshot.
-    const retry = await inspectSite("before-retry", { siteDir, pages: [pages[0], ...notLoaded] }).catch(() => null);
+    const retry = await inspectSite("before-retry", { siteDir, pages: [pages[0], ...notLoaded], signal: change.signal }).catch(() => null);
     for (const file of notLoaded) {
       if (!retry?.pages?.[file]?.snapshot) continue;
       beforeInspection.pages[file] = retry.pages[file];
@@ -2048,7 +2177,7 @@ async function runChange(instruction, siteDir, uploadedImages) {
 
   const modelLoop = Symbol("bucle del modelo");
   let plan = await askOllama(
-    buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent)
+    buildEditorPrompt(instruction, contextFiles, pageIndex, clientContent), vision
   ).catch(error => {
     // Ningún prompt pide ya el archivo completo, pero si el modelo lo devuelve igual con una página que no cabe
     // en la respuesta (~NUM_PREDICT*3 caracteres) se dice cuál es en vez del genérico "se cortó dos veces".
@@ -2148,11 +2277,13 @@ if (!review && changes.length === 0) {
           contextFiles,
           ownChanges(changes).length ? ownChanges(changes) : rawChanges(plan),
           issues,
-          clientContent
+          clientContent,
+          vision
         );
         changes = prepareChanges(plan);
         break;
       } catch (error) {
+        if (error.code === "CHANGE_TIMEOUT") throw error;
         if (tries) {
           return {
             success: false,
@@ -2182,13 +2313,14 @@ if (!review && changes.length === 0) {
     // si son los mismos, otra llamada repetiría el error.
     if (review.approved !== true && review.editOnly && review.issues.some(issue => !issues.includes(issue))) {
       try {
-        plan = await repairChanges(instruction, contextFiles, ownChanges(changes), review.issues, clientContent);
+        plan = await repairChanges(instruction, contextFiles, ownChanges(changes), review.issues, clientContent, vision);
         const again = prepareChanges(plan);
         if (again.length) {
           changes = again;
           review = await reviewChanges(instruction, originalFiles, changes, uploadedImages, clientContent);
         }
       } catch (error) {
+        if (error.code === "CHANGE_TIMEOUT") throw error;
         review = { ...review, issues: [...review.issues, error.message] };
       }
     }
@@ -2256,7 +2388,7 @@ let repairAttempts = 0;
       // Inspeccionar el sitio después de modificarlo.
       const afterInspection = await inspectSite(
         `attempt-${attempt}`,
-        { siteDir, pages }
+        { siteDir, pages, signal: change.signal }
       );
 
       // Comparar el resultado con la solicitud original.
@@ -2265,7 +2397,13 @@ let repairAttempts = 0;
         beforeInspection,
         afterInspection,
         clientContent,
-        { before: extraBefore, after: descriptions(actualFiles) }
+        { before: extraBefore, after: descriptions(actualFiles) },
+        ownChanges(currentChanges).map(({ file, content, edits }) => {
+          // Sin edits, las líneas que ya no están y las nuevas.
+          const [was, now] = [originalFiles[file], content].map(text => text.split("\n"));
+          return { file, antes: edits ? edits.map(edit => edit.find) : was.filter(line => !now.includes(line)),
+            despues: edits ? edits.map(edit => edit.replace) : now.filter(line => !was.includes(line)) };
+        })
       );
 
       lastVerification = verification;
@@ -2274,10 +2412,15 @@ let repairAttempts = 0;
 
       // 5. Si la verificación aprueba, conservar los cambios.
       if (verification.approved === true) {
+        const changedPages = currentChanges.map(change => change.file).filter(file => /\.html$/i.test(file));
+        const named = namedPages(instruction, htmlFiles(originalFiles));
         return {
           success: true,
           applied: true,
-          explanation: currentPlan.explanation || "Cambios aplicados y verificados.",
+          // Quien pidió "en la portada…" debe saber que el menú o el pie cambió en más páginas.
+          explanation: (currentPlan.explanation || "Cambios aplicados y verificados.") +
+            (changedPages.length > 1 && named.length && changedPages.some(file => !named.includes(file))
+              ? " Esa parte se repite en todo el sitio, así que el cambio también se ve en otras páginas." : ""),
           completedTasks: currentPlan.completedTasks || [],
           // Lo que se copia a todas las páginas (o el header/footer) no llega a las no UTF-8: el cliente debe saberlo.
           // Solo páginas: un .css o .js no UTF-8 no es "una página que no se cambió".
@@ -2313,10 +2456,12 @@ let repairAttempts = 0;
             contextFiles,
             ownChanges(currentChanges),
             repairIssues,
-            clientContent
+            clientContent,
+            vision
           );
           repairedChanges = prepareChanges(repairedPlan);
         } catch (error) {
+          if (error.code === "CHANGE_TIMEOUT") throw error;
           // Un plan roto o que pide un archivo que el modelo no vio es un intento fallido, no un error del proceso.
           repairIssues = [...repairIssues, error.message];
           continue;
@@ -2474,8 +2619,8 @@ function isExpired(entry) {
 }
 
 function removePreview(id) {
-  fs.rmSync(path.join(PREVIEW_DIR, id), { recursive: true, force: true });
-  // Cada paso por separado: si uno falla, los demás igual limpian.
+  // Cada paso por separado: si uno falla, los demás igual limpian; una carpeta que no se deja borrar se reintenta en la próxima limpieza.
+  try { fs.rmSync(path.join(PREVIEW_DIR, id), { recursive: true, force: true }); } catch (error) { console.error(`No se pudo borrar la vista previa ${id}: ${error.message}`); }
   try { git(SITE_DIR, "worktree", "prune"); } catch {}
   try { git(SITE_DIR, "branch", "-D", `cambio/${id}`); } catch {}
 }
@@ -2527,6 +2672,61 @@ function assertSiteCommitted() {
   }
 }
 
+// Un merge cortado a la mitad deja archivos a medio escribir y el agente rechazaría todo pedido por "cambios sin commit".
+// El sitio (limpio antes del merge) vuelve a before y solo se borra lo que target agrega: lo demás no es del agente.
+// También puede fallar (index.lock, disco lleno): no lanza, para no tapar el error original.
+function undoMerge(before, target) {
+  try {
+    const added = git(SITE_DIR, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", before, target).split("\0").filter(Boolean);
+    git(SITE_DIR, "reset", "-q", "--hard", before);
+    if (added.length) git(SITE_DIR, "--literal-pathspecs", "clean", "-fq", "--", ...added);
+  } catch (error) {
+    console.error(`No se pudo devolver el sitio a ${before}:`, error.stderr?.toString().trim() || error.message);
+  }
+}
+
+// Resultado del último syncSite. Solo lo ve el operador (/api/health e historial), nunca el cliente.
+let siteConflict = false;
+const SITE_CONFLICT = "El sitio del agente y el repo del cliente (origin/main) divergieron. Una persona tiene que unirlos antes de pedir más cambios.";
+const SYNC_TIMEOUT_MS = 5000;
+
+// Con remote "origin" (el repo del cliente, donde suben los devs) baja origin/main antes de cada cambio, solo por
+// fast-forward. Nunca rebasa ni sube: reescribir commits del agente rompería los "git show <commit>" del historial, y
+// subir es cosa de AGENT_PUBLISH_CMD. Sin origin no hace nada. Nunca lanza: un fallo deja trabajar con el sitio local.
+async function syncSite() {
+  // Sin repo u origin no hay con qué divergir: se limpia un conflicto anterior (p. ej. el operador quitó el remote).
+  if (!isGitRoot(SITE_DIR)) { siteConflict = false; return; }
+  try { git(SITE_DIR, "remote", "get-url", "origin"); } catch { siteConflict = false; return; }
+  try {
+    // Asíncrono, con tope y sin pedir contraseña: sin red no congela el servidor ni las aprobaciones por link.
+    await promisify(execFile)("git", ["-C", SITE_DIR, "fetch", "--quiet", "origin", "main"], { timeout: SYNC_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  } catch (error) {
+    console.error(`No se pudo bajar origin/main; se sigue con el sitio local: ${error.killed ? `sin respuesta en ${SYNC_TIMEOUT_MS / 1000} s` : String(error.stderr || error.message).trim()}`);
+  }
+  try {
+    // Sin fetch exitoso se compara con el último origin/main bajado; si nunca se bajó, no hay con qué comparar.
+    let remote;
+    try { remote = git(SITE_DIR, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"); } catch { return; }
+    const head = git(SITE_DIR, "rev-parse", "HEAD");
+    // Al día o adelante (cambios del agente aún sin subir): nada que bajar.
+    if (isAncestor(remote, head)) { siteConflict = false; return; }
+    if (!isAncestor(head, remote)) {
+      // Una línea por conflicto nuevo, no por cada pedido rechazado mientras dura; el 409 no depende de que se anote.
+      const fresh = !siteConflict;
+      siteConflict = true;
+      if (fresh) fs.appendFileSync(HISTORY_FILE, JSON.stringify({ date: new Date().toISOString(), status: "site_conflict", head, origin: remote }) + "\n", { mode: 0o600 });
+      return;
+    }
+    siteConflict = false;
+    // Con un cambio en curso, edición sin commit o HEAD separado no se mueve main: startChange da el 409 de siempre.
+    if (changeInProgress) return;
+    try { assertSiteCommitted(); } catch { return; }
+    try { git(SITE_DIR, "merge", "--ff-only", "--quiet", remote); } catch (error) { undoMerge(head, remote); throw error; }
+  } catch (error) {
+    console.error(`No se pudo sincronizar con origin/main: ${error.message}`);
+  }
+}
+
 async function changeInBranch(instruction, images, id = newChangeId()) {
   // Las ramas salen del último commit: una edición sin commit no se vería en el cambio.
   assertSiteCommitted();
@@ -2565,7 +2765,7 @@ async function changeInBranch(instruction, images, id = newChangeId()) {
       status: "pending_approval",
       id,
       branch,
-      previewPath: `/preview/${id}/`,
+      previewPath: `/preview/${previewIdOf(id)}/`,
       reviewPath: `/review/${id}`,
       expiresAt: new Date(Date.now() + PENDING_TTL_MS).toISOString()
     };
@@ -2578,6 +2778,24 @@ async function changeInBranch(instruction, images, id = newChangeId()) {
 // El id va en la URL que se comparte con el cliente: debe ser difícil de adivinar.
 function newChangeId() {
   return `${Date.now().toString(36)}-${crypto.randomBytes(8).toString("hex")}`;
+}
+
+// S3: los scripts del sitio leen su propia URL en la vista previa: va un id derivado que solo sirve para ver, no para aprobar.
+function previewIdOf(id) {
+  return crypto.createHash("sha256").update(id).digest("hex").slice(0, 32);
+}
+
+// Los pendientes de antes de S3 guardaron el enlace con el id real, que ya da 404 (redirigirlo seguiría aceptando ese id en la URL).
+function updatePreviewLinks() {
+  const state = loadState();
+  const old = Object.keys(state).filter(id => state[id].status === "pending" && state[id].result?.previewPath === `/preview/${id}/`);
+  for (const id of old) {
+    const { result } = state[id];
+    const previewPath = `/preview/${previewIdOf(id)}/`;
+    state[id] = { ...state[id], result: { ...result, previewPath, ...(result.previewUrl && { previewUrl: result.previewUrl.replace(result.previewPath, previewPath) }) } };
+  }
+  // Sin saveState: renovaría updatedAt y alargaría el plazo para aprobar.
+  if (old.length) writeState(state);
 }
 
 // Un cambio que seguía "running" al arrancar se cortó (el proceso murió): fallido, para que el chat no espere siempre.
@@ -2651,6 +2869,46 @@ function publishBranch(id, branch) {
   throw httpError(409, SITE_REBASED);
 }
 
+// Con comando de publicación se guarda ya como interrumpida: si el proceso muere antes de subirla, notifyInterruptedPublishes avisa al arrancar.
+function approvedState(commit) {
+  return { status: "approved", ...(process.env.AGENT_PUBLISH_CMD && { publish: { ok: false, error: "Publicación interrumpida", at: new Date().toISOString(), commit } }) };
+}
+
+// La decisión ya está guardada: sin historial igual se limpia, se publica y se avisa.
+function logDecision(id, entry, status, commit, reason = "") {
+  try {
+    fs.appendFileSync(HISTORY_FILE, JSON.stringify({
+      date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
+      modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
+    }) + "\n", { mode: 0o600 });
+  } catch (error) {
+    console.error(`No se pudo anotar ${id} (${status}${commit ? `, commit ${commit}` : ""}) en el historial: ${error.message}`);
+  }
+}
+
+// El proceso murió entre el merge y el guardado: el cambio ya está en main, y dejarlo pendiente haría mentir a "rechazado" o "caducado".
+// La rama siempre lleva un commit propio, así que solo es ancestro de main si se unió. Va antes de cleanOrphanPreviews, que borra la rama.
+function recoverMergedApprovals() {
+  if (!isGitRoot(SITE_DIR)) return [];
+  const merged = [];
+  for (const [id, entry] of Object.entries(loadState())) {
+    if (entry.status !== "pending") continue;
+    try {
+      const commit = git(SITE_DIR, "rev-parse", "--verify", "-q", `refs/heads/cambio/${id}`);
+      if (!isAncestor(commit, "HEAD")) continue;
+      saveState(id, approvedState(commit));
+      logDecision(id, entry, "approved", commit);
+      // Con comando de publicación avisa notifyInterruptedPublishes, con published: false.
+      if (!process.env.AGENT_PUBLISH_CMD) notify("change.approved", { id, ref: entry.ref ?? null, published: null });
+      merged.push(id);
+    } catch (error) {
+      // Un pendiente sin rama (o con git roto) no impide revisar los demás.
+      console.error(`No se pudo comprobar si ${id} ya estaba en main: ${error.message}`);
+    }
+  }
+  return merged;
+}
+
 async function decideChange(id, action, reason = "") {
   const entry = loadState()[id];
 
@@ -2662,11 +2920,16 @@ async function decideChange(id, action, reason = "") {
     throw httpError(409, `El cambio ya fue ${done[entry.status] || entry.status}.`);
   }
 
+  let undo;
   if (action === "approve") {
     assertSiteCommitted();
+    const before = git(SITE_DIR, "rev-parse", "HEAD");
+    undo = () => undoMerge(before, entry.branch);
     try {
       publishBranch(id, entry.branch);
     } catch (error) {
+      // Un 409 no movió main ni tocó el sitio: no hay nada que deshacer.
+      if (error.status !== 409) undo();
       console.error(`No se pudo aprobar ${id}:`, error.stderr?.toString().trim() || error.message);
       if (error.message === SITE_REBASED) {
         // La vista previa cambió: se renueva el plazo y se reenvía el enlace para que el cliente vuelva a revisarla.
@@ -2684,14 +2947,19 @@ async function decideChange(id, action, reason = "") {
     }
   }
 
-  const commit = action === "approve" ? git(SITE_DIR, "rev-parse", "HEAD") : null;
   const status = action === "approve" ? "approved" : "rejected";
-  saveState(id, status === "rejected" ? { status, reason } : { status });
-  fs.appendFileSync(HISTORY_FILE, JSON.stringify({
-    date: new Date().toISOString(), id, status, instruction: entry.instruction, explanation: entry.explanation || "",
-    modifiedFiles: entry.modifiedFiles || [], reason: reason || null, commit
-  }) + "\n", { mode: 0o600 });
-  // Después de guardar: si saveState falla, la rama sigue y reaprobar da ff-only "Already up to date".
+  let commit = null;
+  try {
+    if (action === "approve") commit = git(SITE_DIR, "rev-parse", "HEAD");
+    saveState(id, status === "rejected" ? { status, reason } : approvedState(commit));
+  } catch (error) {
+    // Sigue "pending": main vuelve atrás para que rechazar o caducar no deje el cambio publicado.
+    // Un SIGKILL entre el merge y el guardado no pasa por aquí: lo resuelve recoverMergedApprovals al arrancar.
+    undo?.();
+    throw error;
+  }
+  logDecision(id, entry, status, commit, reason);
+  // Después de guardar: si saveState falla, la rama sigue y se puede reaprobar.
   removePreview(id);
   // main ya avanzó: si subir al hosting falla no se revierte (sería destructivo) ni se vuelve error HTTP; se reintenta con POST /api/publish.
   const publish = status === "approved" ? await publishSite(id) : null;
@@ -2800,11 +3068,19 @@ function lastApprovedId() {
   return approved.sort(([, a], [, b]) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]?.[0];
 }
 
+// A1: /preview y /original solo sirven estos tipos; el resto (.php, .sql, .bak...) da 404.
 const MIME_TYPES = {
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -2812,25 +3088,33 @@ const MIME_TYPES = {
   ".svg": "image/svg+xml",
   ".webp": "image/webp",
   ".ico": "image/x-icon",
-  ".avif": "image/avif"
+  ".avif": "image/avif",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf"
 };
+// .json sí (datos del sitio por fetch), salvo la configuración de herramientas.
+// shortcut: lista por nombre conocido; ampliarla si aparecen otros archivos de config en los sitios.
+const CONFIG_FILES = /^(package(-lock)?|composer|tsconfig.*|jsconfig|bower|\.?eslintrc|firebase|vercel|netlify|deno)\.json$/i;
 
 // shortcut: rutas absolutas del sitio ("/css/x.css") no funcionan bajo /preview/<id>/; usar un puerto o subdominio por vista previa si los sitios reales las usan.
-// /original/<id>/ sirve el sitio publicado mientras el cambio está pendiente, para comparar antes y después.
+// <id> es previewIdOf(id), nunca el que aprueba. /original/<id>/ sirve el sitio publicado mientras el cambio está pendiente, para comparar antes y después.
 function servePreview(req, res) {
   const { pathname } = new URL(req.url, "http://localhost");
   const [, kind, ...rest] = /^\/(preview|original)\/([a-z0-9-]+)(\/.*)?$/.exec(pathname) || [];
   const match = kind && [null, ...rest];
 
-  let entry;
+  let id;
   try {
-    entry = match && loadState()[match[1]];
+    const state = match ? loadState() : {};
+    id = Object.keys(state).find(key => state[key].status === "pending" && !isExpired(state[key]) && previewIdOf(key) === match[1]);
   } catch (error) {
     // Ruta sin contraseña: el detalle (rutas, estado.json) va al log, no a quien tenga el enlace.
     console.error(error);
     return send(res, 500, { error: authorized(req) ? error.message : "Error interno." });
   }
-  if (entry?.status !== "pending" || isExpired(entry)) {
+  if (!id) {
     return send(res, 404, { error: "Vista previa no encontrada." });
   }
 
@@ -2842,7 +3126,7 @@ function servePreview(req, res) {
   let root;
   let file;
   try {
-    root = fs.realpathSync(kind === "original" ? SITE_DIR : path.join(PREVIEW_DIR, match[1]));
+    root = fs.realpathSync(kind === "original" ? SITE_DIR : path.join(PREVIEW_DIR, id));
     const requested = decodeURIComponent(match[2]);
     file = fs.realpathSync(
       path.join(root, requested.endsWith("/") ? `${requested}index.html` : requested)
@@ -2870,17 +3154,17 @@ function servePreview(req, res) {
     res.writeHead(301, { Location: `${pathname}/` });
     return res.end();
   }
-  if (!fs.statSync(file).isFile()) {
+  if (!fs.statSync(file).isFile() || !MIME_TYPES[path.extname(file).toLowerCase()] || CONFIG_FILES.test(path.basename(file))) {
     return send(res, 404, { error: "Archivo no encontrado." });
   }
 
   const headers = {
-    "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
+    "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()],
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     // Origen opaco: el JS que escribió el modelo no puede llamar a la API como si fuera el servidor.
     "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups",
-    // El id secreto va en la URL: un enlace del sitio no debe llevárselo a otro dominio.
+    // Un enlace del sitio no debe llevarse a otro dominio la dirección de la vista previa.
     "Referrer-Policy": "no-referrer"
   };
   if (![".html", ".htm", ".css"].includes(path.extname(file).toLowerCase())) return pipeFile(res, file, headers);
@@ -2908,8 +3192,9 @@ function rootToPrefix(text, prefix) {
 // DTD propio (entidades o atributos por defecto) ni enlaces fuera del propio archivo, salvo imágenes data: rasterizadas).
 // En CSS, image-set("...") carga sin url() y "\75 rl(" es url( escapado: se rechazan.
 // Un DOCTYPE con [...] se reconoce como SVG para avisar que es inseguro, no que no es una imagen.
-const SVG_START = /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE[^>\[]*(?:\[[\s\S]*?\])?\s*>\s*)*<svg\b/i;
-const UNSAFE_SVG = /<(?:[^\s<>/:]+:)?(?:script|foreignObject|iframe|embed|object|handler|listener)\b|xhtml|<!DOCTYPE[^>]*\[|javascript:|\son[a-z]+\s*=|@import|(?:xlink:)?href\s*=\s*(?!["']?(?:#|data:image\/(?:png|jpe?g|gif|webp);))|url\(\s*(?!["']?#)|image-set\(|\\|<(?:[^\s<>/:]+:)?(?:set|animate\w*)\b(?:[^>"']|"[^"]*"|'[^']*')*\sattributeName\s*=\s*["']?\s*(?:[^\s"'>:]+:)?(?:href|on)/i;
+// Un solo DOCTYPE y cada comentario con un único cierre posible: con más caminos, un archivo de cientos de bytes congela el proceso.
+const SVG_START = /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*(?:<!DOCTYPE[^>\[]*(?:\[[^\]]*\]\s*)?>\s*(?:<!--(?:(?!-->)[\s\S])*-->\s*)*)?<svg\b/i;
+const UNSAFE_SVG = /<(?:[^\s<>/:]+:)?(?:script|foreignObject|iframe|embed|object|handler|listener)\b|xhtml|<!DOCTYPE(?:(?!<!DOCTYPE)[^>])*\[|javascript:|\son[a-z]+\s*=|@import|(?:xlink:)?href\s*=\s*(?!["']?(?:#|data:image\/(?:png|jpe?g|gif|webp);))|url\(\s*(?!["']?#)|image-set\(|\\|\sattributeName\s*=\s*(?:["']\s*)?(?:[^\s"'>:]+:)?(?:href|on)/i;
 // Entidades numéricas ("Dise&#xF1;o" de Illustrator) decodificadas: "&#106;avascript:" queda como javascript: y se detecta.
 const decodeNumeric = text => text.replace(/&#x([0-9a-f]+);?|&#(\d+);?/gi, (_, hex, dec) => {
   const code = hex ? parseInt(hex, 16) : Number(dec);
@@ -2927,8 +3212,8 @@ function imageSize(b, ext) {
       return ispe > 0 ? [b.readUInt32BE(ispe + 8), b.readUInt32BE(ispe + 12)] : null;
     }
     if (ext === "svg") {
-      const root = /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(b.toString("utf8"))?.[0] || "";
-      const number = name => Number(new RegExp(`\\s${name}\\s*=\\s*["']?\\s*([\\d.]+)(?:px)?\\s*["'\\s/>]`).exec(root)?.[1]);
+      const root = /<svg\b(?:[^<>"']|"[^"]*"|'[^']*')*>/i.exec(b.toString("utf8"))?.[0] || "";
+      const number = name => Number(new RegExp(`\\s${name}\\s*=\\s*(?:["']\\s*)?([\\d.]+)(?:px)?\\s*["'\\s/>]`).exec(root)?.[1]);
       const box = /\sviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(root);
       const size = number("width") && number("height") ? [number("width"), number("height")] : box && [Number(box[1]), Number(box[2])];
       return size?.every(n => n > 0) ? size.map(Math.round) : null;
@@ -3001,7 +3286,7 @@ function parseImage(image) {
   if (!ext && SVG_START.test(buffer.toString("utf8"))) {
     const svgText = decodeNumeric(buffer.toString("utf8"));
     // Se revisa como UTF-8: otro encoding declarado (ISO-2022-JP cambia de juego con ESC) o bytes de control harían que el navegador lea otra cosa.
-    const otherEncoding = /<\?xml[^>]*\bencoding\s*=\s*["']?(?!["'])(?!(?:utf-?8|us-ascii)["'\s?])/i.test(svgText) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(svgText);
+    const otherEncoding = /<\?xml[^<>]*\bencoding\s*=\s*["']?(?!["'])(?!(?:utf-?8|us-ascii)["'\s?])/i.test(svgText) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(svgText);
     // El navegador ignora tabs y saltos dentro de una URL: "java&#x09;script:" sigue siendo javascript:.
     if (otherEncoding || UNSAFE_SVG.test(svgText) || /javascript:/i.test(svgText.replace(/&(?:tab|newline);|[\t\n\r]/gi, ""))) {
       throw httpError(400, "El SVG trae scripts, eventos o enlaces externos; expórtalo como dibujo simple o súbelo como PNG.");
@@ -3010,7 +3295,13 @@ function parseImage(image) {
   }
 
   if (!ext) throw Object.assign(httpError(400, "Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG."), { skippable: true });
-  return { buffer, ext, name: attachmentName(image), size: imageSize(buffer, ext) };
+  const size = imageSize(buffer, ext);
+  // El SVG es vectorial: un viewBox grande es normal.
+  // shortcut: sin medidas legibles (null) se acepta, y un JPG con relleno, un AVIF en mosaico o un ICO con un PNG dentro pueden declarar menos de lo que miden; decodificar la imagen si llegan así.
+  if (ext !== "svg" && size && (Math.max(...size) > MAX_IMAGE_SIDE || size[0] * size[1] > MAX_IMAGE_PIXELS)) {
+    throw httpError(400, "Cada imagen debe tener como máximo 40 megapíxeles y 10.000 px por lado.");
+  }
+  return { buffer, ext, name: attachmentName(image), size };
 }
 
 // El nombre original solo orienta al agente ("logo.png"): se limpia para que no altere el prompt.
@@ -3074,14 +3365,36 @@ async function withLock(task) {
   }
 }
 
+// Tope total de un cambio, desde que toma el candado: cada llamada a Ollama tiene el suyo, pero juntas pueden pasar de 2 horas.
+const CHANGE_TIMEOUT_MS = (() => {
+  const raw = process.env.AGENT_CHANGE_TIMEOUT_MS;
+  const ms = Number(raw);
+  // Fuera de este rango setTimeout usa 1 ms y cancelaría todos los cambios al instante.
+  if (ms > 0 && ms <= 2 ** 31 - 1) return ms;
+  if (raw) console.warn(`AGENT_CHANGE_TIMEOUT_MS=${raw} no es un número entre 1 y 2147483647 ms: se ignora y se usan 20 min.`);
+  return 20 * 60 * 1000;
+})();
+
 function handleChange(instruction, images = [], id = undefined) {
   return withLock(async () => {
-    if (isGitRoot(SITE_DIR)) return changeInBranch(instruction, images, id);
-    // Sin git no hay vista previa ni aprobación: publicar directo solo si se pidió explícitamente.
-    if (process.env.AGENT_DIRECT_MODE !== "1") {
-      throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+    // Al vencer se aborta el trabajo y el error sube por los catch que restauran; el candado se suelta cuando terminan.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(Object.assign(
+      new Error(`El cambio tardó más de ${CHANGE_TIMEOUT_MS / 60000} minutos y se canceló`), { code: "CHANGE_TIMEOUT" }
+    )), CHANGE_TIMEOUT_MS);
+    change.signal = controller.signal;
+    try {
+      // await: sin él, el finally correría antes de terminar el cambio.
+      if (isGitRoot(SITE_DIR)) return await changeInBranch(instruction, images, id);
+      // Sin git no hay vista previa ni aprobación: publicar directo solo si se pidió explícitamente.
+      if (process.env.AGENT_DIRECT_MODE !== "1") {
+        throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+      }
+      return { ...(await performChange(instruction, SITE_DIR, images)), direct: true };
+    } finally {
+      clearTimeout(timer);
+      change.signal = undefined;
     }
-    return { ...(await performChange(instruction, SITE_DIR, images)), direct: true };
   });
 }
 
@@ -3093,8 +3406,11 @@ function startChange(instruction, images, base, ref, rawInstruction, skippedNote
   if (changeInProgress) {
     throw Object.assign(new Error("Ya hay un cambio en curso."), { code: "CHANGE_IN_PROGRESS" });
   }
-  if (isGitRoot(SITE_DIR)) assertSiteCommitted();
-  else if (process.env.AGENT_DIRECT_MODE !== "1") throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
+  if (isGitRoot(SITE_DIR)) {
+    assertSiteCommitted();
+    // Sin Retry-After: no se arregla solo, lo resuelve una persona.
+    if (siteConflict) throw Object.assign(httpError(409, SITE_CONFLICT), { code: "site_conflict" });
+  } else if (process.env.AGENT_DIRECT_MODE !== "1") throw httpError(409, "El sitio necesita un repo git para vista previa y aprobación");
 
   const id = newChangeId();
   const started = Date.now();
@@ -3183,8 +3499,8 @@ function logFailure(id, instruction, error, seconds) {
   }
 }
 
-// Un cambio en CPU tarda 2-5 min: a los 20 ya está colgado.
-const STUCK_CHANGE_MS = 20 * 60 * 1000;
+// Pasado el tope total (más 2 min para restaurar), el cambio debió cancelarse solo: si sigue, la cancelación no funcionó.
+const STUCK_CHANGE_MS = CHANGE_TIMEOUT_MS + 2 * 60 * 1000;
 // Uno o dos fallos pueden ser la solicitud; tres seguidos suelen ser el agente o Ollama.
 const MAX_CONSECUTIVE_FAILURES = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -3214,6 +3530,9 @@ async function healthReport() {
   } catch (error) {
     Object.assign(site, { ok: false, error: error.code === "ENOENT" ? "La carpeta del sitio no existe." : "La carpeta del sitio no se puede escribir." });
   }
+  // Solo informativo (sin 503): con conflicto el agente sigue sano, pero no acepta cambios nuevos.
+  try { site.head = isGitRoot(SITE_DIR) ? git(SITE_DIR, "rev-parse", "HEAD") : null; } catch { site.head = null; }
+  site.conflicto = siteConflict;
 
   const change = { running: changeInProgress };
   let entries = [];
@@ -3244,7 +3563,8 @@ async function healthReport() {
   // El marcador "Publicación interrumpida" de la que está en curso no es un fallo.
   // shortcut: mientras corre, lastOk/lastAt salen de la publicación anterior de otro cambio (el marcador pisa la de este id), guardar la previa si confunde.
   const lastPublish = entries.map(entry => entry.publish).filter(entry => entry && entry.at !== publishing?.at).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  const publish = { configured: Boolean(process.env.AGENT_PUBLISH_CMD), lastOk: lastPublish?.ok ?? null, lastAt: lastPublish?.at ?? null };
+  // Sin comando de publicación (piloto) el agente aprueba en main y el equipo publica a mano.
+  const publish = { configured: Boolean(process.env.AGENT_PUBLISH_CMD), ...(!process.env.AGENT_PUBLISH_CMD && { pilot: "modo piloto: no publica" }), lastOk: lastPublish?.ok ?? null, lastAt: lastPublish?.at ?? null };
   if (publishing) publish.running = true;
   if (lastPublish?.error) publish.lastError = String(lastPublish.error).slice(0, 200);
 
@@ -3326,14 +3646,18 @@ const server = http.createServer(async (req, res) => {
     return servePreview(req, res);
   }
 
-  if (req.method === "GET" && /^\/review\/[a-z0-9-]+$/.test(req.url)) {
+  const review = /^\/review\/([a-z0-9-]+)$/.exec(req.url);
+  if (req.method === "GET" && review) {
+    // La página sale igual con 404 (dice "No encontramos este cambio"); con estado.json dañado, la API da el error.
+    let known = true;
+    try { known = Boolean(loadState()[review[1]]); } catch {}
     return pipeFile(res, path.join(__dirname, "review.html"), {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       // Nadie puede incrustar la página y engañar al cliente para que pulse "Aceptar".
       "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer"
-    });
+    }, known ? 200 : 404);
   }
 
   const changeStatus = /^\/api\/change\/([a-z0-9-]+)$/.exec(req.url);
@@ -3349,16 +3673,21 @@ const server = http.createServer(async (req, res) => {
       // Sin error ni output: el cliente nunca ve el error técnico.
       const published = status !== "approved" || !entry.publish || publishingNow ? null
         : entry.publish.ok || Object.values(state).some(other => other.publish?.ok && Date.parse(other.publish.at) > Date.parse(entry.publish.at));
+      // Sin AGENT_PUBLISH_CMD (piloto) la página de revisión no promete publicar.
+      const publishes = Boolean(process.env.AGENT_PUBLISH_CMD);
       // Un enlace viejo reenviado no expone el pedido ni lo hecho; con contraseña o token se ve todo.
       // "!(… <=)" para que una entrada sin updatedAt (ageMs NaN) también se recorte.
       if (!authorized(req) && status !== "pending" && status !== "running" && !(ageMs(entry) <= CLIENT_VIEW_TTL_MS)) {
-        return send(res, 200, { id, status, published, publishing: publishingNow });
+        return send(res, 200, { id, status, published, publishing: publishingNow, publishes });
       }
       return send(res, 200, {
         id,
+        // Para /preview/ y /original/, que solo existen mientras está pendiente.
+        previewId: status === "pending" ? previewIdOf(id) : null,
         status,
         published,
         publishing: publishingNow,
+        publishes,
         instruction: entry.instruction,
         ref: entry.ref ?? null,
         explanation: entry.explanation || "",
@@ -3522,6 +3851,8 @@ const server = http.createServer(async (req, res) => {
     // Con la parte imposible mezclada el modelo tampoco hacía la posible: solo recibe esta y la otra se avisa.
     const split = splitImpossible(instruction);
     const notes = (split?.impossible || []).map(text => `No se hizo: "${text}". El agente solo edita lo que ya existe; agregar secciones o bloques nuevos no se puede.`);
+    // Aquí y no en runChange: la rama de la vista previa sale de HEAD, que ya debe traer lo de los devs.
+    await syncSite();
     const id = startChange(instruction, images, PUBLIC_URL?.origin || `http://${req.headers.host}`, ref, rawInstruction, [...notes, ...skipped], split?.possible);
     return send(res, 202, { id, statusUrl: `/api/change/${id}` });
   } catch (error) {
@@ -3535,7 +3866,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (error.status) {
-      return send(res, error.status, { success: false, applied: false, error: error.message });
+      return send(res, error.status, { success: false, applied: false, ...(error.code && { code: error.code }), error: error.message });
     }
 
     console.error(error);
@@ -3623,11 +3954,29 @@ function shutdown() {
 }
 
 if (require.main === module) {
+  // Con tickets el cliente aprueba en la vista previa; el modo directo cambiaría su sitio sin que lo vea.
+  if (process.env.AGENT_NOTIFY_URL && process.env.AGENT_DIRECT_MODE === "1") {
+    throw new Error("AGENT_DIRECT_MODE=1 no se puede usar con AGENT_NOTIFY_URL (tickets): cambiaría el sitio sin vista previa. Quita AGENT_DIRECT_MODE.");
+  }
+  // Los avisos llevan el enlace de revisión y van firmados: sin estas dos, el cliente no podría abrirlo o el receptor los rechazaría.
+  if (process.env.AGENT_NOTIFY_URL && !PUBLIC_URL) {
+    throw new Error("AGENT_NOTIFY_URL requiere AGENT_PUBLIC_URL: sin ella el enlace de revisión apunta a este equipo y no le abriría al cliente.");
+  }
+  if (process.env.AGENT_NOTIFY_URL && (process.env.AGENT_NOTIFY_SECRET || "").length < 16) {
+    throw new Error("AGENT_NOTIFY_URL requiere AGENT_NOTIFY_SECRET de al menos 16 caracteres.");
+  }
+  // Mejor no arrancar que rechazar cada pedido con 409: AGENT_SITE_DIR debe ser la raíz de su propio clon git.
+  if (process.env.AGENT_DIRECT_MODE !== "1" && !isGitRoot(SITE_DIR)) {
+    throw new Error(`AGENT_SITE_DIR (${SITE_DIR}) no es la raíz de un repo git propio: clona o copia el sitio y haz git init (deploy/RUNBOOK.md, paso 7). Nunca apuntes al sitio vivo del hosting.`);
+  }
   claimPidFile();
 
   try {
+    updatePreviewLinks();
     const interrupted = failInterruptedChanges();
     if (interrupted.length) console.log(`Cambios interrumpidos marcados como fallidos: ${interrupted.join(", ")}`);
+    const merged = recoverMergedApprovals();
+    if (merged.length) console.log(`Cambios ya unidos a main que faltaba marcar como aprobados: ${merged.join(", ")}`);
     notifyInterruptedPublishes();
     const orphans = cleanOrphanPreviews();
     if (orphans.length) console.log(`Ramas huérfanas eliminadas: ${orphans.join(", ")}`);
@@ -3635,8 +3984,9 @@ if (require.main === module) {
     // El servidor arranca igual; las rutas de cambios mostrarán el mismo error hasta que se arregle.
     console.error(`No se pudo limpiar vistas previas: ${error.message}`);
   }
+  syncSite();
 
-  // Las vistas previas caducan a la hora aunque nadie pida otro cambio; si hay uno en curso, se espera al siguiente minuto.
+  // Las vistas previas caducan (PENDING_TTL_MS) aunque nadie pida otro cambio; si hay uno en curso, se espera al siguiente minuto.
   setInterval(() => withLock(cleanOrphanPreviews).catch(() => {}), 60 * 1000);
 
   server.listen(PORT, "127.0.0.1", () => {
@@ -3647,11 +3997,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  forClient,
   buildEditorPrompt,
   stripUnrequestedTitle,
   limitToNamedPages,
   handleChange,
   failInterruptedChanges,
+  updatePreviewLinks,
   notifyInterruptedPublishes,
   collectSiteFiles,
   pruneBackups,

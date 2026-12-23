@@ -10,7 +10,7 @@ const REVIEW_HTML = fs.readFileSync(path.join(__dirname, "../agente/review.html"
 const CHAT_HTML = fs.readFileSync(path.join(__dirname, "../agente/chat.html"), "utf8");
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const pending = extra => ({
-  id: "abc", status: "pending", instruction: "Cambia el color del botón", explanation: "",
+  id: "abc", previewId: "vista", status: "pending", instruction: "Cambia el color del botón", explanation: "",
   modifiedFiles: ["css/styles.css"], reason: null, result: null, diff: null,
   expiresAt: new Date(NOW + 7 * 24 * 3600 * 1000).toISOString(), ...extra
 });
@@ -26,7 +26,7 @@ async function open(html, url, handler) {
   await page.route("**/*", async route => {
     const requestUrl = new URL(route.request().url());
     if (requestUrl.origin !== BASE) return route.abort();
-    // La vista previa es una página fija: con review.html dentro, el iframe se anidaría pidiendo /preview/abc/ sin fin.
+    // La vista previa es una página fija: con review.html dentro, el iframe se anidaría pidiendo /preview/vista/ sin fin.
     if (/^\/(preview|original)\//.test(requestUrl.pathname)) return route.fulfill({ contentType: "text/html", body: "<p>vista</p>" });
     if (!requestUrl.pathname.startsWith("/api/")) {
       return requestUrl.pathname.endsWith(".png") ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "text/html", body: html });
@@ -49,33 +49,48 @@ async function approve(page) {
 async function main() {
   browser = await chromium.launch({ headless: true });
 
-  console.log("\n--- Cambio solo de CSS: lista de archivos y caducidad ---");
+  console.log("\n--- Sin nombres de archivo para el cliente, y caducidad ---");
   let { page } = await open(REVIEW_HTML, "/review/abc", (route, url) => json(route, 200, pending()));
-  await page.locator("#archivos li").first().waitFor();
-  assert.equal(await page.isVisible("#resumen"), true, "sin explicación ni páginas, el resumen igual se ve");
-  assert.deepEqual(await page.locator("#archivos li").allTextContents(), ["css/styles.css"]);
+  await page.locator("#timer:not([hidden])").waitFor();
+  assert.equal(await page.locator("#archivos").count(), 0, "el cliente no ve la lista de archivos");
+  assert.equal(await page.isVisible("#resumen"), false, "sin explicación no hay resumen");
   assert.equal(await page.textContent("#timer"), "Caduca el 17 de enero de 2026 a las 12:00.");
   await page.context().close();
-  console.log("✓ Muestra css/styles.css y \"Caduca el 17 de enero de 2026 a las 12:00.\"");
+  console.log("✓ Sin lista de archivos y \"Caduca el 17 de enero de 2026 a las 12:00.\"");
 
   ({ page } = await open(REVIEW_HTML, "/review/abc", (route) =>
     json(route, 200, pending({ expiresAt: null, createdAt: "2026-01-09T08:30:00Z", modifiedFiles: ["index.html", "js/main.js"] }))));
   await page.locator("#timer:not([hidden])").waitFor();
   assert.equal(await page.textContent("#timer"), "Caduca el 16 de enero de 2026 a las 8:30.", "sin expiresAt: creación + 7 días");
-  assert.deepEqual(await page.locator("#archivos li").allTextContents(), ["index.html", "js/main.js"]);
-  // Los datos van con textContent: un nombre con HTML no se interpreta.
   await page.context().close();
   console.log("✓ Sin expiresAt calcula creación + 7 días.");
 
-  ({ page } = await open(REVIEW_HTML, "/review/abc", (route) =>
-    json(route, 200, pending({ modifiedFiles: ["<img src=x onerror=alert(1)>.css"] }))));
-  await page.locator("#archivos li").first().waitFor();
-  assert.equal(await page.locator("#archivos img").count(), 0);
-  assert.equal(await page.textContent("#archivos li"), "<img src=x onerror=alert(1)>.css");
+  console.log("\n--- Piloto (sin AGENT_PUBLISH_CMD): no promete publicar ---");
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => method === "GET"
+    ? json(route, 200, pending({ publishes: false }))
+    : json(route, 200, { success: true, status: "approved", published: null })));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.textContent("#approve"), "Aprobar");
+  assert.equal(await status(page), "Mira cómo queda y decide si lo apruebas.");
+  await page.click("#approve");
+  assert.equal(await page.textContent("#confirm-dialog h1"), "¿Aprobar el cambio?");
+  assert.equal(await page.textContent("#confirm-approve"), "Sí, aprobar");
+  await page.click("#confirm-approve");
+  await page.waitForFunction(() => /Aprobado/.test(document.querySelector("#status").textContent));
+  assert.equal(await status(page), "Aprobado. El equipo lo publicará en tu sitio.");
+  assert.doesNotMatch(await page.innerText("body"), /publicaremos|Sí, publicar|Aceptar y publicar/);
   await page.context().close();
-  console.log("✓ Los nombres de archivo se muestran como texto.");
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => method === "GET"
+    ? json(route, 200, pending({ publishes: true }))
+    : json(route, 200, { success: true, status: "approved", published: null })));
+  await page.locator("#approve:enabled").waitFor();
+  assert.equal(await page.textContent("#approve"), "Aceptar y publicar");
+  await approve(page);
+  await page.waitForFunction(() => /publicaremos/.test(document.querySelector("#status").textContent));
+  await page.context().close();
+  console.log("✓ publishes=false: \"Aprobar\" y \"Aprobado. El equipo lo publicará en tu sitio.\"; publishes=true sigue igual.");
 
-  console.log("\n--- 409 \"en curso\": reintenta cada 15 s hasta 4 veces ---");
+  console.log("\n--- 409 \"en curso\": reintenta cada 15 s hasta 120 veces (30 min) ---");
   let decisions = 0;
   let calls;
   ({ page, calls } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
@@ -86,24 +101,28 @@ async function main() {
   await page.locator("#approve:enabled").waitFor();
   await approve(page);
   await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
-  assert.match(await status(page), /^El agente está ocupado, reintenta en un minuto/);
+  assert.match(await status(page), /^El agente está ocupado con otro cambio\. Tu decisión se enviará sola cuando termine; no cierres esta página\.$/);
   assert.equal(await page.isDisabled("#approve"), true, "mientras reintenta, no se puede volver a pulsar");
   await page.clock.fastForward(14000);
   assert.equal(decisions, 1, "no reintenta antes de 15 s");
-  for (let i = 2; i <= 5; i++) {
+  for (let i = 2; i <= 121; i++) {
+    // El texto se borra para saber cuándo se procesó la respuesta (y quedó puesto el siguiente reintento).
+    await page.evaluate(() => { document.querySelector("#status").textContent = ""; });
     await page.clock.fastForward(1000);
-    await page.waitForTimeout(100);
+    await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
     assert.equal(decisions, i, `intento ${i}`);
+    if (i === 121) break;
+    assert.equal(await page.isDisabled("#approve"), true, `sigue desactivado en el intento ${i}`);
     await page.clock.fastForward(14000);
   }
   await page.clock.fastForward(60000);
   await page.waitForTimeout(100);
-  assert.equal(decisions, 5, "1 intento + 4 reintentos, y para");
+  assert.equal(decisions, 121, "1 intento + 120 reintentos, y para");
   assert.equal(await status(page), "El agente sigue ocupado. Intenta de nuevo en unos minutos.");
   assert.equal(await page.isEnabled("#approve"), true, "al rendirse vuelve a dejar decidir");
   assert.ok(calls.every(call => call === "GET /api/change/abc" || call === "POST /api/change/abc/approve"));
   await page.context().close();
-  console.log("✓ 1 intento + 4 reintentos cada 15 s; luego avisa y reactiva los botones.");
+  console.log("✓ 1 intento + 120 reintentos cada 15 s; luego avisa y reactiva los botones.");
 
   decisions = 0;
   ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
@@ -120,6 +139,49 @@ async function main() {
   assert.equal(decisions, 3);
   await page.context().close();
   console.log("✓ Si en un reintento ya está libre, se aprueba.");
+
+  const reasons = [];
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+    if (method === "GET") return json(route, 200, pending());
+    reasons.push([url, route.request().postDataJSON()]);
+    return reasons.length <= 6
+      ? json(route, 409, { success: false, error: "Ya hay un cambio en curso." })
+      : json(route, 200, { success: true, status: "rejected", reason: "El azul es muy oscuro" });
+  }));
+  await page.locator("#reject:enabled").waitFor();
+  await page.click("#reject");
+  await page.fill("#reason", "El azul es muy oscuro");
+  await page.click("#reason-form button[type=submit]");
+  await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate(() => { document.querySelector("#status").textContent = ""; });
+    await page.clock.fastForward(15000);
+    await page.waitForFunction(() => document.querySelector("#status").textContent);
+  }
+  assert.match(await status(page), /Tu comentario: “El azul es muy oscuro”/);
+  assert.deepEqual(reasons, Array(7).fill(["/api/change/abc/reject", { reason: "El azul es muy oscuro" }]));
+  await page.context().close();
+  console.log("✓ Rechazar con motivo: tras 6 respuestas 409 se envía, con el mismo motivo en cada intento.");
+
+  decisions = 0;
+  ({ page } = await open(REVIEW_HTML, "/review/abc", (route, url, method) => {
+    if (method === "GET") return json(route, 200, pending({ explanation: "Cambié el color del botón. ".repeat(80) }));
+    decisions++;
+    return json(route, 409, { success: false, error: "Ya hay un cambio en curso." });
+  }));
+  await page.setViewportSize({ width: 375, height: 500 });
+  await page.locator("#approve:enabled").waitFor();
+  await approve(page);
+  await page.waitForFunction(() => /ocupado/.test(document.querySelector("#status").textContent));
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const scrollY = await page.evaluate(() => window.scrollY);
+  assert.ok(scrollY > 500, `la página es larga y quedó al fondo (${scrollY})`);
+  await page.clock.fastForward(15000);
+  await page.waitForTimeout(200);
+  assert.equal(decisions, 2, "hubo otro intento");
+  assert.equal(await page.evaluate(() => window.scrollY), scrollY, "el reintento no mueve la pantalla");
+  await page.context().close();
+  console.log("✓ En el celular, los reintentos no mueven la pantalla.");
 
   console.log("\n--- Errores claros ---");
   const cases = [
@@ -156,8 +218,8 @@ async function main() {
     method === "GET" ? json(route, 200, pending()) : json(route, 409, { success: false, error: REBASED })));
   await page.locator("#approve:enabled").waitFor();
   // Espera la primera carga del iframe: así solo la recarga tras el 409 cumple el waitForRequest.
-  while (!page.frames().some(frame => frame.url().endsWith("/preview/abc/"))) await page.waitForTimeout(50);
-  const reloaded = page.waitForRequest(request => new URL(request.url()).pathname === "/preview/abc/", { timeout: 5000 });
+  while (!page.frames().some(frame => frame.url().endsWith("/preview/vista/"))) await page.waitForTimeout(50);
+  const reloaded = page.waitForRequest(request => new URL(request.url()).pathname === "/preview/vista/", { timeout: 5000 });
   await approve(page);
   await page.waitForFunction(text => document.querySelector("#status").textContent === text, REBASED);
   assert.equal(await page.isEnabled("#approve"), true);

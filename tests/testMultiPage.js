@@ -148,6 +148,165 @@ const edit = (file, from, to) => {
     assert.match(read("index.html"), /<title>Inicio \| Mi Empresa<\/title>/);
     console.log("✓ El cambio se copia a las 4 páginas sin tocar <title> ni <h1>.");
 
+    console.log("\n--- Menú pedido en una sola página: se avisa que cambió en más ---");
+    for (const [request, avisa] of [["En la portada cambia el enlace del menú Contacto por Escríbenos", true], ["En el menú cambia el enlace Contacto por Escríbenos", false]]) {
+      resetSite();
+      scenario = { plan: [edit("index.html", ">Contacto</a>", ">Escríbenos</a>")] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      assert.deepEqual([...result.modifiedFiles].sort(), PAGES);
+      assert.equal(/también se ve en otras páginas/.test(result.explanation), avisa, `${request}: ${result.explanation}`);
+    }
+    console.log("✓ La explicación dice que también se ve en otras páginas.");
+
+    console.log("\n--- El modelo edita él mismo el menú o el pie de varias páginas ---");
+    const nombre = file => edit(file, ">Contacto</a>", ">Hablemos</a>");
+    const numero = file => edit(file, "555-1234<", "555-0000<");
+    for (const [request, plan, changed, avisa] of [
+      ["En la página de servicios cambia el texto \"Contacto\" del menú por \"Hablemos\"", ["servicios.html", "index.html", "blog/post.html"].map(nombre), PAGES, true],
+      ["En la portada cambia el texto \"Contacto\" del menú por \"Hablemos\"", PAGES.map(nombre), PAGES, true],
+      ["En la página de servicios cambia el texto \"Contacto\" del menú por \"Hablemos\"", [nombre("servicios.html")], ["servicios.html"], false],
+      ["En contacto.html y en servicios.html pon el teléfono 555-0000 en el pie", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["En contacto.html y servicios.html cambia el teléfono del pie a 555-0000", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["En la página de contacto y la de servicios cambia el teléfono del pie a 555-0000", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["En la página de contacto y de servicios cambia el enlace \"Contacto\" del menú por \"Hablemos\"", ["contacto.html", "servicios.html"].map(nombre), ["contacto.html", "servicios.html"], false],
+      ["En la página de contacto y la de servicios cambia el enlace \"Contacto\" del menú por \"Hablemos\"", ["contacto.html", "index.html"].map(nombre), PAGES, true],
+      ["Solo en la página de contacto pon el teléfono 555-0000 en el pie", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], true]
+    ]) {
+      resetSite();
+      scenario = { plan };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result));
+      assert.deepEqual([...result.modifiedFiles].sort(), changed, request);
+      assert.equal(/también se ve en otras páginas/.test(result.explanation), avisa, `${request}: ${result.explanation}`);
+    }
+    console.log("✓ Si tocó páginas no pedidas, el menú queda igual en todas y se avisa; las pedidas no se copian a más.");
+
+    console.log("\n--- El mismo texto en el menú y en el pie: solo se copia donde se cambió ---");
+    const same = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", "<footer><h4>Contacto</h4>")]));
+    for (const [request, where] of [["En el menú cambia el enlace Contacto por Escríbenos", ">Contacto</a>"], ["En el pie cambia el título Contacto por Escríbenos", ">Contacto</h4>"]]) {
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), same[file]);
+      const to = where.replace("Contacto", "Escríbenos");
+      scenario = { plan: [{ file: "index.html", content: same["index.html"].replace(where, to) }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      for (const file of PAGES) assert.equal(read(file), same[file].replace(where, to), `${request}: ${file}`);
+    }
+    console.log("✓ Cambiar el menú no toca el pie, ni al revés.");
+
+    console.log("\n--- El mismo <a> en el menú y en el pie: se cambia el de la zona que nombra el pedido ---");
+    const link = file => `<a href="${file.includes("/") ? "../" : ""}contacto.html">Contacto</a>`;
+    const twins = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", `<footer>${link(file)}`)]));
+    for (const [request, zone] of [
+      ["En el menú cambia el enlace Contacto por Escríbenos", "nav"],
+      ["En la barra de menú cambia el enlace Contacto por Escríbenos", "nav"],
+      ["Menú: cambia el enlace Contacto por Escríbenos", "nav"],
+      ["En el pie de página cambia el enlace Contacto por Escríbenos", "footer"],
+      ["Cambia el enlace Contacto por Escríbenos en el menú y en el pie", null],
+      ["Cambia el enlace Contacto por Escríbenos", null]
+    ]) {
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), twins[file]);
+      scenario = { plan: [{ file: "index.html", edits: [{ find: link("index.html"), replace: link("index.html").replace("Contacto", "Escríbenos") }] }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, Boolean(zone), `${request}: ${JSON.stringify(result.message)}`);
+      for (const file of PAGES) {
+        const expected = zone ? twins[file].replace(new RegExp(`<${zone}>[^]*</${zone}>`), part => part.replace(">Contacto<", ">Escríbenos<")) : twins[file];
+        assert.equal(read(file), expected, `${request}: ${file}`);
+      }
+    }
+    console.log("✓ Solo cambia esa zona en las 4 páginas; si nombra las dos o ninguna, se rechaza como antes.");
+
+    // Un restaurante con página "Menú": el título no es el enlace del menú.
+    const carta = original["servicios.html"].replace("</nav>", "<a href=\"menu.html\">Menú</a></nav>").replace("Nuestros servicios", "Menú");
+    for (const [request, applied] of [
+      ["En la página del menú cambia el título Menú por Carta", false],
+      ["En menu.html cambia el título principal \"Menú\" por \"Carta\"", false],
+      ["En el pie y menú cambia Menú por Carta", false],
+      ["En la página del menú cambia el enlace Menú del menú por Carta", true]
+    ]) {
+      resetSite();
+      fs.writeFileSync(path.join(siteDir, "menu.html"), carta);
+      scenario = { plan: [{ file: "menu.html", edits: [{ find: ">Menú</", replace: ">Carta</" }] }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, applied, `${request}: ${JSON.stringify(result.message)}`);
+      assert.equal(read("menu.html"), applied ? carta.replace(">Menú</a>", ">Carta</a>") : carta, request);
+    }
+    console.log("✓ \"La página del menú\" y \"el título Menú\" no se toman por el menú de navegación.");
+
+    console.log("\n--- Teléfono arriba en una página y en el pie de las otras: cambia en todas ---");
+    const tel = "<a href=\"tel:5551234\">555-1234</a>", telNuevo = "<a href=\"tel:5559999\">555-9999</a>";
+    const arriba = { ...original, "index.html": original["index.html"].replace(tel, "").replace("<header>", `<header>${tel}`) };
+    // Si index lo tiene en las dos zonas y solo se pide el pie, las otras tampoco cambian arriba.
+    const enLosDos = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<header>", `<header>${tel}`)]));
+    for (const [request, pages, from, to] of [
+      ["Cambia el teléfono 555-1234 por 555-9999", arriba, tel, telNuevo],
+      ["Cambia el teléfono a 555-9999 en todas las páginas", arriba, tel, telNuevo],
+      ["Cambia el teléfono 555-1234 por 555-9999 en el encabezado y en el pie", arriba, tel, telNuevo],
+      ["En el pie cambia el teléfono 555-1234 por 555-9999", enLosDos, `Tel: ${tel}`, `Tel: ${telNuevo}`]
+    ]) {
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), pages[file]);
+      scenario = { plan: [{ file: "index.html", content: pages["index.html"].replace(from, to) }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      for (const file of PAGES) assert.equal(read(file), pages[file].replace(from, to), `${request}: ${file}`);
+    }
+    console.log("✓ El teléfono no queda a medias.");
+    // Si se pide el pie, o el dato es un año, el encabezado de contacto.html no cambia.
+    for (const [request, was, now] of [
+      ["En el pie cambia el teléfono 555-1234 por 555-9999", tel, telNuevo],
+      ["En el pie actualiza el año a 2025", "<b>2024</b>", "<b>2025</b>"],
+      ["Actualiza el año a 2025", "<b>2024</b>", "<b>2025</b>"]
+    ]) {
+      const pages = Object.fromEntries(PAGES.map(file => [file, original[file].replace(tel, "").replace("<footer>", `<footer><p>${was}</p>`)]));
+      pages["contacto.html"] = pages["contacto.html"].replace("<header>", `<header><p>${was}</p>`);
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), pages[file]);
+      const change = html => html.replace(`<footer><p>${was}</p>`, `<footer><p>${now}</p>`);
+      scenario = { plan: [{ file: "index.html", content: change(pages["index.html"]) }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      for (const file of PAGES) assert.equal(read(file), change(pages[file]), `${request}: ${file}`);
+    }
+    console.log("✓ Un cambio del pie no toca el encabezado de otra página.");
+
+    console.log("\n--- Cambio que la inspección no mide (outline-color): el verificador ve esa página ---");
+    const aviso = original["contacto.html"].replace("</head>", "<style>.aviso { outline-color: #ffcc00; }</style></head>").replace("<p>Horario", "<p class=\"aviso\">Horario");
+    const cssAviso = `${original["css/styles.css"]}\n.aviso { outline-color: #ffcc00; }\n`;
+    for (const [file, plan] of [
+      ["contacto.html", { edits: [{ find: ".aviso { outline-color: #ffcc00; }", replace: ".aviso { outline-color: #00aa55; }" }] }],
+      ["contacto.html", { content: aviso.replace("#ffcc00", "#00aa55") }],
+      ["css/styles.css", { edits: [{ find: ".aviso { outline-color: #ffcc00; }", replace: ".aviso { outline-color: #00aa55; }" }] }]
+    ]) {
+      resetSite();
+      fs.writeFileSync(path.join(siteDir, "contacto.html"), aviso);
+      if (file.endsWith(".css")) {
+        fs.writeFileSync(path.join(siteDir, "contacto.html"), aviso.replace(/<style>.*<\/style>/, ""));
+        fs.writeFileSync(path.join(siteDir, file), cssAviso);
+      }
+      scenario = { plan: [{ file, ...plan }] };
+      result = await handleChange("En contacto.html cambia el outline-color de .aviso de #ffcc00 a #00aa55");
+      assert.equal(result.applied, true, JSON.stringify(result));
+      assert.match(prompts.verify[0], /INSPECCIÓN DESPUÉS:\n\{"contacto\.html":/, "la página cambiada, no index.html");
+      assert.match(prompts.verify[0], new RegExp(`"file":"${file}","antes":\\[[^\\]]*#ffcc00[^\\]]*\\],"despues":\\[[^\\]]*#00aa55`));
+    }
+    assert.doesNotMatch(prompts.verify[0], /PÁGINAS MODIFICADAS: contacto/, "si esto falla, la inspección ya mide el outline-color");
+    console.log("✓ El verificador recibe contacto.html y el código que cambió.");
+
+    console.log("\n--- Fondo de un <p> cambiado en el CSS: la inspección lo mide ---");
+    resetSite();
+    fs.writeFileSync(path.join(siteDir, "contacto.html"), original["contacto.html"].replace("<p>Horario", "<p class=\"aviso\">Horario"));
+    fs.writeFileSync(path.join(siteDir, "css/styles.css"), `${original["css/styles.css"]}\n.aviso { background: #ffcc00; }\n`);
+    scenario = { plan: [{ file: "css/styles.css", edits: [{ find: ".aviso { background: #ffcc00; }", replace: ".aviso { background: #00aa55; }" }] }] };
+    result = await handleChange("En contacto.html cambia el color de fondo de .aviso de #ffcc00 a #00aa55");
+    assert.equal(result.applied, true, JSON.stringify(result));
+    const fondo = color => `"backgrounds":\\[\\{"className":"aviso","text":"Horario: 9 a 18","background":"${color}"`;
+    assert.match(prompts.verify[0], new RegExp(`INSPECCIÓN ANTES:[^]*${fondo("#ffcc00")}[^]*INSPECCIÓN DESPUÉS:[^]*${fondo("#00aa55")}`));
+    assert.match(prompts.verify[0], /PÁGINAS MODIFICADAS: contacto\.html\n/);
+    console.log("✓ El verificador ve el fondo viejo y el nuevo del <p>.");
+
     console.log("\n--- Pedido sobre una sola página: no se copia ---");
     resetSite();
     scenario = { plan: [edit("contacto.html", "555-1234<", "555-0000<")] };
@@ -350,6 +509,29 @@ const edit = (file, from, to) => {
     assert.ok("css/styles.css" in ctx.contextFiles, "un pedido de color lleva el CSS");
     ctx = selectContext("corrige la respuesta 2 del faq", { "index.html": big(35000), "faq.html": big(35000, "Preguntas") });
     assert.deepEqual(Object.keys(ctx.contextFiles), ["faq.html"]);
+    // La página nombrada no se queda fuera porque el texto diga "Fuentes"; un pedido de estilo sí lleva el CSS.
+    const conCss = { "index.html": big(14000), "servicios.html": big(14000, "Servicios"), "css/main.css": ".a{color:red}\n".repeat(3300) };
+    for (const [request, file] of [
+      ["En servicios.html cambia el título Servicios por Fuentes de agua", "servicios.html"],
+      ["En servicios.html cambia el título Fuentes de agua por Cascadas", "servicios.html"],
+      ['En servicios.html cambia "fondo de retiro" a "ahorro"', "servicios.html"],
+      ["En servicios.html cambia el color de fondo del título", "css/main.css"],
+      ["En servicios.html cambia el color de Servicios por rojo", "css/main.css"],
+      ["En servicios.html por favor cambia el color de fondo a azul", "css/main.css"],
+      ["En servicios.html cambia el negro por el color rojo", "css/main.css"],
+      ["Cambia los títulos por un color azul", "css/main.css"]
+    ]) assert.deepEqual(Object.keys(selectContext(request, conCss).contextFiles), [file], request);
+    // El texto citado es el nombre de otra página: la nombrada va primero.
+    const conFuentes = { ...conCss, "fuentes.html": big(14000, "Fuentes de agua") };
+    assert.deepEqual(Object.keys(selectContext("En la página de servicios cambia el texto \"Fuentes de agua\" por \"Cascadas\"", conFuentes).contextFiles)[0], "servicios.html");
+    // La otra página que menciona el pedido llega detrás de la nombrada, si cabe.
+    const dosPaginas = { "index.html": big(20000, "Inicio"), "servicios.html": big(15000, "Servicios"), "contacto.html": big(15000, "Contacto"), "blog.html": big(15000, "Blog"), "css/main.css": ".a{color:red}\n".repeat(700) };
+    for (const [request, expected] of [
+      ["En contacto.html y servicios.html cambia el horario a 9-18", ["contacto.html", "css/main.css", "servicios.html"]],
+      ["Copia el horario de servicios.html en contacto.html", ["contacto.html", "servicios.html", "css/main.css"]],
+      ["En la portada pon el mismo horario que tiene contacto.html", ["index.html", "contacto.html", "css/main.css"]],
+      ["Agrega a la página de servicios el teléfono y en blog.html también", ["blog.html", "servicios.html", "css/main.css"]]
+    ]) assert.deepEqual(Object.keys(selectContext(request, dosPaginas).contextFiles).sort(), expected.sort(), request);
     console.log("✓ CSS primero en pedidos de estilo; 'faq' elige faq.html.");
     const { singlePageRequest, IMAGE_HINT } = require("../agente/changeVerifier");
     assert.equal(singlePageRequest(`Cambia el logo${IMAGE_HINT}: x.png (como blog/post.html, escribe ../x.png)`, PAGES), false,

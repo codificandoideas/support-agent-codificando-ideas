@@ -48,7 +48,6 @@
     #modo-aviso.original { color: var(--naranja-hover); font-weight: 600; }
     details { font-size: .8rem; }
     summary { cursor: pointer; color: var(--gris); }
-    #archivos { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; color: var(--gris); }
     #limitaciones { margin: 0; padding-left: 1.1rem; }
     #diff { max-height: 40vh; overflow: auto; margin: .5rem 0 0; padding: .5rem; background: #f9fafb; border: 1px solid var(--borde); border-radius: 6px; white-space: pre; }
     dialog { border: 0; border-radius: 12px; max-width: 28rem; width: calc(100% - 2rem); padding: 1.25rem; box-shadow: 0 10px 30px rgb(0 0 0 / .2); }
@@ -84,8 +83,6 @@
       <section class="card" id="resumen" hidden>
         <h2>Lo que hicimos</h2>
         <p id="explanation"></p>
-        <!-- Un cambio solo de CSS o JS no tiene página que mostrar: al menos se ve qué archivos tocó. -->
-        <ul id="archivos" aria-label="Archivos cambiados"></ul>
       </section>
       <section class="card" id="faltantes" hidden><h2>No se pudo hacer</h2><ul id="limitaciones"></ul></section>
       <section class="acciones" id="acciones">
@@ -153,6 +150,11 @@
       publish_failed: "Aprobaste el cambio, pero aún no pudimos publicarlo en tu sitio. El equipo ya está avisado y lo resolverá.",
       fallback: "No hay nada que revisar en este enlace. Si tienes dudas, escribe al equipo."
     };
+    // Piloto (el agente sin AGENT_PUBLISH_CMD): el equipo publica a mano, así que no se promete publicar.
+    const PILOT = {
+      pending: "Mira cómo queda y decide si lo apruebas.",
+      approved: "Aprobado. El equipo lo publicará en tu sitio."
+    };
     // Respaldo para la API vieja, que no mandaba expiresAt: creación + 7 días.
     const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
     const GENERIC_ERROR = "Algo falló de nuestro lado. Intenta de nuevo en unos minutos; si sigue pasando, avísale al equipo.";
@@ -176,7 +178,8 @@
           .map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(" / ");
 
     function load() {
-      $("#preview").src = `/${view.mode}/${id}/${encodeURI(view.page)}`;
+      // Nunca el id de esta página: los scripts del sitio leen la dirección del iframe y podrían aprobar.
+      $("#preview").src = `/${view.mode}/${current.previewId}/${encodeURI(view.page)}`;
       $("#preview").title = view.mode === "original" ? "Tu página como está ahora" : "Vista previa del cambio";
       $("#modo-aviso").textContent = view.mode === "original"
         ? "Estás viendo tu página como está publicada ahora (sin el cambio)."
@@ -212,13 +215,8 @@
       const pending = change.status === "pending";
       $("#instruction").textContent = change.instruction;
       $("#explanation").textContent = change.explanation || "";
-      const files = change.modifiedFiles || [];
-      $("#archivos").replaceChildren(...files.map(file => {
-        const item = document.createElement("li");
-        item.textContent = file;
-        return item;
-      }));
-      $("#resumen").hidden = !change.explanation && !files.length;
+      // Sin lista de archivos: el cliente ve el cambio en la vista previa, no el código.
+      $("#resumen").hidden = !change.explanation;
       const lista = change.limitations || [];
       $("#limitaciones").replaceChildren(...lista.map(text => {
         const item = document.createElement("li");
@@ -226,9 +224,17 @@
         return item;
       }));
       $("#faltantes").hidden = !lista.length;
+      // publishes: false solo en piloto; una API vieja sin el campo conserva los textos de siempre.
+      const labels = change.publishes === false ? { ...LABELS, ...PILOT } : LABELS;
+      if (change.publishes === false) {
+        $("#approve").textContent = "Aprobar";
+        $("#confirm-dialog h1").textContent = "¿Aprobar el cambio?";
+        $("#confirm-dialog p").textContent = "El equipo lo publicará en tu sitio.";
+        $("#confirm-approve").textContent = "Sí, aprobar";
+      }
       // published: true (subido), false (falló la subida), null (sin AGENT_PUBLISH_CMD o dato viejo).
-      $("#status").textContent = change.status !== "approved" ? LABELS[change.status] || LABELS.fallback
-        : LABELS[change.publishing ? "publishing" : change.published === true ? "published" : change.published === false ? "publish_failed" : "approved"];
+      $("#status").textContent = change.status !== "approved" ? labels[change.status] || labels.fallback
+        : labels[change.publishing ? "publishing" : change.published === true ? "published" : change.published === false ? "publish_failed" : "approved"];
       if (change.status === "rejected" && change.reason) $("#status").textContent += ` Tu comentario: “${change.reason}”`;
       // Pasados 7 días de decidido, el servidor ya no manda el pedido a quien abre el enlace sin contraseña.
       $("#pedido").hidden = !change.instruction;
@@ -264,7 +270,8 @@
       load();
     }
 
-    // attempt: reintentos tras un 409 "en curso" (el agente está aplicando otro cambio); hasta 4, cada 15 s.
+    // attempt: reintentos tras un 409 "en curso" (el agente está aplicando otro cambio); hasta 120, cada 15 s
+    // (30 min: un cambio largo de 20 min más una publicación de 10 min).
     // Un 5xx o la red caída pueden llegar con la decisión ya aplicada: si ya no está pendiente, se muestra ese estado.
     async function settled() {
       const change = await fetch(`/api/change/${id}`).then(r => r.ok ? r.json() : null).catch(() => null);
@@ -275,9 +282,11 @@
 
     async function decide(action, reason, attempt = 0) {
       setButtons(false);
-      // En el celular el estado queda arriba, lejos de los botones: así se ve "Procesando…" o el error.
-      $("#status").scrollIntoView({ block: "nearest" });
-      if (!attempt) $("#status").textContent = "Procesando…";
+      if (!attempt) {
+        // En el celular el estado queda arriba, lejos de los botones: así se ve "Procesando…" o el error.
+        $("#status").scrollIntoView({ block: "nearest" });
+        $("#status").textContent = "Procesando…";
+      }
 
       let response;
       try {
@@ -303,8 +312,8 @@
         return show({ ...current, status: { aprobado: "approved", rechazado: "rejected", descartado: "expired" }[decided], diff: null });
       }
       if (response.status === 409 && /en curso/.test(data.error)) {
-        if (attempt < 4) {
-          $("#status").textContent = "El agente está ocupado, reintenta en un minuto. Lo intentaremos de nuevo solos.";
+        if (attempt < 120) {
+          $("#status").textContent = "El agente está ocupado con otro cambio. Tu decisión se enviará sola cuando termine; no cierres esta página.";
           return setTimeout(() => decide(action, reason, attempt + 1), 15000);
         }
         $("#status").textContent = "El agente sigue ocupado. Intenta de nuevo en unos minutos.";
@@ -325,6 +334,12 @@
         return setButtons(true);
       }
       show({ ...current, status: data.status, reason: data.reason, published: data.published, diff: null });
+      // Aprobado: el ticket del portal queda aceptado y esta pestaña ya no sirve. window.close solo funciona
+      // en la pestaña que abrió el portal (target=_blank); si el navegador no la deja cerrar, se avisa.
+      if (data.status === "approved") setTimeout(() => {
+        window.close();
+        $("#status").textContent += " Ya puedes cerrar esta pestaña y volver a tu ticket.";
+      }, 2500);
     }
 
     document.querySelectorAll("[data-modo]").forEach(button => button.addEventListener("click", () => {

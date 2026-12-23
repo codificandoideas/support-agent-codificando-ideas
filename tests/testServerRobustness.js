@@ -77,7 +77,7 @@ async function inProcessChecks() {
     return originalCreateReadStream(file, ...args);
   };
   try {
-    const broken = await request(port, "GET", `/preview/${id}/foto.png`);
+    const broken = await request(port, "GET", `/preview/${require("./changeResult").previewIdOf(id)}/foto.png`);
     assert.ok(streamOpened, "la prueba debe pasar por createReadStream");
     assert.equal(broken.status, 500);
   } finally {

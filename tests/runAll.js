@@ -2,6 +2,7 @@ const { spawnSync } = require("node:child_process");
 
 const tests = [
   "tests/testChangeIntegrity.js",
+  "tests/testForClient.js",
   "tests/testRestorationEdgeCases.js",
   "tests/testBackupIntegrity.js",
   "tests/testRestorationIsolation.js",
@@ -27,6 +28,7 @@ const tests = [
   "tests/testSizes.js",
   "tests/testBrowserRobustness.js",
   "tests/testOllamaTimeout.js",
+  "tests/testChangeTimeout.js",
   "tests/testAsyncChange.js",
   "tests/testVerifierBudget.js",
   "tests/testHttpInspection.js",
@@ -47,7 +49,8 @@ const tests = [
   "tests/testStartupConfig.js",
   "tests/testBeforeRetry.js",
   "tests/testReviewPhase3.js",
-  "tests/testFakeOllama.js"
+  "tests/testFakeOllama.js",
+  "tests/testSiteSync.js"
 ];
 
 let passed = 0;

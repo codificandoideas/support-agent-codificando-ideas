@@ -252,6 +252,64 @@ fail(texto, "index.html", "</p>", '</p><img src="assets/uploads/abc.png" alt="E"
 fail(texto, "index.html", "</p>", '</p><img src="https://evil.example/x.png" alt="E">');
 fail(texto, "index.html", '<img src="img/a.png" alt="A"></section>', '<img src="img/a.png" alt="A"><img src="img/a.png"></section>'); // repetida sin alt
 
+// Foto nueva en una <img> sin medidas: gemma agrega width/height. Agregarlas vale; quitar o mover las que había, no.
+const foto = '<img src="img/a.png" alt="A">', subida = 'src="assets/uploads/abc.png" alt="A';
+const sinMedidas = page(`<section>${foto}<p>x</p><img src="img/b.png" alt="B" width="90" height="60"></section>`);
+pass(sinMedidas, "index.html", foto, `<img ${subida} &quot;1&quot;" width="800" height="600">`, UPLOAD);
+pass(sinMedidas, "index.html", foto, `<img width="800" ${subida}">`, UPLOAD);
+for (const extra of ['width="0"', 'width="-5"', 'width="800" onload="alert(1)"', 'onclick="a width=1"', 'style="width:0"', 'width="800" width="700"']) {
+  fail(sinMedidas, "index.html", foto, `<img ${subida}" ${extra}>`, UPLOAD);
+}
+fail(sinMedidas, "index.html", ' width="90" height="60"', "");
+fail(sinMedidas, "index.html", `${foto}<p>x</p><img src="img/b.png" alt="B" width="90" height="60">`, '<img src="img/a.png" alt="A" width="90" height="60"><p>x</p><img src="img/b.png" alt="B">');
+// También en una tarjeta repetida, donde las posiciones no calzan.
+const conFotos = page('<ul><li><img src="img/a.png" alt="A"></li></ul>');
+pass(conFotos, "index.html", "</ul>", `<li><img ${subida}" width="800" height="600"></li></ul>`, UPLOAD);
+fail(conFotos, "index.html", "</ul>", `<li><img ${subida}" width="0"></li></ul>`, UPLOAD);
+
+// Un comentario sin cerrar dentro de un color o medida esconde el resto de la hoja.
+const conResto = { ...original, "css/s.css": ".a{color:red;margin:0}.b{display:flex}" };
+fail(conResto, "css/s.css", "color:red", "color:green/*");
+fail(conResto, "css/s.css", "margin:0", "margin:4px/*");
+pass(conResto, "css/s.css", "color:red", "color:green/* marca */");
+
+// Un comentario HTML sin cerrar esconde el resto de la página; uno que el sitio ya tenía no estorba.
+const conTitulo = page("<h1>Hola</h1><p>x</p>");
+fail(conTitulo, "index.html", "Hola", "Hola <!-- nota>");
+pass(conTitulo, "index.html", "Hola", "Hola <!-- nota --><!---->");
+pass(page("<h1>Hola</h1><p>x</p><!-- viejo>"), "index.html", "Hola", "Adiós");
+
+// Un @font-face o @import comentado no esconde la url() de otro dominio.
+for (const trampa of ["/*@font-face{*/", "/*@import*/"]) {
+  fail({ ...original, "css/s.css": "h1{color:red}p{margin:0}" }, "css/s.css", "h1{color:red}", `${trampa}h1{color:red;background:url(https://ejemplo.invalid/t.png)}`);
+}
+
+// Dentro de un url() sin comillas "/*" es parte de la ruta, no un comentario: no esconde la imagen que sigue.
+for (const url of ["url(../img/logo.png?/*)", "url(../img/logo.png/*)", "URL( ../img/a\\)/*)", "url(../img/a b/*)"]) {
+  const css = "h1{background:url(../img/logo.png)}";
+  const issues = editOnlyIssues({ ...original, "css/s.css": css }, [{ file: "css/s.css", content: css.replace("url(../img/logo.png)", () => `${url},url(https://ejemplo.invalid/t.png?*/)`) }]);
+  assert.ok(issues.some(issue => issue.includes("ejemplo.invalid")), `${url}: ${JSON.stringify(issues)}`);
+}
+pass({ ...original, "css/s.css": "h1{color:red;background:url(../img/logo.png)}" }, "css/s.css", "color:red", "color:blue/* url(viejo.png) */");
+
+// Bootstrap 3 inserta como HTML un data-target con "<".
+const conModal = page('<button data-target="#m">x</button><div id="m"></div>');
+fail(conModal, "index.html", '"#m"', '"<img src=x onerror=alert(1)>"');
+fail(conModal, "index.html", '"#m"', '"&lt;img src=x onerror=alert(1)>"');
+pass(conModal, "index.html", '"#m"', '".m"');
+// También por el href y el title; un title viejo con "<" no bloquea otros cambios.
+const conTip = page('<a href="#m" title="Ver">x</a><i title="a < b">y</i>');
+for (const malo of ["<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)>", "index.html?<img src=x onerror=alert(1)>"]) {
+  fail(conTip, "index.html", '"#m"', `"${malo}"`);
+  fail(conTip, "index.html", '"Ver"', `"${malo}"`);
+}
+pass(conTip, "index.html", '"Ver"', '"Ver más"');
+pass(conTip, "index.html", '>y<', '>z<');
+// Un "<" que no abre una etiqueta es texto: se puede poner, cambiar y quitar.
+pass(conTip, "index.html", '"a < b"', '"a y b"');
+pass(conTip, "index.html", '"Ver"', '"Talla &lt; 40"');
+for (const malo of ["</a", "<!-- ", "&lt;?x", "a < b <svg onload=alert(1)>"]) fail(conTip, "index.html", '"Ver"', `"${malo}"`);
+
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');
 pass(pic, "index.html", 'src="img/foto.jpg"', 'src="assets/uploads/abc.png"', UPLOAD);
@@ -311,6 +369,56 @@ fail(comentario, "index.html", "<!-- c -->", "<!-- a --!><img src=x onerror=aler
 fail(comentario, "index.html", "<!-- c -->", "<!---><img src=x onerror=alert(1)>-->");
 pass(comentario, "index.html", "<!-- c -->", "<!-- otro comentario -->");
 fail(comentario, "index.html", "</body>", '<img src=x onerror=alert(1) a=b"></body>'); // comilla suelta en un valor sin comillas
+// En <noscript>, <iframe>, <textarea> o <title> el navegador no lee comentarios ni comillas: el cierre escondido ahí deja correr lo que sigue.
+const crudo = page('<html><head><title>T</title><style>p { color: red; }</style></head><body><img src="img/a.png" alt="Foto"><textarea>t</textarea><iframe src="mapa.html">i</iframe><!-- <div class="viejo"><p>b</p></div> -->' +
+  '<noscript><p>n</p><picture><img src="img/a.png" alt="A"></picture><style>p { color: red; }</style></noscript></body></html>');
+const codigo = "<script>alert(1)</script>";
+fail(crudo, "index.html", "t</textarea>", `<!-- </textarea>${codigo} --></textarea>`);
+fail(crudo, "index.html", "T</title>", `T<!-- </title>${codigo} --></title>`);
+fail(crudo, "index.html", "<p>n</p>", `<p>n</p><!-- </noscript>${codigo} -->`);
+fail(crudo, "index.html", "i</iframe>", `<!-- </iframe>${codigo} --></iframe>`);
+fail(crudo, "index.html", 'alt="A"', `alt="</noscript>${codigo}"`);
+fail(crudo, "index.html", "<p>n</p>", `<p>n</p><img src="img/a.png" alt="</noscript>${codigo}">`);
+fail(crudo, "index.html", '<img src="img/a.png" alt="A">', `<source srcset="img/a.png" sizes="</noscript>${codigo}"><img src="img/a.png" alt="A">`);
+fail(crudo, "index.html", "</style></noscript>", `/* </noscript>${codigo} */</style></noscript>`);
+// "</style x>" también cierra el bloque.
+fail(crudo, "index.html", "</style></head>", "/* </style x><script>alert(1)</script x> */</style></head>");
+// En un <svg>, <style> no es texto: las etiquetas de su CSS corren.
+const svgStyle = page('<svg><style>.a { fill: red; }</style></svg><p>Hola</p><!-- <iframe src="mapa.html"></iframe> --><p>Fin</p>');
+fail(svgStyle, "index.html", "</style>", `/* ${codigo} */</style>`);
+fail(svgStyle, "index.html", "</style>", "/* <img src=x onerror=alert(1)> */</style>");
+pass(svgStyle, "index.html", "red", "blue");
+// El CSS entre <!-- y --> o en un CDATA se edita igual; sus marcas no se mueven ni entra código.
+for (const [open, close] of [["<!--", "-->"], ["<![CDATA[", "]]>"], ["<!--/*--><![CDATA[/*><!--*/", "/*]]>*/-->"]]) {
+  const css = `<style>${open}\n.a { fill: red; font-size: 12px; }\n/* <img src=x onerror=alert(1)> */\n${close}</style>`;
+  for (const files of [page(`<html><head>${css}</head><body><p>Hola</p></body></html>`), page(`<svg>${css}</svg>`), page(`<noscript>${css}</noscript>`)]) {
+    pass(files, "index.html", "red", "blue");
+    pass(files, "index.html", "12px", "16px");
+    fail(files, "index.html", "red; ", `red; /* ${close} */ `);
+    fail(files, "index.html", "red; ", "red; /* --!> */ ");
+    fail(files, "index.html", "red; ", `red; /* ${codigo} */ `);
+    fail(files, "index.html", "red; ", `red; /* </noscript>${codigo} */ `);
+    fail(files, "index.html", open, "");
+  }
+}
+// @media (400px<width) no abre una etiqueta, salvo en un <svg>: ahí el CSS puede ser un atributo que corre.
+for (const media of ["(400px<width)", "(400px<width<800px)", "(20em<inline-size)"]) {
+  const css = `<style>@media ${media} { .a { fill: red; font-size: 12px; } }</style>`;
+  const html = page(`<html><head>${css}</head><body><svg></svg></body></html>`);
+  pass(html, "index.html", "red", "blue");
+  pass(html, "index.html", "12px", "16px");
+  fail(html, "index.html", "red; ", `red; /* ${codigo} */ `);
+  fail(html, "index.html", "red; ", `red; /* </noscript>${codigo} */ `);
+  fail(html, "index.html", media, "(1px<height)");
+}
+fail(page("<svg><style>@media (400px<width) { .a { fill: red; } }</style></svg>"), "index.html", "red; ", "red; /* onfocus=alert(1) tabindex=0 autofocus */ ");
+// Tras un <p> el navegador ya no lee el CDATA: un ">" nuevo despertaría el <script> comentado que le sigue.
+fail(page("<svg><style>/* <p>nota</p> */<![CDATA[ .a { fill: red; } /* <script>alert(1)</script> */ ]]></style></svg>"), "index.html", "red; ", "red; /* > */ ");
+// Un mapa comentado que ya estaba se puede quitar; uno distinto no entra.
+pass(svgStyle, "index.html", '<!-- <iframe src="mapa.html"></iframe> -->', "");
+fail(svgStyle, "index.html", "mapa.html", "otro.html");
+pass(crudo, "index.html", '<!-- <div class="viejo"><p>b</p></div> -->', "");
+pass(crudo, "index.html", 'alt="A"', 'alt="Fachada"');
 const entidades = page('<img src="img/a.png" srcset="img/a.png 1x" alt="A">');
 fail(entidades, "index.html", "img/a.png 1x", "img/a.png?&#44;&#32;https://evil.example/x.png 2x");
 fail(entidades, "index.html", "img/a.png 1x", "img/a.png?&comma; https://evil.example/x.png 2x");
@@ -633,6 +741,20 @@ const brokenExif = Buffer.from(exif); brokenExif.writeUInt32LE(0xfffff, 10);
 assert.deepEqual(parseImage({ base64: Buffer.concat([jpg.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, brokenExif.length + 2]), brokenExif, jpg.subarray(2)]).toString("base64") }).size, [400, 300]);
 console.log("✓ Se leen las medidas de PNG, JPG (con orientación EXIF), GIF, WEBP, AVIF, ICO y SVG.");
 
+// Píxeles: hasta 40 MP y 10.000 px por lado, pese lo que pese el archivo.
+const sizedPng = (width, height) => { const b = Buffer.from(png); b.writeUInt32BE(width, 16); b.writeUInt32BE(height, 20); return { base64: b.toString("base64") }; };
+const tooBig = error => error.status === 400 && error.message === "Cada imagen debe tener como máximo 40 megapíxeles y 10.000 px por lado.";
+for (const size of [[8000, 5000], [10000, 4000]]) assert.deepEqual(parseImage(sizedPng(...size)).size, size);
+for (const size of [[8001, 5000], [10001, 10], [10, 10001]]) assert.throws(() => parseImage(sizedPng(...size)), tooBig, String(size));
+const bigJpg = Buffer.from(jpg); bigJpg.writeUInt16BE(9000, 13); bigJpg.writeUInt16BE(9000, 15);
+assert.throws(() => parseImage({ base64: bigJpg.toString("base64") }), tooBig);
+const bigWebp = Buffer.from(webp); bigWebp.writeUIntLE(13999, 24, 3); bigWebp.writeUIntLE(13999, 27, 3);
+assert.throws(() => parseImage({ base64: bigWebp.toString("base64") }), tooBig);
+assert.deepEqual(parseImage(svg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21000 29700"></svg>')).size, [21000, 29700]);
+assert.equal(parseImage({ base64: png.subarray(0, 12).toString("base64") }).size, null);
+assert.throws(() => parseAttachments({ images: [{ name: "enorme.png", ...sizedPng(14000, 14000) }, { name: "logo.png", ...sizedPng(640, 480) }] }, "cambia el logo"), tooBig);
+console.log("✓ Más de 40 megapíxeles o 10.000 px por lado da 400 (salvo SVG), aunque venga con otra imagen válida.");
+
 for (const bad of [
   { base64: Buffer.from("<svg onload=alert(1)>").toString("base64") },
   svg('<svg><script>alert(1)</script></svg>'),
@@ -656,6 +778,23 @@ for (const bad of [
   assert.throws(() => parseImage(bad), error => error.status === 400);
 }
 console.log("✓ Solo se aceptan PNG/JPG/GIF/WEBP/AVIF/ICO reales y SVG sin código, de hasta 2 MB.");
+
+// Un adjunto hecho para que una expresión regular se atasque congelaba el agente entero.
+const relleno = piece => piece.repeat(Math.ceil(500 * 1024 / piece.length));
+for (const text of ["<!-- a -->".repeat(45), "<!DOCTYPE a[]>".repeat(45), relleno("<!-- a -->"), "<!DOCTYPE" + " ".repeat(500 * 1024),
+  "<svg> attributeName=" + " ".repeat(500 * 1024), "<svg width=" + " ".repeat(500 * 1024) + ">",
+  ...["<!DOCTYPE", "<set ", "<?xml ", "<svg "].flatMap(piece => [relleno(piece), "<svg>" + relleno(piece)])]) {
+  const started = Date.now();
+  try { parseImage(svg(text)); } catch (error) { assert.equal(error.status, 400); }
+  assert.ok(Date.now() - started < 1000, `${text.slice(0, 30)}... tardó ${Date.now() - started} ms`);
+}
+for (const text of [
+  '<!-- a --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><!-- b -->\n<!-- c --><svg></svg>',
+  '\uFEFF<?xml version="1.0" encoding="utf-8"?>\n<!-- a -->\n<!DOCTYPE svg>\n<svg></svg>'
+]) assert.equal(parseImage(svg(text)).ext, "svg", text);
+for (const text of ['<?xml version="1.0" encoding="ISO-2022-JP"?><svg></svg>', '<svg><animate dur="1s" attributeName="xlink:href" to="x"/></svg>', '<svg><set to="x" attributeName = onclick /></svg>'])
+  assert.throws(() => parseImage(svg(text)), /scripts, eventos/, text);
+console.log("✓ Un adjunto con miles de comentarios, DOCTYPE o etiquetas repetidas responde en menos de 1 s.");
 
 // Plantillas con assets/css: ese CSS se lee; subidas, librerías y .min no.
 const plantilla = fs.mkdtempSync(path.join(os.tmpdir(), "edit-only-"));

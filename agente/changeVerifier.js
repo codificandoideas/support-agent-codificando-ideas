@@ -63,6 +63,9 @@ async function readOllamaStream(response, onChunk) {
     throw new Error("La respuesta de Ollama terminó sin done:true (incompleta).");
 }
 
+// Señal del tope total del cambio en curso (la pone handleChange). Una sola por proceso: el candado permite un cambio a la vez.
+const change = { signal: undefined };
+
 // gemma con temperatura baja a veces entra en bucle: Ollama corta con 500 "repeat limit" (o una línea de error en el stream) o done_reason "length".
 // Se reintenta una vez con algo más de variación; si vuelve a pasar, se avisa claro. Devuelve message.content.
 // Si un intento pasa de OLLAMA_TIMEOUT_MS en total, o de IDLE_MS sin datos tras el primer trozo, lanza AbortError (quien llama pone el mensaje).
@@ -70,10 +73,11 @@ async function readOllamaStream(response, onChunk) {
 async function chatOllama(messages) {
     let repeated = false;
     for (const options of [{ temperature: 0.1 }, { temperature: 0.3, repeat_penalty: 1.1 }]) {
+        change.signal?.throwIfAborted();
         const retry = options.temperature === 0.1;
         const controller = new AbortController();
         // Un prompt grande necesita más prefill en CPU: ~15 ms por token (≈4 caracteres) que pase de ~5k tokens.
-        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS + Math.max(0, JSON.stringify(messages).length - 20000) * 5);
+        const timeout = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS + Math.max(0, JSON.stringify(messages, (key, value) => key === "images" ? undefined : value).length - 20000) * 5);
         let idle;
         let finished = false;
         try {
@@ -85,7 +89,7 @@ async function chatOllama(messages) {
                 // todas las llamadas (otro valor recarga). La RAM de la laptop es justa: se baja con OLLAMA_KEEP_ALIVE.
                 // Con stream, la respuesta llega trozo a trozo y el tope de inactividad detecta un Ollama colgado a mitad de la generación.
                 body: JSON.stringify({ model: MODEL, keep_alive: KEEP_ALIVE, stream: true, think: false, format: "json", options: { ...options, num_ctx: NUM_CTX, num_predict: NUM_PREDICT }, messages }),
-                signal: controller.signal,
+                signal: change.signal ? AbortSignal.any([controller.signal, change.signal]) : controller.signal,
                 dispatcher: ollamaAgent
             }).catch(error => {
                 // Ollama apagado o inalcanzable: reintentar no sirve y el integrador necesita un código para reencolar.
@@ -164,6 +168,7 @@ function singlePageRequest(instruction, pages) {
         .some(match => names.has(match[1]));
 }
 
+const HOME = /^(?:portada|inicio|principal)$/;
 // Páginas que nombra la solicitud, con las mismas reglas que singlePageRequest (que sigue igual: propagateShared depende de él).
 // Para index solo "portada", "página de inicio" y "página principal": "principal" suelto es "título principal".
 function namedPages(instruction, pages) {
@@ -173,14 +178,24 @@ function namedPages(instruction, pages) {
     // "en contacto" / "en la contacto" solo cuenta si es exactamente una página existente que no es index ("en negrita" no);
     // no dentro de un texto citado ni en la locución "en contacto con".
     const others = new Set(htmlPages.map(pageName).filter(name => name !== "index"));
+    const plain = request.replace(/["“”«»'][^"“”«»']*["“”«»']/g, " ");
     const names = new Set([
-        ...[...request.replace(/["“”«»'][^"“”«»']*["“”«»']/g, " ").matchAll(/(?:^|[\s(])en (?:la |el )?([a-z0-9_-]+)(?![\w/-])(?! con\b)/g)].map(match => match[1]).filter(name => others.has(name)),
+        ...[...plain.matchAll(/(?:^|[\s(])en (?:la |el )?([a-z0-9_-]+)(?![\w/-])(?! con\b)/g)].map(match => match[1]).filter(name => others.has(name)),
         ...[...request.matchAll(/(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)].map(match => match[1])
     ]);
+    // "en contacto.html y servicios.html" o "la página de contacto y la de servicios": solo la primera lleva "en" o "página".
+    const listed = [...plain.matchAll(/(?:(?:^|[\s(])en|(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )\bpagina) ((?:(?:la|el|de|del|pagina|archivo) )*[\w./-]+(?:(?:, | y | e )(?:(?:en|la|el|de|del|pagina|archivo) )*[\w./-]+)+)(?![\w@./-])/g)].flatMap(match => {
+        // "En la portada, servicios debe ir en negrita": una coma sola no hace lista.
+        if (!/ (?:y|e) |\.html?\b.*, .*\.html?\b/.test(match[1])) return [];
+        const items = match[1].split(/, | y | e /).map(item => item.split(" ").pop().replace(/^\/|\.+$/g, ""));
+        const stop = items.findIndex(item => !/\.html?$/.test(item) && !others.has(item) && !HOME.test(item));
+        return stop === -1 ? items : items.slice(0, stop);
+    });
+    listed.filter(item => others.has(item)).forEach(item => names.add(item));
     // "en blog/index.html" es esa ruta; "en index.html" es la de la raíz si existe, y si no cualquier index.html.
-    const paths = [...request.matchAll(/(?:^|[\s(])en (?:la pagina |el archivo )?["']?\/?([\w./-]+\.html?)\b/g)].map(match => match[1]);
+    const paths = [...request.matchAll(/(?:^|[\s(])en (?:la pagina |el archivo )?["']?\/?([\w./-]+\.html?)\b/g)].map(match => match[1]).concat(listed.filter(item => /\.html?$/.test(item)));
     const byPath = file => paths.some(name => file.toLowerCase() === name || (!name.includes("/") && !htmlPages.some(page => page.toLowerCase() === name) && pageName(file) === pageName(name)));
-    const index = /(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )(?:portada|pagina (?:de inicio|principal))\b/.test(request);
+    const index = (listed.length > 1 && listed.some(item => HOME.test(item))) || /(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )(?:portada|pagina (?:de inicio|principal))\b/.test(request);
     return htmlPages.filter(file => byPath(file) || names.has(pageName(file)) || (index && /^index\.html?$/i.test(file)));
 }
 
@@ -420,7 +435,8 @@ const NUMBER = String.raw`\d{1,3}(?:[ .,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,
 // Todos los montos de un texto, normalizados ("15 mil" → 15000).
 const amountsIn = text => (String(text).replace(/(\d+)\s*mil\b/gi, "$1000").match(new RegExp(NUMBER, "g")) || []).map(amount);
 
-async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "", extraText = {}) {
+// edited: [{ file, antes, despues }] con el código que cambió en cada archivo; solo se usa si la inspección no notó nada.
+async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "", extraText = {}, edited = []) {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
     }
@@ -430,7 +446,13 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     const after = pagesOf(afterInspection);
     const changedPages = Object.keys(after).filter(file =>
         JSON.stringify(before[file]?.snapshot) !== JSON.stringify(after[file].snapshot));
-    const detailed = changedPages.length ? changedPages : Object.keys(after).slice(0, 1);
+    // Un cambio que la inspección no mide (el fondo de un <p>): se muestran las páginas editadas o las que nombra el pedido;
+    // con la primera, gemma lo rechazaba por ser otra página.
+    const own = edited.map(({ file }) => file).filter(file => after[file]);
+    const related = own.length ? own : namedPages(instruction, Object.keys(after));
+    const detailed = changedPages.length ? changedPages : related.length ? related : Object.keys(after).slice(0, 1);
+    const editedText = changedPages.length || !edited.length ? ""
+        : `CÓDIGO QUE CAMBIÓ EN LOS ARCHIVOS (comprobado; la inspección no mide esta propiedad, verifica con él):\n${JSON.stringify(edited).slice(0, 4000)}\n\n`;
     const unchanged = Object.keys(after).filter(file => !detailed.includes(file)).map(file => ({
         file,
         sinCambios: true,
@@ -451,7 +473,7 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     // La lista de PÁGINAS MODIFICADAS (con tope) y la segunda clave de cada página (va en ANTES y en DESPUÉS) también cuentan.
     const listed = fitList(changedPages, MAX_INSPECTION_CHARS / 12);
     const modifiedList = listed.join(", ") + (listed.length < changedPages.length ? ` y ${changedPages.length - listed.length} más` : "");
-    let budget = MAX_INSPECTION_CHARS - instruction.length - clientContent.length - modifiedList.length -
+    let budget = MAX_INSPECTION_CHARS - instruction.length - clientContent.length - modifiedList.length - editedText.length -
         detailed.reduce((total, file) => total + file.length + 4, 0);
     const pairs = detailed.map(file => [file, forModel(before[file]), forModel(after[file])]);
     const full = fitList(pairs, budget);
@@ -509,6 +531,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
                     (clientContent && `${clientContent}Marca como problema cualquier texto nuevo que contradiga el CONTENIDO OFICIAL DEL CLIENTE.\n\n`) +
                     // Solo se verifica tras aplicar cambios: si el DOM medido no cambió, el cambio está en algo que la inspección no mide.
                     `PÁGINAS MODIFICADAS: ${modifiedList || "ninguna visible en la inspección (los archivos sí cambiaron; no lo cuentes como problema solo por eso)"}\n\n` +
+                    editedText +
                     `INSPECCIÓN ANTES:\n${JSON.stringify(pick(0))}\n\n` +
                     `INSPECCIÓN DESPUÉS:\n${JSON.stringify(pick(1))}` +
                     (unchanged.length ? `\n\nOTRAS PÁGINAS:\n${JSON.stringify(fitList(unchanged, budget))}` : "")
@@ -681,6 +704,7 @@ module.exports = {
     pageName,
     clientRequest,
     chatOllama,
+    change,
     TIMEOUT_MINUTES,
     NUM_PREDICT,
     IMAGE_HINT,

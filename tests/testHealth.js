@@ -76,7 +76,7 @@ const ok = minutes => ({ status: "finished", instruction: "x", updatedAt: ago(mi
     assert.equal(result.json.editOnly, true);
     assert.equal(result.json.checks.ollama.ok, true);
     assert.equal(typeof result.json.checks.ollama.ms, "number");
-    assert.deepEqual(result.json.checks.site, { ok: true });
+    assert.deepEqual(result.json.checks.site, { ok: true, head: git("rev-parse", "HEAD"), conflicto: false });
     assert.deepEqual(result.json.checks.change, { running: false });
     assert.deepEqual(result.json.checks.backups, { withRetired: 0 });
     // Un respaldo con .retirados (no caduca) se cuenta para que alguien lo revise.

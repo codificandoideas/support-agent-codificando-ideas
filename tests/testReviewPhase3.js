@@ -39,7 +39,7 @@ const BASE = "http://agente.test";
 const REVIEW_HTML = fs.readFileSync(path.join(__dirname, "../agente/review.html"), "utf8");
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const pending = extra => ({
-  id: "abc", status: "pending", instruction: "Cambia el color del botón", explanation: "Cambié el color.",
+  id: "abc", previewId: "vista", status: "pending", instruction: "Cambia el color del botón", explanation: "Cambié el color.",
   modifiedFiles: ["index.html"], reason: null, result: null, diff: null,
   expiresAt: new Date(NOW + 7 * 24 * 3600 * 1000).toISOString(), ...extra
 });
@@ -223,7 +223,7 @@ async function main() {
     sinFecha: { status: "rejected", instruction: "Pon mi dirección", reason: "no" }
   }));
   const old = await get("viejo");
-  assert.deepEqual(old, { id: "viejo", status: "approved", published: true, publishing: false });
+  assert.deepEqual(old, { id: "viejo", status: "approved", published: true, publishing: false, publishes: false });
   assert.equal((await get("viejo", auth)).instruction, "Pon mi teléfono 555-1234", "con Bearer se ve todo");
   const basic = { Authorization: `Basic ${Buffer.from(`cliente:${TOKEN}`).toString("base64")}` };
   assert.equal((await get("viejo", basic)).instruction, "Pon mi teléfono 555-1234", "con la contraseña se ve todo");

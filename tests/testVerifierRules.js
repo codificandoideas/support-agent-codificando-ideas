@@ -112,6 +112,17 @@ async function main() {
   for (const text of ["pon el texto en negrita", "Cambia el título en index", "Cambia el título en blog/post.html", "cambia el texto en contactos"]) {
     assert.deepEqual(namedPages(text, ["index.html", "contacto.html", "blog.html"]), [], text);
   }
+  // En una lista solo la primera página lleva "en" o "página"; lo que no es una página la corta.
+  const lista = ["index.html", "contacto.html", "servicios.html", "blog.html", "blog/post.html"];
+  for (const [text, expected] of [
+    ["En contacto, servicios y blog.html cambia el horario", ["contacto.html", "servicios.html", "blog.html"]],
+    ["En la página de contacto y la de inicio cambia el horario", ["index.html", "contacto.html"]],
+    ["En contacto.html y blog/post.html.", ["contacto.html", "blog/post.html"]],
+    ["En servicios.html cambia Contacto y Blog del menú", ["servicios.html"]],
+    ["En servicios.html, contacto@sol.mx es el correo", ["servicios.html"]],
+    ["En la portada, servicios debe decir Trabajos", ["index.html"]],
+    ["Cambia el botón que lleva a la página de contacto y servicios", []]
+  ]) assert.deepEqual(namedPages(text, lista), expected, text);
   console.log("✓ namedPages con carpetas y con la portada como destino de enlace");
 
   const CASES = [

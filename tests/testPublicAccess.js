@@ -45,7 +45,7 @@ async function main() {
   const local = { Host: `127.0.0.1:${server.address().port}` };
 
   assert.equal((await call("GET", "/review/abc", { Host: "evil.example" })).status, 403);
-  assert.equal((await call("GET", "/review/abc", host)).status, 200, "la revisión del cliente no pide contraseña");
+  assert.equal((await call("GET", "/review/abc", host)).status, 404, "la revisión del cliente no pide contraseña");
   console.log("✓ El Host público se acepta, uno ajeno no.");
 
   for (const route of ["/", "/api/health", "/api/files"]) {

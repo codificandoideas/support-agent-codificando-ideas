@@ -9,6 +9,11 @@ const onlyWithName = (line, start) => {
   return !!match && NAME_TAIL.test(line.trim().slice(match[0].length));
 };
 
+// ¿La línea de debajo de una despedida pide algo? Verbo solo al inicio: "Miami, FL, USA" o "Este mensaje incluye..." son firma.
+// shortcut: lista corta de verbos y un aviso legal con "también" o que empiece por "elimine" se queda en el pedido; ampliar si un caso real se pierde.
+const FOLLOW_UP = /(?<!\p{L})(?:tambien|ademas|necesito|necesitamos|quiero|queremos|quisiera)(?!\p{L})|^[\s¿¡*-]*(?:(?:y|e|por favor|porfa|luego)[\s,]+)*(?:us(?:a|e|en|ar)(?=\s+\p{L})|(?:(?:cambi|quit|agreg|agregu|reemplaz|reemplac|actualiz|actualic|elimin|borr|cre|insert|modific|modifiqu|arregl|coloc|coloqu)(?:a|e|en|ar)|pon|ponga|pongan|poner|anad(?:e|an|ir)|sub(?:e|an|ir)|inclu(?:ye|yan|ir)|corri(?:ge|jan)|corregir|sustitu(?:ye|yan|ir))(?:me|nos|se|les?|l[oa]s?)*(?!\p{L}))/iu;
+const asksMore = line => !line.startsWith(">") && FOLLOW_UP.test(line.normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+
 function cleanTicket(text) {
   const lines = String(text).split(/\r?\n/);
   let kept = lines, changed = false;
@@ -21,10 +26,17 @@ function cleanTicket(text) {
       || (/^(El|On)\s/.test(t) && /^(escribió|wrote):$/i.test((kept[i + 1] || "").trim()))
       || /^-{3,}\s*(Original Message|Mensaje original)\s*-{3,}$/i.test(t)
       || (/^(De|From):\s*\S/i.test(t) && /^(Enviado|Sent|Fecha|Date)(\s+el)?:/i.test((kept[i + 1] || "").trim()))
-      || line === "--" || line === "-- "
-      || (i > first && onlyWithName(line, FAREWELL));
+      || line === "--" || line === "-- ";
   });
   if (cut !== -1) { kept = kept.slice(0, cut); changed = true; }
+
+  // Una despedida no corta si es el texto pedido ("pon en el pie:" + "Muchas gracias") o si más abajo sigue otro pedido.
+  // Va después del corte del hilo y sin mirar citas: un verbo del correo anterior no cuenta.
+  const lastText = kept.findLastIndex(line => line.trim());
+  const farewell = kept.findIndex((line, i) => i > first && onlyWithName(line, FAREWELL)
+    && !((kept[i - 1].trim() || i === lastText) && kept.slice(0, i).findLast(above => above.trim()).trim().endsWith(":"))
+    && !kept.slice(i + 1).some(asksMore));
+  if (farewell !== -1) { kept = kept.slice(0, farewell); changed = true; }
 
   // Tras el corte, solo el bloque citado del final es el hilo anterior; citas en medio ("cambia:\n> viejo\npor:\n> nuevo") son el pedido.
   const last = kept.findLastIndex(line => line.trim() && !line.startsWith(">"));
@@ -68,11 +80,16 @@ const CONCRETE = /["“”«»'‘’]|\d|#[0-9a-f]{3,8}\b|https?:\/\/|www\.|\b[
 // Nombrar algo del sitio, "algo: texto" o "que diga" ya dice qué cambiar.
 const OBJECT = /\b(titulos?|subtitulos?|textos?|botone?s?|enlaces?|menus?|imagen(es)?|fotos?|fotografias?|logos?|logotipos?|banners?|seccion(es)?|parrafos?|colore?s?|fondos?|fuentes?|letras?|tamanos?|telefonos?|correos?|direccion(es)?|horarios?|precios?|formularios?|mapas?|videos?|galerias?|contrastes?|iconos?|red(es)? social(es)?|pie)\b|:\s*\S|\bque diga\b/;
 
+// Todo el pedido es "cambiar algo genérico" sin decir cuál ni a qué ("Necesito cambiar una palabra", "cambia el color"):
+// el modelo inventaba el cambio. Cualquier palabra de más (el botón, "a Hola", "por X") lo deja pasar.
+const NO_TARGET = /^[¡¿]*(?:(?:hola|por favor|porfa|necesito|necesitamos|quiero|queremos|quisiera|me gustaria|nos gustaria|podrian|podrias|pueden|puedes|favor de)[\s,¡¿]+)*(?:cambia|cambiar|cambien|modifica|modificar|modifiquen|edita|editar|editen|actualiza|actualizar|actualicen|corrige|corregir|corrijan)\s+(?:(?:un|una|unos|unas|el|la|los|las|algun|alguna|algunos|algunas|otro|otra)\s+)?(?:palabras?|textos?|frases?|algo|cosas?|colore?s?|datos?|partes?|detalles?)(?:\s+(?:de|del|en)\s+(?:(?:la|el|mi|nuestra|nuestro)\s+)?(?:sitio|pagina|web|portada|inicio))?[\s,]*(?:por favor)?[\s.!?]*$/;
+
 function vagueRequest(text, hasImages) {
+  if (hasImages) return null;
+  const plain = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   const match = VAGUE.exec(text);
   // El verbo vago tiene que abrir el pedido (primeras 3 palabras): "cambia el logo, que se vea mejor" no es vago.
-  if (hasImages || !match || text.slice(0, match.index).trim().split(/\s+/).filter(Boolean).length >= 3 || CONCRETE.test(text)) return null;
-  if (OBJECT.test(text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase())) return null;
+  if (!NO_TARGET.test(plain) && (!match || text.slice(0, match.index).trim().split(/\s+/).filter(Boolean).length >= 3 || CONCRETE.test(text) || OBJECT.test(plain))) return null;
   return {
     message: "Necesitamos más detalles: dinos qué texto, imagen, color o enlace cambiar y cómo debe quedar.",
     example: "cambia el título de la portada a \"Bienvenidos a Casa Ana\" o pon el teléfono 555-123-4567 en el pie de página."
@@ -81,7 +98,8 @@ function vagueRequest(text, hasImages) {
 
 // Pedido mixto ("cambia X y agrega una sección"): la parte que crea algo nuevo se separa antes del modelo.
 const REQUEST_VERB = "(?:cambia|cambiar|cambien|pon|poner|pongan|agrega|agregar|agreguen|añade|quita|quitar|reemplaza|actualiza|elimina|borra|sube|usa|crea|inserta|incluye|haz|modifica|corrige)(?![\\p{L}])";
-const CLAUSE_BREAK = new RegExp(`(?:\\s+y\\s+|[,;.]\\s+|\\s*\\n\\s*)(?=${REQUEST_VERB})`, "giu");
+// Cada grupo de espacios se mira una sola vez, desde su inicio: con más caminos, cientos de saltos seguidos tardaban segundos.
+const CLAUSE_BREAK = new RegExp(`(?:(?<!\\s)\\s+y\\s+|[,;.]\\s+|(?<!\\s)(?=[^\\S\\n]*\\n)\\s+)(?=${REQUEST_VERB})`, "giu");
 // Lo citado (cerrado o no) no se parte: "Agrega una sección y listo" entre comillas es el texto a poner.
 const QUOTED = /"[^"]*(?:"|$)|“[^”]*(?:”|$)|«[^»]*(?:»|$)|(^|\s)['‘][^'‘’\n]*(?:['’](?=$|[\s\p{P}])|(?=\n|$))/gu;
 // Galería, video, mapa o menú solo con "nuevo/a": "agrega un mapa de cómo llegar" puede ser editar el que ya hay.

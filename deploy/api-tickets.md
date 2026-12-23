@@ -13,7 +13,7 @@ consulta `GET /api/change/<id>` cada minuto o dos hasta que el estado sea final
 (sin token: `401 { "error": "Falta la contraseña del agente." }`). Si el agente no tiene `AGENT_TOKEN`, solo
 acepta acceso local. `GET /api/change/<id>` y aprobar/rechazar no lo piden (los protege el id secreto), pero
 sin token `result` y `diff` vienen en `null`, y a los 7 días de decidido el GET devuelve solo
-`{ id, status, published, publishing }` (privacidad del enlace del cliente). Si el sistema de tickets consulta
+`{ id, status, published, publishing, publishes }` (privacidad del enlace del cliente). Si el sistema de tickets consulta
 después, debe mandar el Bearer.
 
 Rechazos antes de mirar la ruta (en este orden):
@@ -65,7 +65,9 @@ Limpieza del ticket: el pedido puede llegar tal cual del correo. Antes de usarlo
 `cambia:\n> viejo\npor:\n> nuevo`: ahí son parte del pedido), todo desde el hilo anterior (`El ... escribió:`, `On ... wrote:`, `-----Original Message-----`,
 `----- Mensaje original -----` o un par `De:`/`From:` + `Enviado:`/`Sent:`/`Fecha:`/`Date:`), desde una línea de
 firma `--`, desde una línea que sea solo una despedida (`Saludos`, `Un saludo`, `Atte.`, `Atentamente`,
-`Cordialmente`, `Gracias`, `Muchas gracias`, `Enviado desde mi ...`, con el nombre detrás) y la primera línea si es
+`Cordialmente`, `Gracias`, `Muchas gracias`, `Enviado desde mi ...`, con el nombre detrás; no corta si va justo debajo
+de una línea que termina en `:` o si más abajo otra línea pide algo: empieza con un verbo de pedido o dice `también`,
+`además`, `necesito`, `quiero` o `quisiera`) y la primera línea si es
 solo un saludo (`Hola Ana,`, `Buenos días`, `Estimados:`). Si se quitó algo, el estado guarda el texto original en
 `rawInstruction`; `instruction` (en el estado y en los avisos) es siempre el pedido limpio. Más de 10000
 caracteres crudos, o más de 3000 ya limpio, da el mismo `400` de instrucción.
@@ -85,6 +87,14 @@ esta imagen", "el logotipo adjunto") sale el `400` de siempre. Una imagen (por f
 debe convertirla a JPG o PNG o reducirla y reenviar. Sin `name`, o con los demás errores de imagen, el `400` es
 el de siempre. Una imagen subida que el cambio no usó no queda en el sitio.
 
+Qué hace el agente con cada imagen: la guarda en `assets/uploads/<aleatorio>.<ext>` y le dice al modelo su `name`,
+su tamaño y esa ruta. Las PNG, JPG y WEBP además se le **muestran** al modelo (campo `images` de Ollama, base64 sin
+`data:`, en el plan y en sus reparaciones; no en la revisión ni la verificación) para que sepa qué es (un logo, la
+foto del equipo...) y la ponga donde el cliente pide ("cambia el logo por esta imagen", "pon esta foto en el
+banner"). GIF, AVIF, ICO y SVG solo llegan con nombre y ruta. Sigue la regla del agente: reemplaza una imagen que ya
+existe; no agrega secciones ni etiquetas nuevas para ponerla. Aprovecha un modelo con visión (`ollama show <modelo>`
+lista `vision`; gemma4 la tiene); si el modelo rechaza `images`, el plan se repite solo con el texto.
+
 Respuestas:
 
 - `202 { "id", "statusUrl" }`: aceptado; el cambio corre en segundo plano (2-5 min en CPU).
@@ -100,14 +110,23 @@ Respuestas:
   - `Envía hasta 6 imágenes en "images".`
   - `Cada imagen debe traer base64 en texto.`
   - `Cada imagen debe pesar menos de 2 MB.`
+  - `Cada imagen debe tener como máximo 40 megapíxeles y 10.000 px por lado.` (no aplica a SVG)
   - `Solo se aceptan imágenes PNG, JPG, GIF, WEBP, AVIF, ICO o SVG.`
   - `El SVG trae scripts, eventos o enlaces externos; expórtalo como dibujo simple o súbelo como PNG.`
 - `409 { "success": false, "applied": false, "code": "CHANGE_IN_PROGRESS", "error": "Ya hay un cambio en curso." }`
   con cabecera `Retry-After: 60`: el agente hace un cambio a la vez; reintenta pasado ese tiempo.
   **Reenviar el mismo `ref` mientras corre su propio cambio también da este 409, no `duplicate`**: reintenta tras
   `Retry-After` y entonces sí recibirás `duplicate: true`.
-- Otros `409 { "success": false, "applied": false, "error" }`, **sin** `Retry-After` (los arregla el operador,
-  reintentar no sirve): el repo del sitio tiene cambios sin commit, está con HEAD separado, o el sitio no tiene repo git.
+- Otros `409 { "success": false, "applied": false, "code"?, "error" }`, **sin** `Retry-After` (los arregla el operador,
+  reintentar no sirve): el repo del sitio tiene cambios sin commit (`code: "site_uncommitted"`), está con HEAD separado
+  (`"detached_head"`), o el sitio no tiene repo git (sin `code`).
+- `409 { "success": false, "applied": false, "code": "site_conflict", "error" }`, **sin** `Retry-After`: el sitio del
+  agente y el repo del cliente (`origin/main`, donde suben los devs) divergieron. El agente no toca ninguno de los dos
+  hasta que una persona los una (ver RUNBOOK, alta del cliente). Es un aviso **solo para el operador**: no lo
+  muestres al cliente ni lo anotes en tickets, mensajes o cambios. El agente lo anota una vez en `historial.jsonl` y
+  lo muestra en `GET /api/health` (`checks.site.conflicto`). El puente del portal lee `code`: deja la fila de
+  `cambios` en `enviado` (sin cerrarla ni escribir al cliente), la cola de esa empresa queda frenada y reintenta cada
+  5 min sin gastar intentos hasta que el operador una los repos; lo deja en su log como `CONFLICTO DEL SITIO`.
 - `413 { "error": "La solicitud es demasiado grande." }`.
 - `500 { "success": false, "applied": false, "error" }`: error interno (p. ej. `estado.json` dañado).
 
@@ -117,17 +136,22 @@ aceptar un aviso con un `id` que aún no conoce y buscar el pedido por `ref`.
 
 ## GET /api/change/<id>
 
-`200` con `{ id, status, published, publishing, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
+`200` con `{ id, previewId, status, published, publishing, publishes, instruction, ref, explanation, modifiedFiles, reason, limitations, completedTasks, result, expiresAt, ttlMs, diff }`, o
 `404 { "error": "Cambio no encontrado." }`, o `500 { "error" }` si no se pudo leer el estado (sin token el texto
 es solo `Error interno.`). Los cambios decididos se borran a los 30 días (y su `ref` queda libre).
 `limitations` (lo que no se hizo, p. ej. un adjunto saltado) y `completedTasks` (lo que sí) son listas, vacías si
 no hay; van sin token. `published` es `true` (subido al hosting, también si lo cubrió una subida correcta
 posterior), `false` (falló la subida) o `null` (no está `approved`, no hay `AGENT_PUBLISH_CMD` o se está subiendo);
-`publishing` es `true` mientras se sube este cambio. `ttlMs` es el plazo total de la vista previa
+`publishing` es `true` mientras se sube este cambio. `publishes` es `false` sin `AGENT_PUBLISH_CMD` (piloto): la página
+de revisión dice "Aprobar" y "Aprobado. El equipo lo publicará en tu sitio." en vez de prometer publicar. `ttlMs` es el plazo total de la vista previa
 (`AGENT_PENDING_TTL_MS`) mientras está `pending`, si no `null`. `rawInstruction` (solo si se limpió el ticket) está en el estado, no en esta respuesta.
 Pedido mixto ("cambia el teléfono a 555-4321 y agrega una sección de testimonios"): la parte que crea algo nuevo
 se separa antes del modelo, que solo recibe la otra; `instruction` sigue siendo el pedido completo y cada parte
 separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también en `change.failed`.
+
+`previewId` (solo mientras está `pending`, si no `null`) es el id de `/preview/<previewId>/` y `/original/<previewId>/`:
+sirve para ver, no para decidir, porque los scripts del sitio lo leen en su propia dirección. Con él, esta ruta, aprobar,
+rechazar y `/review/` dan `404`; y con el `id` del cambio, `/preview/` y `/original/` dan `404`.
 
 `status`:
 
@@ -139,7 +163,7 @@ separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también 
 | `rejected` | rechazado; `reason` trae el motivo | sí |
 | `finished` | terminó sin vista previa: ya cumplido, modo directo o "no se pudo" (mira `result.success`) | sí |
 | `failed` | error técnico; `result.error` trae el detalle | sí |
-| `expired` | la vista previa caducó sin decisión (1 h por defecto, `AGENT_PENDING_TTL_MS`; un valor de más de 30 días o no finito usa 1 h) | sí |
+| `expired` | la vista previa caducó sin decisión (72 h por defecto, `AGENT_PENDING_TTL_MS`; un valor de más de 30 días o no finito usa 72 h) | sí |
 
 `result` (con token) es lo que antes devolvía el POST: `success`, `applied`, `status`, `message`/`error`,
 `previewUrl`, `reviewUrl`, `expiresAt` (si quedó pendiente), `direct` (modo directo), `seconds` y `httpStatus`
@@ -156,7 +180,10 @@ separada va al inicio de `limitations` (`No se hizo: "<frase>". ...`), también 
 - `needs_details`: el pedido empieza (en sus 3 primeras palabras) con un verbo vago ("mejora la portada",
   "hazla más bonita") y no trae ningún dato concreto ni nombra algo del sitio (título, botón, imagen, logo,
   color, teléfono, sección, pie...), ni `algo: texto` ni "que diga"; `message` pide detalles y `example` muestra
-  un pedido bueno. No se intentó nada. Ni este ni `not_spanish` cuentan en `GET /api/health` (racha de fallos ni
+  un pedido bueno. También es `needs_details` un pedido que solo pide cambiar algo genérico sin decir cuál ni a
+  qué ("Necesito cambiar una palabra", "cambia un texto", "quiero modificar algo", "cambia el color"); con
+  cualquier dato más ("cambia la palabra Hola por Bienvenidos", "cambia el color del botón a azul") pasa. No se
+  intentó nada. Ni este ni `not_spanish` cuentan en `GET /api/health` (racha de fallos ni
   `last24h.finished`).
 - sin `status`: otro "no se pudo" (revisión o verificación rechazada, plan inválido...) o un fallo técnico.
 - En el aviso `change.finished` un éxito sin `status` llega como `applied` (modo directo).
@@ -206,6 +233,7 @@ Códigos:
 | code | Evento | Significa |
 |---|---|---|
 | `OLLAMA_DOWN` | `change.failed` | el modelo no responde; reencola y reintenta en unos minutos |
+| `CHANGE_TIMEOUT` | `change.failed` | el cambio pasó del tope total (`AGENT_CHANGE_TIMEOUT_MS`, 20 min por defecto) y se canceló; el sitio queda como estaba. Pídelo de nuevo, más corto si se repite |
 | `DISK_FULL` | `change.failed` | el servidor se quedó sin disco; si fue al guardar el resultado llega después de su `change.pending`, `change.finished` o `change.not_possible` pero no los anula: un `change.pending` previo sigue aprobable (ver abajo) |
 | `interrupted` | `change.failed` | el agente se reinició a mitad del cambio; pídelo de nuevo |
 | `failed` | `change.failed` | cualquier otro error técnico |
@@ -226,7 +254,8 @@ queda en `running` hasta el próximo arranque, que lo marca `failed` y avisa `ch
 
 ### Firma, reintento y duplicados
 
-- Con `AGENT_NOTIFY_SECRET`, cada aviso lleva `X-Agente-Firma: sha256=<hex>`: HMAC-SHA256 del cuerpo crudo
+- `AGENT_NOTIFY_SECRET` (16+ caracteres) es obligatoria con `AGENT_NOTIFY_URL`: sin ella el agente no arranca.
+  Cada aviso lleva `X-Agente-Firma: sha256=<hex>`: HMAC-SHA256 del cuerpo crudo
   (tal cual llegó, antes de `JSON.parse`) con ese secreto. Compárala en tiempo constante (ejemplo en
   `deploy/agente.env.ejemplo`).
 - Cada intento espera hasta 10 s. Si falla (red o respuesta no 2xx) hay **un solo** reintento a los
@@ -253,13 +282,15 @@ manda los webhooks a tu receptor. Ctrl+C cierra todo y borra la copia. El result
 | Cambia el título a Hola ZZROMPE | change.failed |
 | Cambia el título a Hola ZZLENTO | tarda FAKE_SLOW_MS; un segundo POST da 409 + Retry-After (luego change.pending) |
 | Mejora el sitio | change.needs_details |
+| Necesito cambiar una palabra | change.needs_details |
 | Change the title on the home page to Hello | change.not_possible not_spanish |
 | Cambia el título a Hola y agrega una sección de testimonios | change.pending con limitations del pedido mixto |
 
-`FAKE_SLOW_MS` vale 90000 por defecto; `AGENT_PENDING_TTL_MS`, 600000 (10 min). El token debe tener al menos 16
+`FAKE_SLOW_MS` vale 90000 por defecto; `AGENT_PENDING_TTL_MS`, 600000 (10 min). Sin `AGENT_PUBLISH_CMD` arranca en
+modo piloto, como el real (`publishes: false`, "Aprobar", `published: null`); `AGENT_PUBLISH_CMD=true` simula publicar. El token debe tener al menos 16
 caracteres (lo exige `AGENT_PUBLIC_URL`).
 
 ## Límites conocidos
 
 - La vista previa no arregla el JS que arma rutas que empiezan con `/` (p. ej. `fetch("/datos.json")`): en
-  `/preview/<id>/` apuntan a la raíz del agente y fallan, aunque en el sitio publicado funcionen (#26).
+  `/preview/<previewId>/` apuntan a la raíz del agente y fallan, aunque en el sitio publicado funcionen (#26).

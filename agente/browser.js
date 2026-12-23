@@ -273,6 +273,12 @@ async function inspectSite(stage = "before", options = {}) {
                 // Mapas/videos, colores de párrafos, metadatos, destino de formularios y JSON-LD: cambios que no se ven en el texto.
                 iframes: Array.from(document.querySelectorAll("iframe"), frame => frame.getAttribute("src") || frame.getAttribute("data-src")),
                 paragraphColors: [...new Set(Array.from(document.querySelectorAll("p"), element => hex(getComputedStyle(element).color)))],
+                // Un aviso o tarjeta con fondo propio: sin medirlo, el verificador rechazaba el cambio de color pedido.
+                // shortcut: solo los primeros 30; en una página con más, el verificador decide con el código que cambió.
+                backgrounds: Array.from(document.querySelectorAll("p, div, li, span, article, aside, blockquote, td, th"),
+                    element => [element, hex(getComputedStyle(element).backgroundColor)])
+                    .filter(([, background]) => background !== "rgba(0, 0, 0, 0)").slice(0, 30)
+                    .map(([element, background]) => ({ className: element.getAttribute("class") || "", text: getText(element).slice(0, 60), background })),
                 meta,
                 forms: Array.from(document.querySelectorAll("form[action]"), form => form.getAttribute("action")),
                 jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]'), script => script.textContent.replace(/\s+/g, " ").trim().slice(0, 1500)),
@@ -387,6 +393,8 @@ async function inspectSite(stage = "before", options = {}) {
     try {
         const pages = {};
         for (const [i, file] of files.entries()) {
+            // Fuera del try: el tope total del cambio corta la inspección, no cuenta como una página que no cargó.
+            options.signal?.throwIfAborted();
             try {
                 pages[file] = await capped(file, i === 0);
             } catch (error) {
