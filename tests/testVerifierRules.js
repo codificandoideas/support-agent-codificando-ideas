@@ -120,6 +120,7 @@ async function main() {
     ["En contacto.html y blog/post.html.", ["contacto.html", "blog/post.html"]],
     ["En servicios.html cambia Contacto y Blog del menú", ["servicios.html"]],
     ["En servicios.html, contacto@sol.mx es el correo", ["servicios.html"]],
+    ["En la portada, servicios debe decir Trabajos", ["index.html"]],
     ["Cambia el botón que lleva a la página de contacto y servicios", []]
   ]) assert.deepEqual(namedPages(text, lista), expected, text);
   console.log("✓ namedPages con carpetas y con la portada como destino de enlace");

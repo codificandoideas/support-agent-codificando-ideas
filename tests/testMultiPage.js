@@ -200,6 +200,8 @@ const edit = (file, from, to) => {
     const twins = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", `<footer>${link(file)}`)]));
     for (const [request, zone] of [
       ["En el menú cambia el enlace Contacto por Escríbenos", "nav"],
+      ["En la barra de menú cambia el enlace Contacto por Escríbenos", "nav"],
+      ["Menú: cambia el enlace Contacto por Escríbenos", "nav"],
       ["En el pie de página cambia el enlace Contacto por Escríbenos", "footer"],
       ["Cambia el enlace Contacto por Escríbenos en el menú y en el pie", null],
       ["Cambia el enlace Contacto por Escríbenos", null]
@@ -241,6 +243,7 @@ const edit = (file, from, to) => {
     for (const [request, pages, from, to] of [
       ["Cambia el teléfono 555-1234 por 555-9999", arriba, tel, telNuevo],
       ["Cambia el teléfono a 555-9999 en todas las páginas", arriba, tel, telNuevo],
+      ["Cambia el teléfono 555-1234 por 555-9999 en el encabezado y en el pie", arriba, tel, telNuevo],
       ["En el pie cambia el teléfono 555-1234 por 555-9999", enLosDos, `Tel: ${tel}`, `Tel: ${telNuevo}`]
     ]) {
       resetSite();

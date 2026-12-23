@@ -185,6 +185,8 @@ function namedPages(instruction, pages) {
     ]);
     // "en contacto.html y servicios.html" o "la página de contacto y la de servicios": solo la primera lleva "en" o "página".
     const listed = [...plain.matchAll(/(?:(?:^|[\s(])en|(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )\bpagina) ((?:(?:la|el|de|del|pagina|archivo) )*[\w./-]+(?:(?:, | y | e )(?:(?:en|la|el|de|del|pagina|archivo) )*[\w./-]+)+)(?![\w@./-])/g)].flatMap(match => {
+        // "En la portada, servicios debe ir en negrita": una coma sola no hace lista.
+        if (!/ (?:y|e) |\.html?\b.*, .*\.html?\b/.test(match[1])) return [];
         const items = match[1].split(/, | y | e /).map(item => item.split(" ").pop().replace(/^\/|\.+$/g, ""));
         const stop = items.findIndex(item => !/\.html?$/.test(item) && !others.has(item) && !HOME.test(item));
         return stop === -1 ? items : items.slice(0, stop);

@@ -1643,7 +1643,7 @@ function zonedAt(original, find, instruction) {
   // "la página del menú" es menu.html (un restaurante), y en "el título Menú" es el texto: solo vale como lugar ("en el menú").
   const request = normalize(clientRequest(instruction)).replace(/\bpagina (?:de la |del |de )?menu\b|\bmenu\.html?\b/g, " ");
   const footer = /\bpie\b(?! de (?:foto|imagen))|\bfooter\b/.test(request);
-  if (footer ? /\bmenu\b|\bnav\b/.test(request) : !/\b(?:en|del|al|el) (?:el )?(?:menu|nav)\b/.test(request)) return -1;
+  if (footer ? /\bmenu\b|\bnav\b/.test(request) : !/\b(?:en|del|al|el|nuestro|(?:barra|enlace|boton|opcion) de) (?:el )?(?:menu|nav)\b|\bmenu principal\b|^\s*menu:/.test(request)) return -1;
   const hits = [...original.matchAll(SHARED_REGION)].filter(match => isFooter(match[0]) === footer).flatMap(match => {
     const spots = [];
     for (let at = match[0].indexOf(find); at !== -1; at = match[0].indexOf(find, at + 1)) spots.push(match.index + at);
@@ -1922,7 +1922,8 @@ function propagateShared(changes, originalFiles, instruction) {
     if (touched.length < 2 || touched.every(file => named.includes(file)) || /\b(?:solo|unicamente) (?:en|para)\b/.test(normalize(clientRequest(instruction)))) return changes;
   }
   const propagated = {};
-  const zoneAsked = /\bpie\b|\bfooter\b|\bmenu\b|\bnav\b|\bheader\b|\bencabezado\b/.test(normalize(clientRequest(instruction)));
+  const asked = normalize(clientRequest(instruction));
+  const zoneAsked = /\bpie\b|\bfooter\b/.test(asked) !== /\bmenu\b|\bnav\b|\bheader\b|\bencabezado\b/.test(asked);
 
   for (const { file, content } of changes) {
     if (path.extname(file).toLowerCase() !== ".html") continue;
