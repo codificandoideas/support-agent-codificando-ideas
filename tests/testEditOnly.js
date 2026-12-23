@@ -297,6 +297,14 @@ const conModal = page('<button data-target="#m">x</button><div id="m"></div>');
 fail(conModal, "index.html", '"#m"', '"<img src=x onerror=alert(1)>"');
 fail(conModal, "index.html", '"#m"', '"&lt;img src=x onerror=alert(1)>"');
 pass(conModal, "index.html", '"#m"', '".m"');
+// También por el href y el title; un title viejo con "<" no bloquea otros cambios.
+const conTip = page('<a href="#m" title="Ver">x</a><i title="a < b">y</i>');
+for (const malo of ["<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)>", "index.html?<img src=x onerror=alert(1)>"]) {
+  fail(conTip, "index.html", '"#m"', `"${malo}"`);
+  fail(conTip, "index.html", '"Ver"', `"${malo}"`);
+}
+pass(conTip, "index.html", '"Ver"', '"Ver más"');
+pass(conTip, "index.html", '>y<', '>z<');
 
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');

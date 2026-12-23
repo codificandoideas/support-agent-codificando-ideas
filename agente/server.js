@@ -662,7 +662,7 @@ function editableRemoved(tag, foreign) {
     }
     // Opcionales e inofensivos: se pueden poner o quitar. alt también (al repetir una tarjeta cuya <img> no tenía,
     // la copia lo lleva); quitarlo lo detecta noAlt. El href de <a> se valida aparte (linkTargets): un botón sin enlace puede recibirlo.
-    if (TEXT_ATTRS.has(attr) || attr === "alt" || (name === "a" && attr === "href") ||
+    if (attr === "alt" || (name === "a" && attr === "href") ||
       (IMAGE_TAGS.has(name) && (IMAGE_SET_ATTRS.includes(attr) || attr === "sizes"))) continue;
     // Un style que solo trae colores o fondos se puede poner (dar color a un <p> que lo heredaba); colorIssues valida el valor.
     if (attr === "style" && !cssSkeleton(value)) continue;
@@ -671,7 +671,8 @@ function editableRemoved(tag, foreign) {
       (attr === "name" && ["input", "textarea", "select"].includes(name))) continue;
     if (name === "a" && ((attr === "target" && /^_(?:blank|self)$/i.test(value)) ||
       (attr === "rel" && /^\s*(?:(?:noopener|noreferrer|nofollow)\s*)+$/i.test(value)))) continue;
-    if (DATA_TEXT_ATTRS.has(attr) && !value.includes("<")) continue;
+    // Un tooltip con html:true también inserta el title como HTML.
+    if ((TEXT_ATTRS.has(attr) || DATA_TEXT_ATTRS.has(attr)) && !value.includes("<")) continue;
     // Al subir un PNG para un <source media> (versión móvil), su type pasa de image/webp a image/png.
     if ((icon || name === "source") && attr === "type" && IMAGE_MIME.test(value)) continue;
     if (icon && ((attr === "sizes" && /^(?:\s*\d+x\d+)+\s*$|^any$/i.test(value)) || (attr === "color" && COLOR_VALUE.test(value)))) continue;
@@ -914,7 +915,8 @@ function linkDomains(href) {
 function safeHref(href, extraProtocols = []) {
   // El navegador decodifica entidades: "&#106;avascript:" o "javascript&colon;" serían javascript:.
   // Ya decodificadas: "&tab=reviews" de una URL real no es la entidad &tab;.
-  if (/&(?:#|colon;|tab;|newline;)/i.test(href)) return false;
+  // Con "<", Bootstrap 3 inserta el href de un modal o acordeón como HTML; una URL normal lo lleva como %3C.
+  if (/&(?:#|colon;|tab;|newline;)|</i.test(href)) return false;
   try {
     return ["http:", "https:", "mailto:", "tel:", "sms:", ...extraProtocols].includes(new URL(href, "https://sitio.local/").protocol);
   } catch {
