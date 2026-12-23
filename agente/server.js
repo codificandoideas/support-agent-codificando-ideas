@@ -838,8 +838,8 @@ function colorIssues(file, before, after) {
   const existing = new Set(old.map(decl => decl.join("\0")));
   return colorDecls(file, after).flatMap(([prop, value]) => {
     if (existing.has(`${prop}\0${value}`)) return [];
-    // Un paréntesis sin cerrar se traga las reglas siguientes.
-    const valid = value.split("(").length === value.split(")").length && /^[#\w\s,.%()/+*!-]*$/.test(value) &&
+    // Un paréntesis o un comentario sin cerrar se traga las reglas siguientes (los comentarios cerrados ya se quitaron).
+    const valid = !value.includes("/*") && value.split("(").length === value.split(")").length && /^[#\w\s,.%()/+*!-]*$/.test(value) &&
       (SIZE_PROP.test(prop) ? SIZE_VALUE.test(value) && !sizeHides(prop, value)
         // Una variable sigue siendo de lo que era: de color a color, de medida a medida (--gap: 1rem → 2rem); --display no cambia.
         : !prop.startsWith("--") || [COLOR_VAR, SIZE_VAR].some(kind => kind.test(value) && old.some(([name, previous]) => name === prop && kind.test(previous))));

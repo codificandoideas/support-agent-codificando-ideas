@@ -267,6 +267,12 @@ const conFotos = page('<ul><li><img src="img/a.png" alt="A"></li></ul>');
 pass(conFotos, "index.html", "</ul>", `<li><img ${subida}" width="800" height="600"></li></ul>`, UPLOAD);
 fail(conFotos, "index.html", "</ul>", `<li><img ${subida}" width="0"></li></ul>`, UPLOAD);
 
+// Un comentario sin cerrar dentro de un color o medida esconde el resto de la hoja.
+const conResto = { ...original, "css/s.css": ".a{color:red;margin:0}.b{display:flex}" };
+fail(conResto, "css/s.css", "color:red", "color:green/*");
+fail(conResto, "css/s.css", "margin:0", "margin:4px/*");
+pass(conResto, "css/s.css", "color:red", "color:green/* marca */");
+
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');
 pass(pic, "index.html", 'src="img/foto.jpg"', 'src="assets/uploads/abc.png"', UPLOAD);
