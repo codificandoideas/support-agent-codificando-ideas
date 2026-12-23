@@ -1592,6 +1592,9 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
         if (original.includes("\r\n")) replace = replace.replace(/\r?\n/g, "\r\n");
       }
     }
+    // "Contacto" suele estar igual en el menú y en el pie, y gemma no alarga el find: si el pedido nombra solo uno, es el de ahí.
+    const zoned = at !== -1 && original.indexOf(find, at + 1) !== -1 ? zonedAt(original, find, instruction) : -1;
+    if (zoned !== -1) [at, end] = [zoned, zoned + find.length];
     const moved = at === -1 && !looseTwice && rebasedEdit(edit, file, original, files);
     if (moved) {
       at = original.indexOf(moved.find);
@@ -1602,7 +1605,7 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
       missing.push(edit.find);
       problems.push(`el find ${cut(edit.find)} no aparece; ${closestLine(original, edit.find)}`);
     }
-    else if (looseTwice || original.indexOf(find, at + 1) !== -1) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
+    else if (looseTwice || (zoned === -1 && original.indexOf(find, at + 1) !== -1)) problems.push(`el find ${cut(edit.find)} aparece más de una vez; alárgalo con texto vecino para que sea único`);
     // Solo find/replace: un "at"/"end" que mande el modelo no puede mover el reemplazo.
     else {
       const found = original.slice(at, end);
@@ -1627,6 +1630,19 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
     pos = spot.end;
   }
   return { content: content + original.slice(pos), edits: effective };
+}
+
+// Posición de find dentro del menú o del pie, según cuál nombre el pedido; -1 si nombra los dos, ninguno, o ahí no está una sola vez.
+function zonedAt(original, find, instruction) {
+  const request = normalize(clientRequest(instruction));
+  const footer = /\bpie\b(?! de (?:foto|imagen))|\bfooter\b/.test(request);
+  if (footer === /\bmenu\b|\bnav\b/.test(request)) return -1;
+  const hits = [...original.matchAll(SHARED_REGION)].filter(match => isFooter(match[0]) === footer).flatMap(match => {
+    const spots = [];
+    for (let at = match[0].indexOf(find); at !== -1; at = match[0].indexOf(find, at + 1)) spots.push(match.index + at);
+    return spots;
+  });
+  return hits.length === 1 ? hits[0] : -1;
 }
 
 // Un find copiado de otra página (el nav de blog/post.html, con ../) se reescribe con las rutas de esta, solo si no hay duda:

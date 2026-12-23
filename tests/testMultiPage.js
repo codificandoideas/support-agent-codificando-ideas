@@ -172,6 +172,27 @@ const edit = (file, from, to) => {
     }
     console.log("✓ Cambiar el menú no toca el pie, ni al revés.");
 
+    console.log("\n--- El mismo <a> en el menú y en el pie: se cambia el de la zona que nombra el pedido ---");
+    const link = file => `<a href="${file.includes("/") ? "../" : ""}contacto.html">Contacto</a>`;
+    const twins = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", `<footer>${link(file)}`)]));
+    for (const [request, zone] of [
+      ["En el menú cambia el enlace Contacto por Escríbenos", "nav"],
+      ["En el pie de página cambia el enlace Contacto por Escríbenos", "footer"],
+      ["Cambia el enlace Contacto por Escríbenos en el menú y en el pie", null],
+      ["Cambia el enlace Contacto por Escríbenos", null]
+    ]) {
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), twins[file]);
+      scenario = { plan: [{ file: "index.html", edits: [{ find: link("index.html"), replace: link("index.html").replace("Contacto", "Escríbenos") }] }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, Boolean(zone), `${request}: ${JSON.stringify(result.message)}`);
+      for (const file of PAGES) {
+        const expected = zone ? twins[file].replace(new RegExp(`<${zone}>[^]*</${zone}>`), part => part.replace(">Contacto<", ">Escríbenos<")) : twins[file];
+        assert.equal(read(file), expected, `${request}: ${file}`);
+      }
+    }
+    console.log("✓ Solo cambia esa zona en las 4 páginas; si nombra las dos o ninguna, se rechaza como antes.");
+
     console.log("\n--- Teléfono arriba en una página y en el pie de las otras: cambia en todas ---");
     const tel = "<a href=\"tel:5551234\">555-1234</a>", telNuevo = "<a href=\"tel:5559999\">555-9999</a>";
     const arriba = { ...original, "index.html": original["index.html"].replace(tel, "").replace("<header>", `<header>${tel}`) };
