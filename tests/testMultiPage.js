@@ -148,6 +148,17 @@ const edit = (file, from, to) => {
     assert.match(read("index.html"), /<title>Inicio \| Mi Empresa<\/title>/);
     console.log("✓ El cambio se copia a las 4 páginas sin tocar <title> ni <h1>.");
 
+    console.log("\n--- Menú pedido en una sola página: se avisa que cambió en más ---");
+    for (const [request, avisa] of [["En la portada cambia el enlace del menú Contacto por Escríbenos", true], ["En el menú cambia el enlace Contacto por Escríbenos", false]]) {
+      resetSite();
+      scenario = { plan: [edit("index.html", ">Contacto</a>", ">Escríbenos</a>")] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      assert.deepEqual([...result.modifiedFiles].sort(), PAGES);
+      assert.equal(/también se ve en otras páginas/.test(result.explanation), avisa, `${request}: ${result.explanation}`);
+    }
+    console.log("✓ La explicación dice que también se ve en otras páginas.");
+
     console.log("\n--- El mismo texto en el menú y en el pie: solo se copia donde se cambió ---");
     const same = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", "<footer><h4>Contacto</h4>")]));
     for (const [request, where] of [["En el menú cambia el enlace Contacto por Escríbenos", ">Contacto</a>"], ["En el pie cambia el título Contacto por Escríbenos", ">Contacto</h4>"]]) {

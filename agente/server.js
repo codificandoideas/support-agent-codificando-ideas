@@ -2381,7 +2381,10 @@ let repairAttempts = 0;
         return {
           success: true,
           applied: true,
-          explanation: currentPlan.explanation || "Cambios aplicados y verificados.",
+          // Quien pidió "en la portada…" debe saber que el menú o el pie cambió en más páginas.
+          explanation: (currentPlan.explanation || "Cambios aplicados y verificados.") +
+            (currentChanges.some(change => change.propagated) && namedPages(instruction, htmlFiles(originalFiles)).length === 1
+              ? " Esa parte se repite en todo el sitio, así que el cambio también se ve en otras páginas." : ""),
           completedTasks: currentPlan.completedTasks || [],
           // Lo que se copia a todas las páginas (o el header/footer) no llega a las no UTF-8: el cliente debe saberlo.
           // Solo páginas: un .css o .js no UTF-8 no es "una página que no se cambió".
