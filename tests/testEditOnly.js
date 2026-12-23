@@ -284,6 +284,14 @@ for (const trampa of ["/*@font-face{*/", "/*@import*/"]) {
   fail({ ...original, "css/s.css": "h1{color:red}p{margin:0}" }, "css/s.css", "h1{color:red}", `${trampa}h1{color:red;background:url(https://ejemplo.invalid/t.png)}`);
 }
 
+// Dentro de un url() sin comillas "/*" es parte de la ruta, no un comentario: no esconde la imagen que sigue.
+for (const url of ["url(../img/logo.png?/*)", "url(../img/logo.png/*)", "URL( ../img/a\\)/*)", "url(../img/a b/*)"]) {
+  const css = "h1{background:url(../img/logo.png)}";
+  const issues = editOnlyIssues({ ...original, "css/s.css": css }, [{ file: "css/s.css", content: css.replace("url(../img/logo.png)", () => `${url},url(https://ejemplo.invalid/t.png?*/)`) }]);
+  assert.ok(issues.some(issue => issue.includes("ejemplo.invalid")), `${url}: ${JSON.stringify(issues)}`);
+}
+pass({ ...original, "css/s.css": "h1{color:red;background:url(../img/logo.png)}" }, "css/s.css", "color:red", "color:blue/* url(viejo.png) */");
+
 // Bootstrap 3 inserta como HTML un data-target con "<".
 const conModal = page('<button data-target="#m">x</button><div id="m"></div>');
 fail(conModal, "index.html", '"#m"', '"<img src=x onerror=alert(1)>"');

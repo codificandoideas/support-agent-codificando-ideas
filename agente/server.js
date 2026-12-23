@@ -603,8 +603,8 @@ const imageSetUrls = css => css.replace(/((?:-webkit-)?image-set\()([^;{}]*)/gi,
 const cssUrls = css => [...imageSetUrls(withoutCssComments(css).replace(new RegExp(CSS_NOT_IMAGES.source, "gi"), "")).matchAll(CSS_URL)]
   .map(match => match[2] ?? match[3]);
 
-// Los comentarios no se ven: "color:#333 /* texto */" es un color. Los "/*" dentro de un string no abren comentario.
-const withoutCssComments = css => css.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\/\*[\s\S]*?\*\//g, (_, string) => string ?? " ");
+// Los comentarios no se ven: "color:#333 /* texto */" es un color. Los "/*" dentro de un string o de un url() sin comillas no abren comentario.
+const withoutCssComments = css => css.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|url\(\s*(?!["'\s])(?:[^)\\]|\\[\s\S])*\))|\/\*[\s\S]*?\*\//gi, (_, string) => string ?? " ");
 
 const cssSkeleton = css => withoutCssComments(css).split(CSS_NOT_IMAGES)
   .map((part, i) => i % 2 ? part : imageSetUrls(part)
