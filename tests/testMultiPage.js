@@ -148,6 +148,19 @@ const edit = (file, from, to) => {
     assert.match(read("index.html"), /<title>Inicio \| Mi Empresa<\/title>/);
     console.log("✓ El cambio se copia a las 4 páginas sin tocar <title> ni <h1>.");
 
+    console.log("\n--- El mismo texto en el menú y en el pie: solo se copia donde se cambió ---");
+    const same = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", "<footer><h4>Contacto</h4>")]));
+    for (const [request, where] of [["En el menú cambia el enlace Contacto por Escríbenos", ">Contacto</a>"], ["En el pie cambia el título Contacto por Escríbenos", ">Contacto</h4>"]]) {
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), same[file]);
+      const to = where.replace("Contacto", "Escríbenos");
+      scenario = { plan: [{ file: "index.html", content: same["index.html"].replace(where, to) }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      for (const file of PAGES) assert.equal(read(file), same[file].replace(where, to), `${request}: ${file}`);
+    }
+    console.log("✓ Cambiar el menú no toca el pie, ni al revés.");
+
     console.log("\n--- Pedido sobre una sola página: no se copia ---");
     resetSite();
     scenario = { plan: [edit("contacto.html", "555-1234<", "555-0000<")] };

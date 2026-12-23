@@ -1839,6 +1839,7 @@ function validateChanges(plan, originalFiles, instruction = "") {
 // header/nav/footer de una página, en orden (un <nav> dentro del <header> va con él).
 const SHARED_REGION = /<(header|nav|footer)\b[\s\S]*?<\/\1\s*>/gi;
 const sharedRegions = html => html.match(SHARED_REGION) || [];
+const isFooter = region => /^<footer/i.test(region);
 
 // Fragmento que cambió, ampliado hasta el borde del texto o la etiqueta: "1234" suelto no sirve para encontrar "555-1234" en otra página.
 function changedFragment(original, content) {
@@ -1880,7 +1881,8 @@ function rebase(fragment, from, to) {
 }
 
 // El modelo edita una página; lo que cambió en su header/nav/footer se copia, solo dentro del header/nav/footer,
-// a las demás páginas que tienen el fragmento original. Si se pidió en todas las páginas y el cambio está fuera de
+// a las demás páginas que tienen el fragmento original: lo del footer al footer y lo del menú al menú ("Contacto" suele estar
+// en los dos). Si se pidió en todas las páginas y el cambio está fuera de
 // esas zonas, se copia en toda la página. Un pedido sobre una sola página no se copia.
 function propagateShared(changes, originalFiles, instruction) {
   const pages = htmlFiles(originalFiles);
@@ -1895,22 +1897,22 @@ function propagateShared(changes, originalFiles, instruction) {
     const newRegions = sharedRegions(content);
     // Si cambió la cantidad de zonas no se sabe emparejarlas; el chequeo de coherencia lo avisa.
     const pairs = oldRegions.length !== newRegions.length ? [] : oldRegions
-      .map((region, i) => [...changedFragment(region, newRegions[i]), true])
+      .map((region, i) => [...changedFragment(region, newRegions[i]), region])
       // Si en la propia zona quedó alguna copia sin cambiar, no se sabe cuál cambiar en las demás.
       .filter(([from], i) => oldRegions[i] !== newRegions[i] && from.trim() && !newRegions[i].includes(from));
     if (!pairs.length && everywhere) {
       const [from, to] = changedFragment(original, content);
-      if (from.trim() && !content.includes(from)) pairs.push([from, to, false]);
+      if (from.trim() && !content.includes(from)) pairs.push([from, to]);
     }
 
     for (const other of pages) {
       if (changes.some(change => change.file === other)) continue;
       let current = propagated[other] ?? originalFiles[other];
-      for (const [oldFragment, newFragment, scoped] of pairs) {
+      for (const [oldFragment, newFragment, source] of pairs) {
         const from = rebase(oldFragment, file, other);
         const to = rebase(newFragment, file, other);
-        current = scoped
-          ? current.replace(SHARED_REGION, region => region.split(from).join(to))
+        current = source
+          ? current.replace(SHARED_REGION, region => isFooter(region) === isFooter(source) ? region.split(from).join(to) : region)
           : current.split(from).join(to);
       }
       if (current !== originalFiles[other]) propagated[other] = current;
