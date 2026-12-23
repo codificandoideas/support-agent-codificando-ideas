@@ -595,7 +595,8 @@ const duplicateAttr = tag => tag && tag.attrs.find(([attr], i) => tag.attrs.find
 // image-set("a.png" 1x) → image-set(url("a.png") 1x): así esas rutas cuentan como url().
 const imageSetUrls = css => css.replace(/((?:-webkit-)?image-set\()([^;{}]*)/gi,
   (_, start, inner) => start + inner.replace(/(["'])([^"'<>\\()]*)\1/g, "url($1$2$1)"));
-const cssUrls = css => [...imageSetUrls(css.replace(new RegExp(CSS_NOT_IMAGES.source, "gi"), "")).matchAll(CSS_URL)]
+// Sin comentarios: "/*@font-face{*/" se llevaba la regla siguiente con su url().
+const cssUrls = css => [...imageSetUrls(withoutCssComments(css).replace(new RegExp(CSS_NOT_IMAGES.source, "gi"), "")).matchAll(CSS_URL)]
   .map(match => match[2] ?? match[3]);
 
 // Los comentarios no se ven: "color:#333 /* texto */" es un color. Los "/*" dentro de un string no abren comentario.

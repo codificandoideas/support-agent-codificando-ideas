@@ -279,6 +279,11 @@ fail(conTitulo, "index.html", "Hola", "Hola <!-- nota>");
 pass(conTitulo, "index.html", "Hola", "Hola <!-- nota --><!---->");
 pass(page("<h1>Hola</h1><p>x</p><!-- viejo>"), "index.html", "Hola", "Adiós");
 
+// Un @font-face o @import comentado no esconde la url() de otro dominio.
+for (const trampa of ["/*@font-face{*/", "/*@import*/"]) {
+  fail({ ...original, "css/s.css": "h1{color:red}p{margin:0}" }, "css/s.css", "h1{color:red}", `${trampa}h1{color:red;background:url(https://ejemplo.invalid/t.png)}`);
+}
+
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');
 pass(pic, "index.html", 'src="img/foto.jpg"', 'src="assets/uploads/abc.png"', UPLOAD);
