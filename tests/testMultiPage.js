@@ -476,8 +476,13 @@ const edit = (file, from, to) => {
       ['En servicios.html cambia "fondo de retiro" a "ahorro"', "servicios.html"],
       ["En servicios.html cambia el color de fondo del título", "css/main.css"],
       ["En servicios.html cambia el color de Servicios por rojo", "css/main.css"],
+      ["En servicios.html por favor cambia el color de fondo a azul", "css/main.css"],
+      ["En servicios.html cambia el negro por el color rojo", "css/main.css"],
       ["Cambia los títulos por un color azul", "css/main.css"]
     ]) assert.deepEqual(Object.keys(selectContext(request, conCss).contextFiles), [file], request);
+    // El texto citado es el nombre de otra página: llega la nombrada.
+    const conFuentes = { ...conCss, "fuentes.html": big(14000, "Fuentes de agua") };
+    assert.deepEqual(Object.keys(selectContext("En la página de servicios cambia el texto \"Fuentes de agua\" por \"Cascadas\"", conFuentes).contextFiles), ["servicios.html"]);
     console.log("✓ CSS primero en pedidos de estilo; 'faq' elige faq.html.");
     const { singlePageRequest, IMAGE_HINT } = require("../agente/changeVerifier");
     assert.equal(singlePageRequest(`Cambia el logo${IMAGE_HINT}: x.png (como blog/post.html, escribe ../x.png)`, PAGES), false,

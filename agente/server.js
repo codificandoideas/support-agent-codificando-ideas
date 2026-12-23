@@ -355,16 +355,18 @@ function selectContext(instruction, files, extraChars = 0) {
       words.filter(word => word.length >= 4 && normalize(titles[file]).includes(word)).length;
   };
   const best = Math.max(0, ...pages.map(score));
-  const chosen = best ? pages.filter(file => score(file) === best) : [pages.includes("index.html") ? "index.html" : pages[0]];
+  // Una página nombrada gana a las palabras: "en contacto cambia Fuentes de agua" no es fuentes.html.
+  const named = namedPages(instruction, pages);
+  const chosen = named.length ? named : best ? pages.filter(file => score(file) === best) : [pages.includes("index.html") ? "index.html" : pages[0]];
   // Después el CSS (colores e imágenes de fondo) y el JS (en Solo editar, solo si tiene rutas de imagen); mientras quepan.
   const others = Object.keys(files).filter(file => !pages.includes(file) &&
     (!EDIT_ONLY || path.extname(file).toLowerCase() === ".css" || rawImageRefs(file, files[file]).length));
 
   // Un pedido de estilo necesita el CSS antes que la página, si no caben los dos.
-  // Si nombra una página, sin mirar los textos del sitio: citados, lo que va tras "por" y nombres con mayúscula ("Fuentes de agua").
+  // Si nombra una página, sin mirar los textos del sitio: citados, lo que va tras "por" (salvo "por favor" y "por el color rojo") y nombres con mayúscula ("Fuentes de agua").
   // shortcut: un texto viejo en minúsculas y sin comillas ("cambia fondo de retiro por…") aún cuenta como estilo.
-  const request = !namedPages(instruction, pages).length ? instruction : instruction
-    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|\spor\s[^.,;\n]*/gi, " ").replace(/(?<=\S\s+)\p{Lu}\p{Ll}+/gu, " ");
+  const request = !named.length ? instruction : instruction
+    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|\spor\s(?!favor\b|(?:\p{L}+\s+)?color\b)[^.,;\n]*/giu, " ").replace(/(?<=\S\s+)\p{Lu}\p{Ll}+/gu, " ");
   const styleFirst = /colou?r|fondo|css|estilo|fuente|tipograf|tamano|margen|borde|sombra/.test(normalize(request));
   const contextFiles = {};
   let size = 0;
