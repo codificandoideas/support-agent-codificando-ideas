@@ -172,6 +172,25 @@ const edit = (file, from, to) => {
     }
     console.log("✓ Cambiar el menú no toca el pie, ni al revés.");
 
+    console.log("\n--- Teléfono arriba en una página y en el pie de las otras: cambia en todas ---");
+    const tel = "<a href=\"tel:5551234\">555-1234</a>", telNuevo = "<a href=\"tel:5559999\">555-9999</a>";
+    const arriba = { ...original, "index.html": original["index.html"].replace(tel, "").replace("<header>", `<header>${tel}`) };
+    // Si index lo tiene en las dos zonas y solo se pide el pie, las otras tampoco cambian arriba.
+    const enLosDos = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<header>", `<header>${tel}`)]));
+    for (const [request, pages, from, to] of [
+      ["Cambia el teléfono 555-1234 por 555-9999", arriba, tel, telNuevo],
+      ["Cambia el teléfono a 555-9999 en todas las páginas", arriba, tel, telNuevo],
+      ["En el pie cambia el teléfono 555-1234 por 555-9999", enLosDos, `Tel: ${tel}`, `Tel: ${telNuevo}`]
+    ]) {
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), pages[file]);
+      scenario = { plan: [{ file: "index.html", content: pages["index.html"].replace(from, to) }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      for (const file of PAGES) assert.equal(read(file), pages[file].replace(from, to), `${request}: ${file}`);
+    }
+    console.log("✓ El teléfono no queda a medias.");
+
     console.log("\n--- Cambio que la inspección no mide (fondo de un <p>): el verificador ve esa página ---");
     const aviso = original["contacto.html"].replace("</head>", "<style>.aviso { background: #ffcc00; }</style></head>").replace("<p>Horario", "<p class=\"aviso\">Horario");
     const cssAviso = `${original["css/styles.css"]}\n.aviso { background: #ffcc00; }\n`;

@@ -1915,8 +1915,10 @@ function propagateShared(changes, originalFiles, instruction) {
       for (const [oldFragment, newFragment, source] of pairs) {
         const from = rebase(oldFragment, file, other);
         const to = rebase(newFragment, file, other);
+        // Un teléfono o correo puede ir arriba en una página y en el pie de otra; si aquí queda igual en la otra zona, no se cruza.
+        const anyZone = /(?:\d\D{0,2}){3}|@/.test(oldFragment) && !newRegions.some(region => region.includes(oldFragment));
         current = source
-          ? current.replace(SHARED_REGION, region => isFooter(region) === isFooter(source) ? region.split(from).join(to) : region)
+          ? current.replace(SHARED_REGION, region => anyZone || isFooter(region) === isFooter(source) ? region.split(from).join(to) : region)
           : current.split(from).join(to);
       }
       if (current !== originalFiles[other]) propagated[other] = current;
