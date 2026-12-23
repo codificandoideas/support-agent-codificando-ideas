@@ -357,7 +357,9 @@ function selectContext(instruction, files, extraChars = 0) {
   const best = Math.max(0, ...pages.map(score));
   // Una página nombrada gana a las palabras: "en contacto cambia Fuentes de agua" no es fuentes.html.
   const named = namedPages(instruction, pages);
-  const chosen = named.length ? named : best ? pages.filter(file => score(file) === best) : [pages.includes("index.html") ? "index.html" : pages[0]];
+  // La de más palabras va detrás, si cabe: "en contacto.html copia el horario de servicios.html" necesita las dos.
+  const scored = best ? pages.filter(file => score(file) === best) : [];
+  const chosen = named.length || best ? [...new Set([...named, ...scored])] : [pages.includes("index.html") ? "index.html" : pages[0]];
   // Después el CSS (colores e imágenes de fondo) y el JS (en Solo editar, solo si tiene rutas de imagen); mientras quepan.
   const others = Object.keys(files).filter(file => !pages.includes(file) &&
     (!EDIT_ONLY || path.extname(file).toLowerCase() === ".css" || rawImageRefs(file, files[file]).length));

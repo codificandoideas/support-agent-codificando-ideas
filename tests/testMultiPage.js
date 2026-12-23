@@ -484,9 +484,17 @@ const edit = (file, from, to) => {
       ["En servicios.html cambia el negro por el color rojo", "css/main.css"],
       ["Cambia los títulos por un color azul", "css/main.css"]
     ]) assert.deepEqual(Object.keys(selectContext(request, conCss).contextFiles), [file], request);
-    // El texto citado es el nombre de otra página: llega la nombrada.
+    // El texto citado es el nombre de otra página: la nombrada va primero.
     const conFuentes = { ...conCss, "fuentes.html": big(14000, "Fuentes de agua") };
-    assert.deepEqual(Object.keys(selectContext("En la página de servicios cambia el texto \"Fuentes de agua\" por \"Cascadas\"", conFuentes).contextFiles), ["servicios.html"]);
+    assert.deepEqual(Object.keys(selectContext("En la página de servicios cambia el texto \"Fuentes de agua\" por \"Cascadas\"", conFuentes).contextFiles)[0], "servicios.html");
+    // La otra página que menciona el pedido llega detrás de la nombrada, si cabe.
+    const dosPaginas = { "index.html": big(20000, "Inicio"), "servicios.html": big(15000, "Servicios"), "contacto.html": big(15000, "Contacto"), "blog.html": big(15000, "Blog"), "css/main.css": ".a{color:red}\n".repeat(700) };
+    for (const [request, expected] of [
+      ["En contacto.html y servicios.html cambia el horario a 9-18", ["contacto.html", "css/main.css", "servicios.html"]],
+      ["Copia el horario de servicios.html en contacto.html", ["contacto.html", "servicios.html", "css/main.css"]],
+      ["En la portada pon el mismo horario que tiene contacto.html", ["index.html", "contacto.html", "css/main.css"]],
+      ["Agrega a la página de servicios el teléfono y en blog.html también", ["blog.html", "servicios.html", "css/main.css"]]
+    ]) assert.deepEqual(Object.keys(selectContext(request, dosPaginas).contextFiles).sort(), expected.sort(), request);
     console.log("✓ CSS primero en pedidos de estilo; 'faq' elige faq.html.");
     const { singlePageRequest, IMAGE_HINT } = require("../agente/changeVerifier");
     assert.equal(singlePageRequest(`Cambia el logo${IMAGE_HINT}: x.png (como blog/post.html, escribe ../x.png)`, PAGES), false,
