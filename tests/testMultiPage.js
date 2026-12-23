@@ -231,13 +231,13 @@ const edit = (file, from, to) => {
     }
     console.log("✓ El teléfono no queda a medias.");
 
-    console.log("\n--- Cambio que la inspección no mide (fondo de un <p>): el verificador ve esa página ---");
-    const aviso = original["contacto.html"].replace("</head>", "<style>.aviso { background: #ffcc00; }</style></head>").replace("<p>Horario", "<p class=\"aviso\">Horario");
-    const cssAviso = `${original["css/styles.css"]}\n.aviso { background: #ffcc00; }\n`;
+    console.log("\n--- Cambio que la inspección no mide (outline-color): el verificador ve esa página ---");
+    const aviso = original["contacto.html"].replace("</head>", "<style>.aviso { outline-color: #ffcc00; }</style></head>").replace("<p>Horario", "<p class=\"aviso\">Horario");
+    const cssAviso = `${original["css/styles.css"]}\n.aviso { outline-color: #ffcc00; }\n`;
     for (const [file, plan] of [
-      ["contacto.html", { edits: [{ find: ".aviso { background: #ffcc00; }", replace: ".aviso { background: #00aa55; }" }] }],
+      ["contacto.html", { edits: [{ find: ".aviso { outline-color: #ffcc00; }", replace: ".aviso { outline-color: #00aa55; }" }] }],
       ["contacto.html", { content: aviso.replace("#ffcc00", "#00aa55") }],
-      ["css/styles.css", { edits: [{ find: ".aviso { background: #ffcc00; }", replace: ".aviso { background: #00aa55; }" }] }]
+      ["css/styles.css", { edits: [{ find: ".aviso { outline-color: #ffcc00; }", replace: ".aviso { outline-color: #00aa55; }" }] }]
     ]) {
       resetSite();
       fs.writeFileSync(path.join(siteDir, "contacto.html"), aviso);
@@ -246,13 +246,25 @@ const edit = (file, from, to) => {
         fs.writeFileSync(path.join(siteDir, file), cssAviso);
       }
       scenario = { plan: [{ file, ...plan }] };
-      result = await handleChange("En contacto.html cambia el color de fondo de .aviso de #ffcc00 a #00aa55");
+      result = await handleChange("En contacto.html cambia el outline-color de .aviso de #ffcc00 a #00aa55");
       assert.equal(result.applied, true, JSON.stringify(result));
       assert.match(prompts.verify[0], /INSPECCIÓN DESPUÉS:\n\{"contacto\.html":/, "la página cambiada, no index.html");
       assert.match(prompts.verify[0], new RegExp(`"file":"${file}","antes":\\[[^\\]]*#ffcc00[^\\]]*\\],"despues":\\[[^\\]]*#00aa55`));
     }
-    assert.doesNotMatch(prompts.verify[0], /PÁGINAS MODIFICADAS: contacto/, "si esto falla, la inspección ya mide el fondo de un <p>");
+    assert.doesNotMatch(prompts.verify[0], /PÁGINAS MODIFICADAS: contacto/, "si esto falla, la inspección ya mide el outline-color");
     console.log("✓ El verificador recibe contacto.html y el código que cambió.");
+
+    console.log("\n--- Fondo de un <p> cambiado en el CSS: la inspección lo mide ---");
+    resetSite();
+    fs.writeFileSync(path.join(siteDir, "contacto.html"), original["contacto.html"].replace("<p>Horario", "<p class=\"aviso\">Horario"));
+    fs.writeFileSync(path.join(siteDir, "css/styles.css"), `${original["css/styles.css"]}\n.aviso { background: #ffcc00; }\n`);
+    scenario = { plan: [{ file: "css/styles.css", edits: [{ find: ".aviso { background: #ffcc00; }", replace: ".aviso { background: #00aa55; }" }] }] };
+    result = await handleChange("En contacto.html cambia el color de fondo de .aviso de #ffcc00 a #00aa55");
+    assert.equal(result.applied, true, JSON.stringify(result));
+    const fondo = color => `"backgrounds":\\[\\{"className":"aviso","text":"Horario: 9 a 18","background":"${color}"`;
+    assert.match(prompts.verify[0], new RegExp(`INSPECCIÓN ANTES:[^]*${fondo("#ffcc00")}[^]*INSPECCIÓN DESPUÉS:[^]*${fondo("#00aa55")}`));
+    assert.match(prompts.verify[0], /PÁGINAS MODIFICADAS: contacto\.html\n/);
+    console.log("✓ El verificador ve el fondo viejo y el nuevo del <p>.");
 
     console.log("\n--- Pedido sobre una sola página: no se copia ---");
     resetSite();
