@@ -251,6 +251,23 @@ const edit = (file, from, to) => {
       for (const file of PAGES) assert.equal(read(file), pages[file].replace(from, to), `${request}: ${file}`);
     }
     console.log("✓ El teléfono no queda a medias.");
+    // Si se pide el pie, o el dato es un año, el encabezado de contacto.html no cambia.
+    for (const [request, was, now] of [
+      ["En el pie cambia el teléfono 555-1234 por 555-9999", tel, telNuevo],
+      ["En el pie actualiza el año a 2025", "<b>2024</b>", "<b>2025</b>"],
+      ["Actualiza el año a 2025", "<b>2024</b>", "<b>2025</b>"]
+    ]) {
+      const pages = Object.fromEntries(PAGES.map(file => [file, original[file].replace(tel, "").replace("<footer>", `<footer><p>${was}</p>`)]));
+      pages["contacto.html"] = pages["contacto.html"].replace("<header>", `<header><p>${was}</p>`);
+      resetSite();
+      for (const file of PAGES) fs.writeFileSync(path.join(siteDir, file), pages[file]);
+      const change = html => html.replace(`<footer><p>${was}</p>`, `<footer><p>${now}</p>`);
+      scenario = { plan: [{ file: "index.html", content: change(pages["index.html"]) }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result.verification));
+      for (const file of PAGES) assert.equal(read(file), change(pages[file]), `${request}: ${file}`);
+    }
+    console.log("✓ Un cambio del pie no toca el encabezado de otra página.");
 
     console.log("\n--- Cambio que la inspección no mide (outline-color): el verificador ve esa página ---");
     const aviso = original["contacto.html"].replace("</head>", "<style>.aviso { outline-color: #ffcc00; }</style></head>").replace("<p>Horario", "<p class=\"aviso\">Horario");

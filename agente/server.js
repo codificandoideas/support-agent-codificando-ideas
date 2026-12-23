@@ -1922,6 +1922,7 @@ function propagateShared(changes, originalFiles, instruction) {
     if (touched.length < 2 || touched.every(file => named.includes(file)) || /\b(?:solo|unicamente) (?:en|para)\b/.test(normalize(clientRequest(instruction)))) return changes;
   }
   const propagated = {};
+  const zoneAsked = /\bpie\b|\bfooter\b|\bmenu\b|\bnav\b|\bheader\b|\bencabezado\b/.test(normalize(clientRequest(instruction)));
 
   for (const { file, content } of changes) {
     if (path.extname(file).toLowerCase() !== ".html") continue;
@@ -1944,8 +1945,9 @@ function propagateShared(changes, originalFiles, instruction) {
       for (const [oldFragment, newFragment, source] of pairs) {
         const from = rebase(oldFragment, file, other);
         const to = rebase(newFragment, file, other);
-        // Un teléfono o correo puede ir arriba en una página y en el pie de otra; si aquí queda igual en la otra zona, no se cruza.
-        const anyZone = /(?:\d\D{0,2}){3}|@/.test(oldFragment) && !newRegions.some(region => region.includes(oldFragment));
+        // Un teléfono o correo puede ir arriba en una página y en el pie de otra; si aquí queda igual en la otra zona o el pedido nombra una, no se cruza.
+        // 7 cifras: un año del pie no es el "Desde 2024" del encabezado.
+        const anyZone = !zoneAsked && /(?:\d\D{0,2}){7}|@/.test(oldFragment) && !newRegions.some(region => region.includes(oldFragment));
         current = source
           ? current.replace(SHARED_REGION, region => anyZone || isFooter(region) === isFooter(source) ? region.split(from).join(to) : region)
           : current.split(from).join(to);
