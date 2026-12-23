@@ -361,7 +361,11 @@ function selectContext(instruction, files, extraChars = 0) {
     (!EDIT_ONLY || path.extname(file).toLowerCase() === ".css" || rawImageRefs(file, files[file]).length));
 
   // Un pedido de estilo necesita el CSS antes que la página, si no caben los dos.
-  const styleFirst = /colou?r|fondo|css|estilo|fuente|tipograf|tamano|margen|borde|sombra/.test(normalize(instruction));
+  // Si nombra una página, sin mirar los textos del sitio: citados, lo que va tras "por" y nombres con mayúscula ("Fuentes de agua").
+  // shortcut: un texto viejo en minúsculas y sin comillas ("cambia fondo de retiro por…") aún cuenta como estilo.
+  const request = !namedPages(instruction, pages).length ? instruction : instruction
+    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|\spor\s[^.,;\n]*/gi, " ").replace(/(?<=\S\s+)\p{Lu}\p{Ll}+/gu, " ");
+  const styleFirst = /colou?r|fondo|css|estilo|fuente|tipograf|tamano|margen|borde|sombra/.test(normalize(request));
   const contextFiles = {};
   let size = 0;
   for (const file of (styleFirst ? [...others, ...chosen] : [...chosen, ...others]).filter(Boolean)) {

@@ -363,6 +363,16 @@ const edit = (file, from, to) => {
     assert.ok("css/styles.css" in ctx.contextFiles, "un pedido de color lleva el CSS");
     ctx = selectContext("corrige la respuesta 2 del faq", { "index.html": big(35000), "faq.html": big(35000, "Preguntas") });
     assert.deepEqual(Object.keys(ctx.contextFiles), ["faq.html"]);
+    // La página nombrada no se queda fuera porque el texto diga "Fuentes"; un pedido de estilo sí lleva el CSS.
+    const conCss = { "index.html": big(14000), "servicios.html": big(14000, "Servicios"), "css/main.css": ".a{color:red}\n".repeat(3300) };
+    for (const [request, file] of [
+      ["En servicios.html cambia el título Servicios por Fuentes de agua", "servicios.html"],
+      ["En servicios.html cambia el título Fuentes de agua por Cascadas", "servicios.html"],
+      ['En servicios.html cambia "fondo de retiro" a "ahorro"', "servicios.html"],
+      ["En servicios.html cambia el color de fondo del título", "css/main.css"],
+      ["En servicios.html cambia el color de Servicios por rojo", "css/main.css"],
+      ["Cambia los títulos por un color azul", "css/main.css"]
+    ]) assert.deepEqual(Object.keys(selectContext(request, conCss).contextFiles), [file], request);
     console.log("✓ CSS primero en pedidos de estilo; 'faq' elige faq.html.");
     const { singlePageRequest, IMAGE_HINT } = require("../agente/changeVerifier");
     assert.equal(singlePageRequest(`Cambia el logo${IMAGE_HINT}: x.png (como blog/post.html, escribe ../x.png)`, PAGES), false,
