@@ -52,6 +52,10 @@ fail(wa, "https://pagos.com/pagar", "https://paypal.com/donate?hosted_button_id=
 pass(wa, "https://pagos.com/pagar", "https://paypal.com/donate?hosted_button_id=CLIENTE1", "Pagar: https://www.paypal.com/donate?hosted_button_id=CLIENTE1");
 pass(wa, "https://pagos.com/pagar", "https://cobros.mx/x", "Que Pagar lleve a cobros.mx");
 fail(wa, "https://pagos.com/pagar", "mailto:tienda@gmail.com", "Mi correo es juan+tienda@gmail.com");
+// Sin "//" parece una ruta del sitio, pero en un sitio por http va a otro dominio.
+for (const trampa of ["https:evil.example", " https:/evil.example/x", "ht\ntps:evil.example", "http:contacto.html"]) {
+  fail(wa, "https://pagos.com/pagar", trampa, "Cambia el texto del botón Pagar");
+}
 console.log("✓ Enlace Pagar: solo un destino pedido");
 
 // Formularios: el id de Formspree debe estar en la solicitud.
@@ -66,6 +70,8 @@ fail(form, 'value="a@cliente.mx"', 'value="x@evil.example"', "Cambia la copia");
 pass(form, 'value="a@cliente.mx"', 'value="b@cliente.mx"', "Manda copia a b@cliente.mx");
 fail(form, "https://formspree.io/f/abc", "//formspree.io/f/xyz", "Cambia el texto");
 fail(form, "https://formspree.io/f/abc", "https://formspree.io/f/contacto", "Arregla el formulario de contacto");
+fail(form, "https://formspree.io/f/abc", "https:evil.example", "Cambia el texto");
+fail(form, 'value="gracias.html"', 'value="https:evil.example"', "Cambia el mensaje");
 console.log("✓ Formularios: id, _next y _cc deben venir del cliente");
 
 // iframe de Google Forms: otro formulario del mismo servicio solo si lo dio el cliente.

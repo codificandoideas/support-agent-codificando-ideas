@@ -951,6 +951,8 @@ function requestedTargets(allowedText, ownHosts = new Set()) {
     // Destino aceptado: ruta del sitio, uno que el sitio ya tenía, o el número, correo, URL o dominio que el cliente escribió.
     target(href, knownLinks) {
       if (knownLinks.has(href)) return true;
+      // "https:otro.com" (sin //) parece una ruta del sitio por https, pero en un sitio http el navegador va a otro.com.
+      if (/^https?:(?!\/\/)/i.test(href.replace(/[\0-\x20]/g, ""))) return false;
       let url;
       try { url = new URL(href, "https://sitio.local/"); } catch { return false; }
       const host = url.host.replace(/^www\./, "");
