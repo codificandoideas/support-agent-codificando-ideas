@@ -305,6 +305,10 @@ for (const malo of ["<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert
 }
 pass(conTip, "index.html", '"Ver"', '"Ver más"');
 pass(conTip, "index.html", '>y<', '>z<');
+// Un "<" que no abre una etiqueta es texto: se puede poner, cambiar y quitar.
+pass(conTip, "index.html", '"a < b"', '"a y b"');
+pass(conTip, "index.html", '"Ver"', '"Talla &lt; 40"');
+for (const malo of ["</a", "<!-- ", "&lt;?x", "a < b <svg onload=alert(1)>"]) fail(conTip, "index.html", '"Ver"', `"${malo}"`);
 
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');

@@ -673,8 +673,8 @@ function editableRemoved(tag, foreign) {
       (attr === "name" && ["input", "textarea", "select"].includes(name))) continue;
     if (name === "a" && ((attr === "target" && /^_(?:blank|self)$/i.test(value)) ||
       (attr === "rel" && /^\s*(?:(?:noopener|noreferrer|nofollow)\s*)+$/i.test(value)))) continue;
-    // Un tooltip con html:true también inserta el title como HTML.
-    if ((TEXT_ATTRS.has(attr) || DATA_TEXT_ATTRS.has(attr)) && !value.includes("<")) continue;
+    // Un tooltip con html:true también inserta el title como HTML: "Talla < 40" vale, lo que abre una etiqueta no.
+    if ((TEXT_ATTRS.has(attr) && !/<[a-z\/!?]/i.test(value)) || (DATA_TEXT_ATTRS.has(attr) && !value.includes("<"))) continue;
     // Al subir un PNG para un <source media> (versión móvil), su type pasa de image/webp a image/png.
     if ((icon || name === "source") && attr === "type" && IMAGE_MIME.test(value)) continue;
     if (icon && ((attr === "sizes" && /^(?:\s*\d+x\d+)+\s*$|^any$/i.test(value)) || (attr === "color" && COLOR_VALUE.test(value)))) continue;
