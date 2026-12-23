@@ -670,7 +670,8 @@ function editableRemoved(tag, foreign) {
     if ((icon || name === "source") && attr === "type" && IMAGE_MIME.test(value)) continue;
     if (icon && ((attr === "sizes" && /^(?:\s*\d+x\d+)+\s*$|^any$/i.test(value)) || (attr === "color" && COLOR_VALUE.test(value)))) continue;
 
-    const editable = ID_ATTRS.has(attr) || LAZY_BG_ATTRS.includes(attr) ||
+    // Un id con "<" no existe; Bootstrap 3 lo pasa a jQuery, que lo inserta como HTML.
+    const editable = (ID_ATTRS.has(attr) && !value.includes("<")) || LAZY_BG_ATTRS.includes(attr) ||
       (IMAGE_TAGS.has(name) && [...IMAGE_URL_ATTRS, "width", "height"].includes(attr)) ||
       // Logo en <svg> y alto del mapa o video: width/height numéricos.
       (["svg", "iframe"].includes(name) && ["width", "height"].includes(attr) && /^[1-9]\d*(?:\.\d+)?(?:px|%)?$/.test(value)) ||

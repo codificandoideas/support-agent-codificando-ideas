@@ -284,6 +284,12 @@ for (const trampa of ["/*@font-face{*/", "/*@import*/"]) {
   fail({ ...original, "css/s.css": "h1{color:red}p{margin:0}" }, "css/s.css", "h1{color:red}", `${trampa}h1{color:red;background:url(https://ejemplo.invalid/t.png)}`);
 }
 
+// Bootstrap 3 inserta como HTML un data-target con "<".
+const conModal = page('<button data-target="#m">x</button><div id="m"></div>');
+fail(conModal, "index.html", '"#m"', '"<img src=x onerror=alert(1)>"');
+fail(conModal, "index.html", '"#m"', '"&lt;img src=x onerror=alert(1)>"');
+pass(conModal, "index.html", '"#m"', '".m"');
+
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');
 pass(pic, "index.html", 'src="img/foto.jpg"', 'src="assets/uploads/abc.png"', UPLOAD);
