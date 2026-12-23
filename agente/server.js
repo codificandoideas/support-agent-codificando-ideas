@@ -2406,12 +2406,14 @@ let repairAttempts = 0;
 
       // 5. Si la verificación aprueba, conservar los cambios.
       if (verification.approved === true) {
+        const changedPages = currentChanges.map(change => change.file).filter(file => /\.html$/i.test(file));
+        const named = namedPages(instruction, htmlFiles(originalFiles));
         return {
           success: true,
           applied: true,
           // Quien pidió "en la portada…" debe saber que el menú o el pie cambió en más páginas.
           explanation: (currentPlan.explanation || "Cambios aplicados y verificados.") +
-            (currentChanges.filter(change => /\.html$/i.test(change.file)).length > 1 && namedPages(instruction, htmlFiles(originalFiles)).length === 1
+            (changedPages.length > 1 && named.length && changedPages.some(file => !named.includes(file))
               ? " Esa parte se repite en todo el sitio, así que el cambio también se ve en otras páginas." : ""),
           completedTasks: currentPlan.completedTasks || [],
           // Lo que se copia a todas las páginas (o el header/footer) no llega a las no UTF-8: el cliente debe saberlo.

@@ -167,6 +167,10 @@ const edit = (file, from, to) => {
       ["En la portada cambia el texto \"Contacto\" del menú por \"Hablemos\"", PAGES.map(nombre), PAGES, true],
       ["En la página de servicios cambia el texto \"Contacto\" del menú por \"Hablemos\"", [nombre("servicios.html")], ["servicios.html"], false],
       ["En contacto.html y en servicios.html pon el teléfono 555-0000 en el pie", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["En contacto.html y servicios.html cambia el teléfono del pie a 555-0000", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["En la página de contacto y la de servicios cambia el teléfono del pie a 555-0000", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["En la página de contacto y de servicios cambia el enlace \"Contacto\" del menú por \"Hablemos\"", ["contacto.html", "servicios.html"].map(nombre), ["contacto.html", "servicios.html"], false],
+      ["En la página de contacto y la de servicios cambia el enlace \"Contacto\" del menú por \"Hablemos\"", ["contacto.html", "index.html"].map(nombre), PAGES, true],
       ["Solo en la página de contacto pon el teléfono 555-0000 en el pie", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], true]
     ]) {
       resetSite();

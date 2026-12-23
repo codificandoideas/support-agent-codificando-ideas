@@ -168,6 +168,7 @@ function singlePageRequest(instruction, pages) {
         .some(match => names.has(match[1]));
 }
 
+const HOME = /^(?:portada|inicio|principal)$/;
 // Páginas que nombra la solicitud, con las mismas reglas que singlePageRequest (que sigue igual: propagateShared depende de él).
 // Para index solo "portada", "página de inicio" y "página principal": "principal" suelto es "título principal".
 function namedPages(instruction, pages) {
@@ -177,14 +178,22 @@ function namedPages(instruction, pages) {
     // "en contacto" / "en la contacto" solo cuenta si es exactamente una página existente que no es index ("en negrita" no);
     // no dentro de un texto citado ni en la locución "en contacto con".
     const others = new Set(htmlPages.map(pageName).filter(name => name !== "index"));
+    const plain = request.replace(/["“”«»'][^"“”«»']*["“”«»']/g, " ");
     const names = new Set([
-        ...[...request.replace(/["“”«»'][^"“”«»']*["“”«»']/g, " ").matchAll(/(?:^|[\s(])en (?:la |el )?([a-z0-9_-]+)(?![\w/-])(?! con\b)/g)].map(match => match[1]).filter(name => others.has(name)),
+        ...[...plain.matchAll(/(?:^|[\s(])en (?:la |el )?([a-z0-9_-]+)(?![\w/-])(?! con\b)/g)].map(match => match[1]).filter(name => others.has(name)),
         ...[...request.matchAll(/(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )pagina (?:de la |del |de )?([a-z0-9_-]+)/g), ...request.matchAll(/(?:solo|unicamente) (?:en|para) (?:la |el )?(?:[a-z]+ del? (?:la )?)?([a-z0-9_-]+)/g)].map(match => match[1])
     ]);
+    // "en contacto.html y servicios.html" o "la página de contacto y la de servicios": solo la primera lleva "en" o "página".
+    const listed = [...plain.matchAll(/(?:(?:^|[\s(])en|(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )\bpagina) ((?:(?:la|el|de|del|pagina|archivo) )*[\w./-]+(?:(?:, | y | e )(?:(?:en|la|el|de|del|pagina|archivo) )*[\w./-]+)+)(?![\w@./-])/g)].flatMap(match => {
+        const items = match[1].split(/, | y | e /).map(item => item.split(" ").pop().replace(/^\/|\.+$/g, ""));
+        const stop = items.findIndex(item => !/\.html?$/.test(item) && !others.has(item) && !HOME.test(item));
+        return stop === -1 ? items : items.slice(0, stop);
+    });
+    listed.filter(item => others.has(item)).forEach(item => names.add(item));
     // "en blog/index.html" es esa ruta; "en index.html" es la de la raíz si existe, y si no cualquier index.html.
-    const paths = [...request.matchAll(/(?:^|[\s(])en (?:la pagina |el archivo )?["']?\/?([\w./-]+\.html?)\b/g)].map(match => match[1]);
+    const paths = [...request.matchAll(/(?:^|[\s(])en (?:la pagina |el archivo )?["']?\/?([\w./-]+\.html?)\b/g)].map(match => match[1]).concat(listed.filter(item => /\.html?$/.test(item)));
     const byPath = file => paths.some(name => file.toLowerCase() === name || (!name.includes("/") && !htmlPages.some(page => page.toLowerCase() === name) && pageName(file) === pageName(name)));
-    const index = /(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )(?:portada|pagina (?:de inicio|principal))\b/.test(request);
+    const index = (listed.length > 1 && listed.some(item => HOME.test(item))) || /(?<!(?:^|\s)(?:a la|hacia la|lleva a|apunta a|ir a) )(?:portada|pagina (?:de inicio|principal))\b/.test(request);
     return htmlPages.filter(file => byPath(file) || names.has(pageName(file)) || (index && /^index\.html?$/i.test(file)));
 }
 
