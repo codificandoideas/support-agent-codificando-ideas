@@ -728,7 +728,8 @@ function skeletonLines(html, imgClasses = new Set()) {
   const firstForeign = html.search(/<(?:svg|math)\b/i);
   for (const { 0: tag, index } of html.matchAll(HTML_TOKENS)) {
     // Comentarios no se ven ni se ejecutan (editOnlyIssues revisa rawComments); un <br> sin atributos solo parte una línea de texto.
-    if (/^<!--/.test(tag)) continue;
+    // Uno sin cerrar sí cuenta: el navegador esconde todo lo que sigue.
+    if (/^<!--(?:-?>|[\s\S]*?--!?>)$/.test(tag)) continue;
     const parsed = parseTag(tag);
     const rawClose = RAW_CLOSE.test(tag);
     if ((parsed?.name === "br" && !parsed.attrs.length) || (!rawClose && optionalSource(parsed))) continue;

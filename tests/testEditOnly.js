@@ -273,6 +273,12 @@ fail(conResto, "css/s.css", "color:red", "color:green/*");
 fail(conResto, "css/s.css", "margin:0", "margin:4px/*");
 pass(conResto, "css/s.css", "color:red", "color:green/* marca */");
 
+// Un comentario HTML sin cerrar esconde el resto de la página; uno que el sitio ya tenía no estorba.
+const conTitulo = page("<h1>Hola</h1><p>x</p>");
+fail(conTitulo, "index.html", "Hola", "Hola <!-- nota>");
+pass(conTitulo, "index.html", "Hola", "Hola <!-- nota --><!---->");
+pass(page("<h1>Hola</h1><p>x</p><!-- viejo>"), "index.html", "Hola", "Adiós");
+
 // <picture>: <source media> es otra foto; <source> sin media y srcset sí van con el src.
 const pic = page('<picture><source media="(max-width:600px)" srcset="img/movil.webp"><img src="img/foto.jpg" alt="F"></picture><picture><source type="image/webp" srcset="img/p.webp"><img src="img/p.jpg" alt="P"></picture>');
 pass(pic, "index.html", 'src="img/foto.jpg"', 'src="assets/uploads/abc.png"', UPLOAD);
