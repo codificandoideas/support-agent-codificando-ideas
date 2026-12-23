@@ -216,6 +216,23 @@ const edit = (file, from, to) => {
     }
     console.log("✓ Solo cambia esa zona en las 4 páginas; si nombra las dos o ninguna, se rechaza como antes.");
 
+    // Un restaurante con página "Menú": el título no es el enlace del menú.
+    const carta = original["servicios.html"].replace("</nav>", "<a href=\"menu.html\">Menú</a></nav>").replace("Nuestros servicios", "Menú");
+    for (const [request, applied] of [
+      ["En la página del menú cambia el título Menú por Carta", false],
+      ["En menu.html cambia el título principal \"Menú\" por \"Carta\"", false],
+      ["En el pie y menú cambia Menú por Carta", false],
+      ["En la página del menú cambia el enlace Menú del menú por Carta", true]
+    ]) {
+      resetSite();
+      fs.writeFileSync(path.join(siteDir, "menu.html"), carta);
+      scenario = { plan: [{ file: "menu.html", edits: [{ find: ">Menú</", replace: ">Carta</" }] }] };
+      result = await handleChange(request);
+      assert.equal(result.applied, applied, `${request}: ${JSON.stringify(result.message)}`);
+      assert.equal(read("menu.html"), applied ? carta.replace(">Menú</a>", ">Carta</a>") : carta, request);
+    }
+    console.log("✓ \"La página del menú\" y \"el título Menú\" no se toman por el menú de navegación.");
+
     console.log("\n--- Teléfono arriba en una página y en el pie de las otras: cambia en todas ---");
     const tel = "<a href=\"tel:5551234\">555-1234</a>", telNuevo = "<a href=\"tel:5559999\">555-9999</a>";
     const arriba = { ...original, "index.html": original["index.html"].replace(tel, "").replace("<header>", `<header>${tel}`) };

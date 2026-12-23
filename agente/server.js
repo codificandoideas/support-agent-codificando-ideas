@@ -1640,9 +1640,10 @@ function applyEdits(file, original, edits, files = {}, instruction = "") {
 
 // Posición de find dentro del menú o del pie, según cuál nombre el pedido; -1 si nombra los dos, ninguno, o ahí no está una sola vez.
 function zonedAt(original, find, instruction) {
-  const request = normalize(clientRequest(instruction));
+  // "la página del menú" es menu.html (un restaurante), y en "el título Menú" es el texto: solo vale como lugar ("en el menú").
+  const request = normalize(clientRequest(instruction)).replace(/\bpagina (?:de la |del |de )?menu\b|\bmenu\.html?\b/g, " ");
   const footer = /\bpie\b(?! de (?:foto|imagen))|\bfooter\b/.test(request);
-  if (footer === /\bmenu\b|\bnav\b/.test(request)) return -1;
+  if (footer ? /\bmenu\b|\bnav\b/.test(request) : !/\b(?:en|del|al|el) (?:el )?(?:menu|nav)\b/.test(request)) return -1;
   const hits = [...original.matchAll(SHARED_REGION)].filter(match => isFooter(match[0]) === footer).flatMap(match => {
     const spots = [];
     for (let at = match[0].indexOf(find); at !== -1; at = match[0].indexOf(find, at + 1)) spots.push(match.index + at);
