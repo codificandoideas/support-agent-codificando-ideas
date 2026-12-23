@@ -161,6 +161,29 @@ const edit = (file, from, to) => {
     }
     console.log("✓ Cambiar el menú no toca el pie, ni al revés.");
 
+    console.log("\n--- Cambio que la inspección no mide (fondo de un <p>): el verificador ve esa página ---");
+    const aviso = original["contacto.html"].replace("</head>", "<style>.aviso { background: #ffcc00; }</style></head>").replace("<p>Horario", "<p class=\"aviso\">Horario");
+    const cssAviso = `${original["css/styles.css"]}\n.aviso { background: #ffcc00; }\n`;
+    for (const [file, plan] of [
+      ["contacto.html", { edits: [{ find: ".aviso { background: #ffcc00; }", replace: ".aviso { background: #00aa55; }" }] }],
+      ["contacto.html", { content: aviso.replace("#ffcc00", "#00aa55") }],
+      ["css/styles.css", { edits: [{ find: ".aviso { background: #ffcc00; }", replace: ".aviso { background: #00aa55; }" }] }]
+    ]) {
+      resetSite();
+      fs.writeFileSync(path.join(siteDir, "contacto.html"), aviso);
+      if (file.endsWith(".css")) {
+        fs.writeFileSync(path.join(siteDir, "contacto.html"), aviso.replace(/<style>.*<\/style>/, ""));
+        fs.writeFileSync(path.join(siteDir, file), cssAviso);
+      }
+      scenario = { plan: [{ file, ...plan }] };
+      result = await handleChange("En contacto.html cambia el color de fondo de .aviso de #ffcc00 a #00aa55");
+      assert.equal(result.applied, true, JSON.stringify(result));
+      assert.match(prompts.verify[0], /INSPECCIÓN DESPUÉS:\n\{"contacto\.html":/, "la página cambiada, no index.html");
+      assert.match(prompts.verify[0], new RegExp(`"file":"${file}","antes":\\[[^\\]]*#ffcc00[^\\]]*\\],"despues":\\[[^\\]]*#00aa55`));
+    }
+    assert.doesNotMatch(prompts.verify[0], /PÁGINAS MODIFICADAS: contacto/, "si esto falla, la inspección ya mide el fondo de un <p>");
+    console.log("✓ El verificador recibe contacto.html y el código que cambió.");
+
     console.log("\n--- Pedido sobre una sola página: no se copia ---");
     resetSite();
     scenario = { plan: [edit("contacto.html", "555-1234<", "555-0000<")] };

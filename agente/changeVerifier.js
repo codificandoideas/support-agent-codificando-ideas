@@ -424,7 +424,8 @@ const NUMBER = String.raw`\d{1,3}(?:[ .,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,
 // Todos los montos de un texto, normalizados ("15 mil" → 15000).
 const amountsIn = text => (String(text).replace(/(\d+)\s*mil\b/gi, "$1000").match(new RegExp(NUMBER, "g")) || []).map(amount);
 
-async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "", extraText = {}) {
+// edited: [{ file, antes, despues }] con el código que cambió en cada archivo; solo se usa si la inspección no notó nada.
+async function verifyChange(instruction, beforeInspection, afterInspection, clientContent = "", extraText = {}, edited = []) {
     if (!beforeInspection?.snapshot || !afterInspection?.snapshot) {
         throw new Error("Faltan datos de inspección para verificar el cambio.");
     }
@@ -434,7 +435,13 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     const after = pagesOf(afterInspection);
     const changedPages = Object.keys(after).filter(file =>
         JSON.stringify(before[file]?.snapshot) !== JSON.stringify(after[file].snapshot));
-    const detailed = changedPages.length ? changedPages : Object.keys(after).slice(0, 1);
+    // Un cambio que la inspección no mide (el fondo de un <p>): se muestran las páginas editadas o las que nombra el pedido;
+    // con la primera, gemma lo rechazaba por ser otra página.
+    const own = edited.map(({ file }) => file).filter(file => after[file]);
+    const related = own.length ? own : namedPages(instruction, Object.keys(after));
+    const detailed = changedPages.length ? changedPages : related.length ? related : Object.keys(after).slice(0, 1);
+    const editedText = changedPages.length || !edited.length ? ""
+        : `CÓDIGO QUE CAMBIÓ EN LOS ARCHIVOS (comprobado; la inspección no mide esta propiedad, verifica con él):\n${JSON.stringify(edited).slice(0, 4000)}\n\n`;
     const unchanged = Object.keys(after).filter(file => !detailed.includes(file)).map(file => ({
         file,
         sinCambios: true,
@@ -455,7 +462,7 @@ async function verifyChange(instruction, beforeInspection, afterInspection, clie
     // La lista de PÁGINAS MODIFICADAS (con tope) y la segunda clave de cada página (va en ANTES y en DESPUÉS) también cuentan.
     const listed = fitList(changedPages, MAX_INSPECTION_CHARS / 12);
     const modifiedList = listed.join(", ") + (listed.length < changedPages.length ? ` y ${changedPages.length - listed.length} más` : "");
-    let budget = MAX_INSPECTION_CHARS - instruction.length - clientContent.length - modifiedList.length -
+    let budget = MAX_INSPECTION_CHARS - instruction.length - clientContent.length - modifiedList.length - editedText.length -
         detailed.reduce((total, file) => total + file.length + 4, 0);
     const pairs = detailed.map(file => [file, forModel(before[file]), forModel(after[file])]);
     const full = fitList(pairs, budget);
@@ -513,6 +520,7 @@ Usa approved=false si existe algún problema importante o si no se cumplió la s
                     (clientContent && `${clientContent}Marca como problema cualquier texto nuevo que contradiga el CONTENIDO OFICIAL DEL CLIENTE.\n\n`) +
                     // Solo se verifica tras aplicar cambios: si el DOM medido no cambió, el cambio está en algo que la inspección no mide.
                     `PÁGINAS MODIFICADAS: ${modifiedList || "ninguna visible en la inspección (los archivos sí cambiaron; no lo cuentes como problema solo por eso)"}\n\n` +
+                    editedText +
                     `INSPECCIÓN ANTES:\n${JSON.stringify(pick(0))}\n\n` +
                     `INSPECCIÓN DESPUÉS:\n${JSON.stringify(pick(1))}` +
                     (unchanged.length ? `\n\nOTRAS PÁGINAS:\n${JSON.stringify(fitList(unchanged, budget))}` : "")

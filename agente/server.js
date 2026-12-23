@@ -2363,7 +2363,13 @@ let repairAttempts = 0;
         beforeInspection,
         afterInspection,
         clientContent,
-        { before: extraBefore, after: descriptions(actualFiles) }
+        { before: extraBefore, after: descriptions(actualFiles) },
+        ownChanges(currentChanges).map(({ file, content, edits }) => {
+          // Sin edits, las líneas que ya no están y las nuevas.
+          const [was, now] = [originalFiles[file], content].map(text => text.split("\n"));
+          return { file, antes: edits ? edits.map(edit => edit.find) : was.filter(line => !now.includes(line)),
+            despues: edits ? edits.map(edit => edit.replace) : now.filter(line => !was.includes(line)) };
+        })
       );
 
       lastVerification = verification;
