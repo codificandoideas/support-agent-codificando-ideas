@@ -159,6 +159,25 @@ const edit = (file, from, to) => {
     }
     console.log("✓ La explicación dice que también se ve en otras páginas.");
 
+    console.log("\n--- El modelo edita él mismo el menú o el pie de varias páginas ---");
+    const nombre = file => edit(file, ">Contacto</a>", ">Hablemos</a>");
+    const numero = file => edit(file, "555-1234<", "555-0000<");
+    for (const [request, plan, changed, avisa] of [
+      ["En la página de servicios cambia el texto \"Contacto\" del menú por \"Hablemos\"", ["servicios.html", "index.html", "blog/post.html"].map(nombre), PAGES, true],
+      ["En la portada cambia el texto \"Contacto\" del menú por \"Hablemos\"", PAGES.map(nombre), PAGES, true],
+      ["En la página de servicios cambia el texto \"Contacto\" del menú por \"Hablemos\"", [nombre("servicios.html")], ["servicios.html"], false],
+      ["En contacto.html y en servicios.html pon el teléfono 555-0000 en el pie", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], false],
+      ["Solo en la página de contacto pon el teléfono 555-0000 en el pie", ["contacto.html", "servicios.html"].map(numero), ["contacto.html", "servicios.html"], true]
+    ]) {
+      resetSite();
+      scenario = { plan };
+      result = await handleChange(request);
+      assert.equal(result.applied, true, JSON.stringify(result));
+      assert.deepEqual([...result.modifiedFiles].sort(), changed, request);
+      assert.equal(/también se ve en otras páginas/.test(result.explanation), avisa, `${request}: ${result.explanation}`);
+    }
+    console.log("✓ Si tocó páginas no pedidas, el menú queda igual en todas y se avisa; las pedidas no se copian a más.");
+
     console.log("\n--- El mismo texto en el menú y en el pie: solo se copia donde se cambió ---");
     const same = Object.fromEntries(PAGES.map(file => [file, original[file].replace("<footer>", "<footer><h4>Contacto</h4>")]));
     for (const [request, where] of [["En el menú cambia el enlace Contacto por Escríbenos", ">Contacto</a>"], ["En el pie cambia el título Contacto por Escríbenos", ">Contacto</h4>"]]) {

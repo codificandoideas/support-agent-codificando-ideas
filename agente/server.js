@@ -1907,7 +1907,13 @@ function rebase(fragment, from, to) {
 function propagateShared(changes, originalFiles, instruction) {
   const pages = htmlFiles(originalFiles);
   const everywhere = EVERYWHERE.test(clientRequest(instruction));
-  if (!everywhere && singlePageRequest(instruction, pages)) return changes;
+  if (!everywhere && singlePageRequest(instruction, pages)) {
+    // Si el modelo tocó por su cuenta el menú de páginas no pedidas, se completa en todas: en unas sí y en otras no es peor.
+    // Con "solo en contacto", o si el pedido nombra las que tocó, no se copia a más.
+    const named = namedPages(instruction, pages);
+    const touched = changes.map(change => change.file).filter(file => pages.includes(file));
+    if (touched.length < 2 || touched.every(file => named.includes(file)) || /\b(?:solo|unicamente) (?:en|para)\b/.test(normalize(clientRequest(instruction)))) return changes;
+  }
   const propagated = {};
 
   for (const { file, content } of changes) {
@@ -2401,7 +2407,7 @@ let repairAttempts = 0;
           applied: true,
           // Quien pidió "en la portada…" debe saber que el menú o el pie cambió en más páginas.
           explanation: (currentPlan.explanation || "Cambios aplicados y verificados.") +
-            (currentChanges.some(change => change.propagated) && namedPages(instruction, htmlFiles(originalFiles)).length === 1
+            (currentChanges.filter(change => /\.html$/i.test(change.file)).length > 1 && namedPages(instruction, htmlFiles(originalFiles)).length === 1
               ? " Esa parte se repite en todo el sitio, así que el cambio también se ve en otras páginas." : ""),
           completedTasks: currentPlan.completedTasks || [],
           // Lo que se copia a todas las páginas (o el header/footer) no llega a las no UTF-8: el cliente debe saberlo.
